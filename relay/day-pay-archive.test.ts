@@ -5,7 +5,7 @@ import path from 'path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { encodeBlock } from '../src/engine/core/block.js';
 import { closedPayload } from '../src/engine/content/day-pay.js';
-import { dayFee, PERIOD_DAYS } from '../src/engine/content/escrow.js';
+import { dayLock, PERIOD_DAYS } from '../src/engine/content/escrow.js';
 import { decodeStatement } from '../src/engine/core/checkpoint.js';
 import { sign } from '../src/engine/core/keys.js';
 import { Journal } from '../src/storage-node/journal.js';
@@ -24,7 +24,7 @@ import { clearSubCuts } from './sub-cuts.js';
 import { clearUbiPot } from './ubi-pot.js';
 import { clearUnseen } from './unseen-locks.js';
 
-const N = 'testnet', T0 = (dayOf(Date.now()) - 40) * DAY + 3_600_000, D = dayOf(T0), F = dayFee(31 * GB);
+const N = 'testnet', T0 = (dayOf(Date.now()) - 40) * DAY + 3_600_000, D = dayOf(T0), F = dayLock(31 * GB);
 beforeEach(() => { clearEngineBlocks(); clearCosignerLedgers(); clearSendOutcomes(); clearSubCuts(); clearUnseen(); clearUbiPot(); });
 const put = (...chains: Chain[]) => { for (const b of all(...chains)) archiveEngineBlock(encodeBlock(b), N); clearCosignerLedgers(); };
 const ledgerOf = (...chains: Chain[]) => { const l = worldLedger(); for (const b of all(...chains)) expect(l.addBlock(b).error).toBeUndefined(); return l; };
@@ -71,7 +71,7 @@ describe('a checkpoint a relay signs', () => {
   });
 
   it('locks what it collects at once, and not a milli more than there is', async () => {
-    const a = open(T0), F31 = dayFee(31 * GB), rich = 200n * F31; put(a);
+    const a = open(T0), F31 = dayLock(31 * GB), rich = 200n * F31; put(a);
     await closed([[period - 1, pub(a), rich, 0n]]);
     const all = head(a).balance + rich;
     expect(ask(a, { reserved: 31 * GB, locked: all })).toMatchObject({ paid: rich, locked: all });

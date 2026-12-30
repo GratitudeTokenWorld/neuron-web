@@ -51,7 +51,7 @@ export interface PublishEstimate {
   /** True: publishing it now would throw NO_PROVIDERS, for space is short in the network; `warning` says what helps. */
   refused?: true;
   warning?: string;
-  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
+  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept: up to twice that while the network is short of space. Both 0 within the free gigabyte. */
   burnedNow: bigint;
   feePer30Days: bigint;
 }

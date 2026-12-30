@@ -6,7 +6,7 @@ import { MINT } from './engine/types.js';
 import { attestAt, TEST_ATTESTERS, testIdentityPolicy } from '../engine/core/test-identity.js';
 import { balanceAfter, checkpointFromHex, checkpointToHex, cosign, type CheckpointStatement } from '../engine/core/checkpoint.js';
 import { coveredUntil, lockOn, lockPlan, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
-import { dayFee, GRACE_DAYS, lockError as lockErrorOf, payPeriodOf, raiseFee } from '../engine/content/escrow.js';
+import { dayLock, GRACE_DAYS, lockError as lockErrorOf, payPeriodOf, raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
 import { FREE_TIER_BYTES, GB_BYTES as GB } from '../engine/content/storage-price.js';
 import { buildPacketFromChain, verifyPacket } from '../engine/core/counterparty-proof.js';
@@ -47,7 +47,7 @@ const forged = (c: Chain, ts: number, over: Partial<CheckpointStatement>, balanc
   return l.addBlock(b).error;
 };
 const lock = (c: Chain, ts: number, reserved: number, locked: bigint): Block => checkpointAt(c, holder(c), ts, {}, { reserved, locked });
-const F31 = dayFee(31 * GB);                                 // 10 UNIT a day
+const F31 = dayLock(31 * GB), GRACE31 = raiseFee(0, 31 * GB);   // 20 UNIT a day, the highest rate; three days of the plain 10
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -63,10 +63,10 @@ describe('two devices of one account', () => {
 describe('what a commit burns', () => {
   it('three days of what it adds, from the balance, and nothing for time passing or for less', () => {
     const a = open(T0);
-    expect(commit(a, T0 + 1, 31 * GB).storageCharge).toBe(3n * F31);
-    expect(head(a).balance).toBe(MINT - 3n * F31);
+    expect(commit(a, T0 + 1, 31 * GB).storageCharge).toBe(GRACE31);
+    expect(head(a).balance).toBe(MINT - GRACE31);
     const idle = at(a, T0 + 300 * DAY, { type: 'update', updates: { a: 'b' } });
-    expect([idle.storageCharge, idle.balance]).toEqual([undefined, MINT - 3n * F31]);
+    expect([idle.storageCharge, idle.balance]).toEqual([undefined, MINT - GRACE31]);
     expect(commit(a, T0 + 301 * DAY, 5 * GB).storageCharge).toBeUndefined();
     holder(a);
   });
@@ -75,8 +75,8 @@ describe('what a commit burns', () => {
     const a = open(T0), l = holder(a);
     const say = (storageCharge: bigint | undefined, balance = MINT - (storageCharge ?? 0n)) =>
       l.addBlock(at(fork(a), T0 + 1, { type: 'storage-commit', storedBytes: 31 * GB, storage: { publishRoot: ROOT, fileCount: 1 }, storageCharge, balance })).error;
-    for (const c of [undefined, 3n * F31 - 1n, 3n * F31 + 1n]) expect(say(c)).toMatch(/storageCharge/);
-    expect(say(3n * F31, MINT)).toBe('storage-commit must preserve balance');
+    for (const c of [undefined, GRACE31 - 1n, GRACE31 + 1n]) expect(say(c)).toMatch(/storageCharge/);
+    expect(say(GRACE31, MINT)).toBe('storage-commit must preserve balance');
     expect(l.addBlock(at(fork(a), T0 + 1, { type: 'update', updates: { a: 'b' }, storageCharge: 5n, balance: MINT - 5n })).error).toMatch(/storageCharge/);
     const huge = 2 ** 52;
     expect(raiseFee(0, huge)).toBeGreaterThan(MINT);
@@ -178,7 +178,7 @@ describe('the lock', () => {
     commit(honest, T0 + 60 * DAY, 0);
     commit(liar, T0 + 2, 0);                                  // written on day 60, dated on day 0
     for (const c of [honest, liar]) lock(c, T0 + 60 * DAY, 0, 0n);
-    expect(head(honest).balance).toBe(MINT - 63n * F31);
+    expect(head(honest).balance).toBe(MINT - GRACE31 - 60n * F31);
     expect(head(liar).balance).toBe(head(honest).balance);
     holder(honest, liar);
   });
@@ -187,7 +187,7 @@ describe('the lock', () => {
     const a = open(T0), b = open(T0);
     commit(a, T0 + 1, 10 * GB);
     const l1 = holder(a), all = head(a).balance;
-    checkpointAt(a, l1, T0 + DAY, {}, { reserved: 12 * GB, locked: 30n * dayFee(12 * GB) });
+    checkpointAt(a, l1, T0 + DAY, {}, { reserved: 12 * GB, locked: 30n * dayLock(12 * GB) });
     expect(all).toBeGreaterThan(0n);
     checkpointAt(a, holder(a), T0 + 50 * DAY);                              // no wish: it keeps what was reserved, over an empty lock
     expect(storageLockOf(a.blocks)?.lock).toMatchObject({ locked: 0n, bytes: 12 * GB });
@@ -236,7 +236,7 @@ describe('until when it is paid, and what the owner writes', () => {
     expect(coveredUntil(status(a))).toBe((day + GRACE_DAYS) * DAY);
     commit(a, T0 + DAY, 32 * GB);                             // more on top starts no new grace
     expect(coveredUntil(status(a))).toBe((day + GRACE_DAYS) * DAY);
-    lock(a, T0 + DAY + 1, 32 * GB, 5n * dayFee(32 * GB) + 1n);
+    lock(a, T0 + DAY + 1, 32 * GB, 5n * dayLock(32 * GB) + 1n);
     expect(coveredUntil(status(a))).toBe((day + 1 + 5 + 1) * DAY);   // the rest of today, then five whole days
     commit(a, T0 + 2 * DAY, FREE_TIER_BYTES);
     expect(coveredUntil(status(a))).toBeNull();
@@ -279,13 +279,13 @@ describe('until when it is paid, and what the owner writes', () => {
     const l = testLedger(), k = generateKeyPair(), now = Date.now();
     await l.openAccount(k.pub, k, { nullifier: 'nid-lock', attestations: attestAt(k.pub, deriveCommitment('nid-lock', k.pub)) });
     expect((await l.createStorageCommit(k.pub, k, { publishRoot: ROOT, storedBytes: 2 ** 52, fileCount: 1 })).error).toMatch(/Not enough/);
-    expect((await l.createStorageCommit(k.pub, k, { publishRoot: ROOT, storedBytes: 31 * GB, fileCount: 1 })).block!.storageCharge).toBe(3n * F31);
-    expect(l.getAccountBalance(k.pub)).toBe(Number(MINT - 3n * F31));
+    expect((await l.createStorageCommit(k.pub, k, { publishRoot: ROOT, storedBytes: 31 * GB, fileCount: 1 })).block!.storageCharge).toBe(GRACE31);
+    expect(l.getAccountBalance(k.pub)).toBe(Number(MINT - GRACE31));
     const wish: LockWish = lockPlan(storageLockOf(l.getAccountChain(k.pub))!, dayOf(now), BigInt(l.getAccountBalance(k.pub)))!.wish;
     const st = l.checkpointStatement(k.pub, undefined, undefined, now, { wish })!;
     const r = l.createCheckpoint(k.pub, k, st, TEST_ATTESTERS.map(a => cosign(st, a, Date.now())));
     expect(r.error).toBeUndefined();
-    expect(l.getAccountBalance(k.pub)).toBe(Number(MINT - 3n * F31 - wish.locked));
+    expect(l.getAccountBalance(k.pub)).toBe(Number(MINT - GRACE31 - wish.locked));
     expect(l.storageStatus(k.pub)).toMatchObject({ storedBytes: 31 * GB, reservedBytes: wish.reserved, lockedMilli: wish.locked, lapsed: false });
     expect(l.storageStatus(k.pub, now + 100 * DAY)).toMatchObject({ lapsed: true, lockedMilli: 0n });
     expect(testLedger().replayPersisted(l.getAccountChain(k.pub)).failed).toBe(0);

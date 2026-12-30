@@ -79,7 +79,7 @@ import { PieceNotes } from './storage/piece-notes';
 import { fileBlocks } from './smoke/pieces';
 import type { PieceBlock } from '../engine/content/line-names';
 import { paySoFar, collectUntil, readyPay, type MyPay, type ReadyPay } from '../engine/content/day-pay';
-import { paysFor, payPeriodOf } from '../engine/content/escrow';
+import { rateOf, paysFor, payPeriodOf } from '../engine/content/escrow';
 import { dayOf } from '../engine/content/checker-draw';
 import { anchorBefore } from '../engine/core/checkpoint';
 import { priorityOrder } from '../engine/content/publish-commitment';
@@ -484,7 +484,7 @@ export class StorageManager extends EventEmitter {
     this.ownerLines = new OwnerLines({
       store, network: drawn.network, sign: drawn.sign,
       owners: () => [...this.localKeys.values()].map(k => engineKeysFromAppPrivate(k.priv)),
-      reservedOf: owner => { const l = storageLockOf(this.ledger.getAccountChain(owner))?.lock; return l ? paysFor(l, dayOf(Date.now())) : 0; },
+      reservedOf: owner => { const l = storageLockOf(this.ledger.getAccountChain(owner))?.lock; return Math.min(l ? paysFor(l, dayOf(Date.now())) : 0, this.payRelays.mayKeep(owner) ?? Infinity); },
       deviceId: getDeviceId,
       isOwn: (owner, cid) => this.files.isOwn(cid, owner),
       lastWithdrawal: () => this.files.lastWithdrawal(),
@@ -837,14 +837,15 @@ export class StorageManager extends EventEmitter {
   }
   /** This account's pay as the Storage tab shows it; undefined: the relays did not all say. `ready` is absent on a device of an account: its main collects,
    *  and `waiting` is what lies there for it, the oldest of it until `until`. */
-  async payFigures(pub: string, now = Date.now()): Promise<{ days: number; soFar: bigint; ready?: bigint; waiting?: { amount: bigint; until: number } } | undefined> {
+  async payFigures(pub: string, now = Date.now()): Promise<{ days: number; soFar: bigint; /** The storage fee now, in hundredths of the plain one: it rises while space is short. */ rate: number; ready?: bigint; waiting?: { amount: bigint; until: number } } | undefined> {
     const said = await this.myPay(pub), period = payPeriodOf(dayOf(now)), open = said && paySoFar(said, period);
     if (!open) return undefined;
+    const rate = rateOf(said.every(p => p.full !== undefined) ? Math.min(...said.map(p => p.full!)) : undefined);
     const anchor = this.ledger.isSubAccount(pub) ? undefined : anchorBefore(this.ledger.getAccountChain(pub), Infinity);
-    if (anchor) return { days: open.days, soFar: open.amount, ready: readyPay(said, anchor.paidThrough, period)?.amount ?? 0n };
+    if (anchor) return { days: open.days, soFar: open.amount, rate, ready: readyPay(said, anchor.paidThrough, period)?.amount ?? 0n };
     // A relay that has not seen the main's last checkpoint yet would promise again what that collected.
     const through = said.map(p => p.pay?.through), w = through.every((t): t is number => t !== undefined) ? readyPay(said, Math.max(...through), period) : undefined;
-    return { days: open.days, soFar: open.amount, ...(w ? { waiting: { amount: w.amount, until: collectUntil(w.oldest) } } : {}) };
+    return { days: open.days, soFar: open.amount, rate, ...(w ? { waiting: { amount: w.amount, until: collectUntil(w.oldest) } } : {}) };
   }
 
   private linesSoon(): void {
@@ -1607,7 +1608,7 @@ export class StorageManager extends EventEmitter {
   noRoomFor(owner: string, size: number, grows = size): string | undefined {
     const person = this.proofs.humanOf(owner);
     const keeps = person === undefined ? 0 : this.ledger.getStorageProviders().reduce((n, p) => n + (this.proofs.humanOf(p.pub) === person ? p.lastActualStoredBytes : 0), 0);
-    return whyNoRoom(this.offers(), size, { grows, stores: this.commits.localStoredBytes(owner), keeps });
+    return whyNoRoom(this.offers(), size, { grows, stores: this.commits.localStoredBytes(owner), keeps, may: this.payRelays.mayKeep(owner) });
   }
 
   /** The same, after asking who is there. */

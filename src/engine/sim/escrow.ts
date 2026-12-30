@@ -8,7 +8,7 @@
  * bent on paying less gets kept for what it pays is {@link cheapest}. DERIVED, all of it: nothing here is measured on devices.
  */
 
-import { closedOn, closeRow, collectable, dayFee, drained, keptOn, lockError, paidOn, PERIOD_DAYS, raiseFee, splitDay, type Lock, type Row } from '../content/escrow.js';
+import { closedOn, closeRow, collectable, chargedAt, dayFee, dayLock, drained, keptOn, lockError, paidOn, PERIOD_DAYS, RATE_PLAIN, raiseFee, splitDay, type Lock, type Row } from '../content/escrow.js';
 import { GB_BYTES } from '../content/storage-price.js';
 
 export interface EscrowRun { people?: number; periods?: number; seed?: number; hidden?: boolean; forgetful?: boolean; oneSided?: boolean }
@@ -89,7 +89,7 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
         commit(p, pick(4) === 0 ? 0 : pick(200) * GB_BYTES + pick(GB_BYTES));
       }
       if (pick(6) !== 0) continue;
-      const at: [boolean, boolean] = pick(5) === 0 ? [true, false] : [true, true], need = dayFee(p.bytes) * BigInt(PERIOD_DAYS);
+      const at: [boolean, boolean] = pick(5) === 0 ? [true, false] : [true, true], need = dayLock(p.bytes) * BigInt(PERIOD_DAYS);
       if (hidden && pick(3) === 0) {
         // Everything deleted and taken back, cosigned, and shown to nobody until the days that follow have been closed and paid from the lock it empties.
         commit(p, 0);
@@ -130,7 +130,7 @@ export function cheapest({ days = 60, seed = 1, free = false }: PriceRun = {}): 
   let x = (seed * 2654435761) >>> 0 || 1;
   const pick = (n: number) => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return Math.floor((x / 2 ** 32) * n); };
   const sizes = [0, 0, 100 * GB_BYTES, 1000 * GB_BYTES], lazy = 1 + pick(6);
-  let worth = 0n, paid = 0n, bytes = 0, overSince: number | undefined, last: Lock = { locked: 0n, bytes: 0, day: -1 };
+  let worth = 0n, burned = 0n, paid = 0n, bytes = 0, overSince: number | undefined, last: Lock = { locked: 0n, bytes: 0, day: -1 };
   for (let day = 0; day < days; day++) {
     const before = last;       // fixes this day's fee, and what is kept on it
     let most = 0n;
@@ -140,13 +140,13 @@ export function cheapest({ days = 60, seed = 1, free = false }: PriceRun = {}): 
     for (let n = pick(lazy) === 0 ? pick(5) : 0; n > 0; n--) {
       if (pick(2) === 0) {
         const next = sizes[pick(sizes.length)]!;
-        if (!free) paid += raiseFee(bytes, next);
+        if (!free) burned += raiseFee(bytes, next);
         bytes = next;
         if (bytes > before.bytes) overSince ??= day;
         if (bytes > last.bytes) since ??= day;
         look();
       } else {
-        const left = last.locked - drained(last, day), wants = [left, 0n, dayFee(bytes), dayFee(bytes) * 30n][pick(4)]!, next: Lock = { locked: wants, bytes, day };
+        const left = last.locked - drained(last, day), wants = [left, 0n, dayLock(bytes), dayLock(bytes) * 30n][pick(4)]!, next: Lock = { locked: wants, bytes, day };
         if (lockError(last, next, 10n ** 15n, bytes)) continue;
         paid += next.locked - left;
         last = next; since = undefined;
@@ -155,5 +155,5 @@ export function cheapest({ days = 60, seed = 1, free = false }: PriceRun = {}): 
     worth += most;
     overSince = since;
   }
-  return { worth, paid: paid - (last.locked - drained(last, days - 1)) };
+  return { worth, paid: burned + chargedAt(paid - (last.locked - drained(last, days - 1)), RATE_PLAIN) };   // the other half of what drains comes back
 }

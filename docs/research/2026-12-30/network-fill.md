@@ -2,7 +2,7 @@
 
 > **Status, 2026-12-30 (evening).** Lucian answered: step 2 needs a better answer than the lost discount, the rising fee makes sense, and refusing uploads
 > when there is no room "might just be the main safety. Find the best solution." **§0 is that solution. Its first half is built** (`network/storage/upload-room.ts`);
-> the second half, the rising fee and the relays' own check, comes with the next reset. §1 to §4 are the proposal he answered, kept for the measure and the attacks; its step 2 is dropped.
+> the second half, the rising fee and the relays' own check, is built on the branch `space-fee` and comes with the next reset. §1 to §4 are the proposal he answered, kept for the measure and the attacks; its step 2 is dropped.
 
 ## 0. The answer: stop new files while there is still room to repair
 
@@ -35,10 +35,30 @@ This replaces "the swap loses its discount": giving space is then not 11 % deare
 A file must also fit: ten people need room for the whole of it on one device (of fewer than twenty, half of them). A file in place of one as large is never refused. From 80 % on the Storage tab asks everybody to offer more.
 A device now also refuses a file larger than the space it has left; until today it looked only at whether any was left.
 
-**What it does not stop** (ARCHITECTURE §13 S86): a changed app that does not ask, and what a device keeps is its own word here. **With the next reset**, both built on the relays' count of §1:
+**What it does not stop** (ARCHITECTURE §13 S86): a changed app that does not ask, and what a device keeps is its own word here. **With the next reset** (built and attacked on the branch `space-fee`), both on the relays' count of §1:
 
 1. *The relays' own check*: while the relays count the network as short, a referee takes no line that raises what an owner has kept ten times above what its lock paid for when the shortage began. A file on no line is a spare: not paid, first to go when a lost copy needs the room. So a changed app gains nothing that lasts.
-2. *The fee rises* with the same count, from 80 % on, up to three times, all of it to those who keep files (§2, step 3). To be attacked by itself first.
+   It begins at 90 % and ends below 85 %. Lost copies and everybody's free gigabyte go on. What was listed until the relays knew of the shortage stays and can be repaired. The relays tell each owner how much it may have listed: they
+   refuse a message whole, so an honest app that did not know would lose its repairs with it.
+2. *The fee rises* with the same count, **evenly from 60 % to 90 %, to twice the plain one**, all of it to those who keep files. Not three times from 80 % on, as proposed in §2: that can be pushed.
+
+**Why not three times.** Those who keep files could fill the network with files of their own. They pay for them, get their share of that back, and earn more on what all others store. DERIVED with
+[`sim/price-push.ts`](../../../src/engine/sim/price-push.ts): the share of everything kept that a group needs before this pays, by how much of what others store is paid for (the rest is free gigabytes). The relays take nothing past 90 %.
+
+| The fee | All paid for | Half | A fifth |
+|---|---|---|---|
+| 3 times, from 80 to 90 % | 8 % | 14 % | 29 % |
+| 3 times, from 80 to 95 % | 11 % | 19 % | 38 % |
+| 2 times, from 80 to 95 % | 19 % | 32 % | 55 % |
+| **2 times, from 60 to 90 %** | **38 %** | **57 %** | **80 %** |
+| 1.5 times, from 60 to 90 % | 56 % | 75 % | 93 % |
+
+A steep step can be pushed over with little; a gentle one costs about what it brings. Burning all that is above the plain fee would stop it for any group, but then keeping files pays no better when space is short, which is the point.
+A group with more than a third of all that is kept is not stopped by this; it could do worse things.
+
+**How it is charged.** The lock always drains at the highest fee, and at the end of the period the close gives back what the days did not cost. A storer so sets aside twice the plain fee, and gets half back each month while there is room.
+The other way, the rate as a field of the checkpoint, makes the chain larger and lets whoever locks early keep a low fee for years. No new block, no new field.
+Each relay states the number under its signature and the lowest counts, so one relay alone keeps the fee down and never raises it. No number (below 20 people): the plain fee.
 
 ## 1. The measure
 
@@ -70,7 +90,7 @@ Below 20 people there is no number, for then only the relays check.
 |---|---|---|---|
 | 1 | 80 % full (about 70 % in truth) | Every app says: *Storage space is getting short. If you have room, offer more.* | app and relays |
 | ~~2~~ (dropped, §0) | 92 % full (about 85 %), on 20 days of the 30 | What you keep no longer pays for what you store free of the burned tenth: 11.1 GB kept for 1 GB, not 10 | relays only |
-| 3 | from 80 % on, rising | The fee for paid space rises, up to three times, and all of it goes to those who keep files | a new field in the checkpoints: a **reset** |
+| 3 | from 80 % on, rising | (now: twice, from 60 %, and no new field: §0) The fee for paid space rises, up to three times, and all of it goes to those who keep files | a new field in the checkpoints: a **reset** |
 
 A step ends ten points below where it began, so it does not go on and off.
 
@@ -89,4 +109,4 @@ and it changes the chain's rules.
 
 ## 4. What Lucian said
 
-Step 1: built with §0. Step 2: "Find a fix": §0. Step 3: "I guess that makes sense": with the next reset, after its own attack.
+Step 1: built with §0. Step 2: "Find a fix": §0. Step 3: "I guess that makes sense": attacked and changed (§0), built, with the next reset.

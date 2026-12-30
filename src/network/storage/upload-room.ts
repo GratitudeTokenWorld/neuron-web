@@ -41,14 +41,19 @@ export function spaceNow(offers: readonly Offer[]): SpaceNow {
   return { state: middle >= FULL_AT ? 'full' : middle >= SHORT_AT ? 'short' : 'open', middle, people };
 }
 
+const FULL = 'The network has no room for new files right now. Nothing was stored. Offering space helps; please try again later.';
+
 /**
  * Why a file of `size` bytes may not be stored now, or undefined. `grows`: how much more the owner then stores in all, of `stores` today; one that
- * takes the place of a file as large always may. `keeps`: what the owner's person keeps for others.
+ * takes the place of a file as large always may. `keeps`: what the owner's person keeps for others. `may`: what the relays list for it at most while
+ * they take no more (relay/day-pay.ts): past that a file would be an unpaid spare.
  */
-export function whyNoRoom(offers: readonly Offer[], size: number, { grows = size, stores, keeps }: { grows?: number; stores: number; keeps: number }): string | undefined {
+export function whyNoRoom(offers: readonly Offer[], size: number, { grows = size, stores, keeps, may }: { grows?: number; stores: number; keeps: number; may?: number }): string | undefined {
   const { state, people } = spaceNow(offers);
-  if (state === 'unknown' || grows <= 0) return undefined;   // nobody known yet: it waits on this device, as ever
-  if (state === 'full') return 'The network has no room for new files right now. Nothing was stored. Offering space helps; please try again later.';
+  if (grows <= 0) return undefined;
+  if (may !== undefined && stores + grows > Math.max(FREE_TIER_BYTES, may)) return FULL;
+  if (state === 'unknown') return undefined;   // nobody known yet: it waits on this device, as ever
+  if (state === 'full') return FULL;
   if (state === 'short' && stores + grows > Math.max(FREE_TIER_BYTES, keeps / REDUNDANCY_TARGET)) {
     return 'Storage space is short right now, so nothing was stored. You can store 1 GB, or a tenth of what you keep for others: offer space to store more.';
   }

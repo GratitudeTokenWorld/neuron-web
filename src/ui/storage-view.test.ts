@@ -181,18 +181,18 @@ describe('content library rows', () => {
 
 describe('payHtml — what was earned by keeping files', () => {
   it('shows what is ready and what is still coming, and never a zero nobody measured', () => {
-    const html = payHtml('luci', { days: 12, soFar: 1500n, ready: 2_000n });
+    const html = payHtml('luci', { days: 12, soFar: 1500n, ready: 2_000n, rate: 100 });
     expect(html).toContain('data-ready-milli="2000"');
     expect(html).toContain('data-so-far-milli="1500"');
     expect(html).toContain('12 day(s)');
     const none = payHtml('luci', null);
     expect(none).toContain('data-known="false"');
     expect(none).not.toMatch(/0 UNIT|data-ready|data-so-far/);
-    expect(payHtml('luci', { days: 0, soFar: 0n, ready: 0n })).toContain('0 UNIT');
+    expect(payHtml('luci', { days: 0, soFar: 0n, ready: 0n, rate: 100 })).toContain('0 UNIT');
   });
   it('sends a device of an account to its main, and lets no name inject markup', () => {
-    expect(payHtml('home.luci', { days: 1, soFar: 5n })).toContain('goes to your main account');
-    expect(payHtml('home.luci', { days: 1, soFar: 5n, waiting: { amount: 1500n, until: Date.UTC(2029, 11, 30, 12) } })).toMatch(/1[.,]5 UNIT, for your main account: open it before .*2029/);
+    expect(payHtml('home.luci', { days: 1, soFar: 5n, rate: 100 })).toContain('goes to your main account');
+    expect(payHtml('home.luci', { days: 1, soFar: 5n, rate: 100, waiting: { amount: 1500n, until: Date.UTC(2029, 11, 30, 12) } })).toMatch(/1[.,]5 UNIT, for your main account: open it before .*2029/);
     expect(hasInjectedMarkup(payHtml(HOSTILE.tag, null))).toBe(false);
   });
 });

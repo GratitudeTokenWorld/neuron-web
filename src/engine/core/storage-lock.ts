@@ -2,7 +2,7 @@
  * An account's storage lock as its own chain states it (content/escrow.ts): what is left of it, until when it pays for what is
  * stored, and which checkpoint would be worth writing. Read from the chain alone, so the owner, its holders and a relay find the same.
  */
-import { dayFee, drained, GRACE_DAYS, PERIOD_DAYS, type Lock } from '../content/escrow.js';
+import { dayLock, drained, GRACE_DAYS, PERIOD_DAYS, type Lock } from '../content/escrow.js';
 import { dayOf } from '../content/checker-draw.js';
 import { STORAGE_EPOCH_MS } from '../content/provider-ledger.js';
 import { storedBytesOf } from '../content/storage-charge.js';
@@ -48,7 +48,7 @@ export const lockLeft = (l: Lock, day: number): bigint => l.locked - drained(l, 
 /** The instant from which what is stored is no longer paid for; null within the free gigabyte. What was added since the last checkpoint has its days of grace. */
 export function coveredUntil({ lock, stored, overSince }: StorageLock): number | null {
   if (stored <= FREE_TIER_BYTES) return null;
-  const fee = dayFee(lock.bytes), grace = overSince === undefined ? undefined : overSince + GRACE_DAYS;
+  const fee = dayLock(lock.bytes), grace = overSince === undefined ? undefined : overSince + GRACE_DAYS;
   // The day of the checkpoint itself is paid or not by the one before it.
   const paid = fee > 0n ? Math.min(Number.MAX_SAFE_INTEGER / STORAGE_EPOCH_MS - 1, lock.day + 1 + Number(lock.locked / fee)) : undefined;
   const until = stored > Math.max(lock.bytes, FREE_TIER_BYTES) ? Math.min(grace ?? 0, paid ?? Infinity) : paid ?? 0;
@@ -78,12 +78,12 @@ export function lockPlan(s: StorageLock, day: number, spendable: bigint, mine = 
   const roomy = Math.ceil((s.stored * ROOM) / GB_BYTES) * GB_BYTES;
   // Keeps what is reserved while it fits and is not far too much; no room when there is not even a period to pay for it.
   let reserved = short || s.lock.bytes > 2 * roomy ? roomy : s.lock.bytes;
-  if (funds < BigInt(PERIOD_DAYS) * dayFee(reserved)) reserved = s.stored;
-  const fee = dayFee(reserved), days = funds / fee;
+  if (funds < BigInt(PERIOD_DAYS) * dayLock(reserved)) reserved = s.stored;
+  const fee = dayLock(reserved), days = funds / fee;
   if (days < 1n) return undefined;
   const target = fee * (days < BigInt(LOCK_DAYS) ? days : BigInt(LOCK_DAYS));
   // Never takes back on its own what still pays: only a smaller store does.
   const locked = target > left || (reserved < s.lock.bytes && days >= BigInt(PERIOD_DAYS)) ? target : left;
-  const lasts = s.lock.bytes > 0 && !short ? left / dayFee(s.lock.bytes) : 0n;
+  const lasts = s.lock.bytes > 0 && !short ? left / dayLock(s.lock.bytes) : 0n;
   return { wish: { reserved, locked }, due: short ? mine || s.overSince === undefined || day > s.overSince : lasts < BigInt(mine ? REFILL_DAYS : OTHERS_REFILL_DAYS) && locked >= left + fee };
 }

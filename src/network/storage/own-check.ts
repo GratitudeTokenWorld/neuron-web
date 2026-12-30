@@ -9,16 +9,7 @@ import { ownAskPayload } from '../../engine/content/day-check';
 import type { SmokeStore } from '../smoke-store';
 import { TIMED_LIMIT_MS } from '../smoke/timed';
 import type { DayShelfKeeper } from './day-shelf';
-
-/** One relay, by its address. Each resolves with what it said, or undefined. */
-export interface OwnCheckTransport {
-  relays(pub: string): Promise<readonly string[]>;
-  /** The referee that answers there. */
-  keyAt(relay: string): string | undefined;
-  ask(relay: string, q: { holder: string; ts: number; sig: string }): Promise<unknown>;
-  answer(relay: string, a: { holder: string; hash: string; sig: string }): Promise<unknown>;
-  prove(relay: string, holder: string, token: string, proof: Uint8Array): Promise<unknown>;
-}
+import type { OwnCheckTransport } from './pay-relays';
 
 export interface OwnCheckDeps {
   store: Pick<SmokeStore, 'isStarted' | 'localRange'>;

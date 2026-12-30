@@ -270,7 +270,7 @@ export function fmtPeriod(ms: number): string {
 const unit = (milli: number | bigint) => (Number(milli) / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 });
 
 /** What an account earned by keeping other people's files (StorageManager.payFigures). */
-export interface PayView { username: string; days: number; soFar: bigint; ready?: bigint; waiting?: { amount: bigint; until: number } }
+export interface PayView { username: string; days: number; soFar: bigint; /** In hundredths of the plain fee. */ rate: number; ready?: bigint; waiting?: { amount: bigint; until: number } }
 
 /** One account's pay. `null`: the relays have not all said, which is not nothing. The data-* attributes carry the raw figures. */
 export function payHtml(username: string, v: Omit<PayView, 'username'> | null): string {
@@ -283,6 +283,7 @@ export function payHtml(username: string, v: Omit<PayView, 'username'> | null): 
     + (v && v.ready === undefined
       ? row('Ready', v.waiting ? `${unit(v.waiting.amount)} UNIT, for your main account: open it before ${escHtml(new Date(v.waiting.until).toLocaleDateString())}` : 'goes to your main account')
       : row('Ready', v ? `${unit(v.ready!)} UNIT${v.ready! > 0n ? ' <span style="color:var(--text-muted);font-size:11px">(added to your balance as soon as you need it)</span>' : ''}` : '—'))
+    + (v && v.rate > 100 ? row('Storage fee now', `${(v.rate / 100).toFixed(2)} × the usual: space is short, and those who keep files earn more`) : '')
     + '</div>';
 }
 
@@ -313,9 +314,9 @@ export function myStorageHtml(v: MyStorageView): string {
     + row('Stored (committed on your chain)', fmtStoredBytes(v.storedBytes) + pending)
     + row('Free', fmtStoredBytes(v.freeBytes))
     + row('Charged beyond the free gigabyte', v.chargeableBytes > 0
-      ? `${fmtStoredBytes(v.chargeableBytes)} × ${unit(v.milliPerGBPeriod)} UNIT per GB per ${fmtPeriod(v.periodMs)} = ${unit(perPeriodMilli)} UNIT per ${fmtPeriod(v.periodMs)}`
+      ? `${fmtStoredBytes(v.chargeableBytes)} × ${unit(v.milliPerGBPeriod)} UNIT per GB per ${fmtPeriod(v.periodMs)} = ${unit(perPeriodMilli)} UNIT per ${fmtPeriod(v.periodMs)}, up to twice that while space is short`
       : 'nothing')
-    + row('Set aside for storage', `${unit(v.lockedMilli)} UNIT`
+    + row('Set aside for storage', `${unit(v.lockedMilli)} UNIT <span style="color:var(--text-muted);font-size:11px">(enough for twice the fee; what is not needed comes back each month)</span>`
       + (v.reservedBytes > v.storedBytes ? ` <span style="color:var(--text-muted);font-size:11px">(for up to ${fmtStoredBytes(v.reservedBytes)}, so small uploads need nothing more)</span>` : ''))
     + row('Storage', status)
     + '</div>';

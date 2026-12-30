@@ -38,17 +38,33 @@ export interface Lock { locked: bigint; bytes: number; day: number }
 /** The pay period a storage day falls in. */
 export const payPeriodOf = (day: number): number => Math.floor(day / PERIOD_DAYS);
 
+/**
+ * The fee rises while space is short, in hundredths of the plain one, on how full the person in the middle is (day-pay.ts `fullOf`, in hundredths). A lock always drains at the
+ * highest, and the close gives back what the day did not cost: a rate written into a checkpoint could be kept for years by whoever locks early, and
+ * would be one more field. Gentle and at most double: at three times from 80 % on, a group that keeps a tenth of all files gains by filling
+ * the network with its own (DERIVED, engine/sim/price-push.ts); so it must keep more than a third.
+ */
+export const RATE_PLAIN = 100, RATE_TOP = 200, RATE_FROM = 60, RATE_TO = 90;
+/** Whole hundredths. No number: the plain fee. */
+export const rateOf = (full: number | undefined): number =>
+  full === undefined || full <= RATE_FROM ? RATE_PLAIN : RATE_PLAIN + Math.floor(((RATE_TOP - RATE_PLAIN) * (Math.min(full, RATE_TO) - RATE_FROM)) / (RATE_TO - RATE_FROM));
+/** Of what a lock paid for a day, what the day costs at this rate; the rest goes back. */
+export const chargedAt = (paid: bigint, rate: number): bigint => (paid * BigInt(Math.min(RATE_TOP, Math.max(RATE_PLAIN, rate))) + BigInt(RATE_TOP) - 1n) / BigInt(RATE_TOP);
+
 const max0 = (n: bigint): bigint => (n > 0n ? n : 0n);
 const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
-/** One day of `bytes`, rounded up. */
+/** One day of `bytes` at the plain rate, rounded up. */
 export function dayFee(bytes: number): bigint {
   const den = BigInt(GB_BYTES) * BigInt(PERIOD_DAYS);
   return (BigInt(Math.max(0, bytes - FREE_TIER_BYTES)) * BigInt(STORAGE_CHARGE_MILLI_PER_GB_PERIOD) + den - 1n) / den;
 }
 
+/** What a day takes out of the lock: the fee at the highest rate. */
+export const dayLock = (bytes: number): bigint => (dayFee(bytes) * BigInt(RATE_TOP)) / BigInt(RATE_PLAIN);
+
 /** What the lock pays for `day`, which must come after the checkpoint that left it; the last piece of a day drains with it. */
-export const paidOn = (l: Lock, day: number): bigint => (day <= l.day ? 0n : min(dayFee(l.bytes), max0(l.locked - BigInt(day - l.day - 1) * dayFee(l.bytes))));
+export const paidOn = (l: Lock, day: number): bigint => (day <= l.day ? 0n : min(dayLock(l.bytes), max0(l.locked - BigInt(day - l.day - 1) * dayLock(l.bytes))));
 
 /**
  * What a close pays for `day`: the least of what the chain's checkpoint pays and what each one pays that referees cosigned over the
@@ -59,7 +75,7 @@ export const closedOn = (l: Lock, unseen: readonly Lock[], day: number): bigint 
   unseen.reduce((least, u) => (u.day < day ? min(least, paidOn(u, day)) : least), paidOn(l, day));
 
 /** What its days have taken from it by the next checkpoint. */
-export const drained = (l: Lock, day: number): bigint => min(l.locked, BigInt(Math.max(0, day - l.day)) * dayFee(l.bytes));
+export const drained = (l: Lock, day: number): bigint => min(l.locked, BigInt(Math.max(0, day - l.day)) * dayLock(l.bytes));
 
 /** Most bytes of one account that lines, shares and turns are counted over (512 TB): ten times it is still an exact number. */
 const MAX_COUNTED = 2 ** 49;
@@ -68,7 +84,7 @@ const MAX_COUNTED = 2 ** 49;
  * dry, and nobody would be paid for what is listed under it.
  */
 export function paysFor(l: Lock, day: number): number {
-  const fee = dayFee(l.bytes);
+  const fee = dayLock(l.bytes);
   return fee > 0n && (paidOn(l, day) === fee || l.locked - drained(l, day) >= fee) ? Math.min(l.bytes, MAX_COUNTED) : 0;
 }
 
@@ -84,7 +100,7 @@ export const raiseFee = (before: number, now: number): bigint => BigInt(GRACE_DA
  * the first commit after `l` that stated more than it. No grace for a lock run dry: a day locked in four would keep everything.
  */
 export function keptOn(l: Lock, day: number, bytes: number, overSince?: number): boolean {
-  return paidOn(l, day) === dayFee(l.bytes) && (bytes <= Math.max(l.bytes, FREE_TIER_BYTES) || (overSince !== undefined && day - overSince < GRACE_DAYS));
+  return paidOn(l, day) === dayLock(l.bytes) && (bytes <= Math.max(l.bytes, FREE_TIER_BYTES) || (overSince !== undefined && day - overSince < GRACE_DAYS));
 }
 
 /**
@@ -93,10 +109,10 @@ export function keptOn(l: Lock, day: number, bytes: number, overSince?: number):
  */
 export function lockError(before: Lock, next: Lock, spendable: bigint, stored: number): string | null {
   if (next.day < before.day || next.locked < 0n) return 'malformed';
-  if (next.bytes > Math.max(before.bytes, stored) && next.locked < BigInt(PERIOD_DAYS) * dayFee(next.bytes)) return 'reserves more than it locks a fee for';
+  if (next.bytes > Math.max(before.bytes, stored) && next.locked < BigInt(PERIOD_DAYS) * dayLock(next.bytes)) return 'reserves more than it locks a fee for';
   const left = before.locked - drained(before, next.day);
   if (next.locked > left) return next.locked - left <= max0(spendable) ? null : 'locks more than there is to spend';
-  return next.locked === left || next.locked >= BigInt(PERIOD_DAYS) * dayFee(next.bytes) ? null : 'takes back what is stored for';
+  return next.locked === left || next.locked >= BigInt(PERIOD_DAYS) * dayLock(next.bytes) ? null : 'takes back what is stored for';
 }
 
 export interface Share { holder: string; bytes: number }

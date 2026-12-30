@@ -60,5 +60,14 @@ describe('is there room for new files', () => {
     expect(whyNoRoom(split, 50 * GB, nobody)).toMatch(/Too few/);              // 60 GB free, but on three devices
   });
 
+  it('while the relays take no more, nobody stores past what they list for them, whatever this device sees; the free gigabyte stays', () => {
+    const o = all(30, 0.5), mine = { stores: 4 * GB, keeps: 1e6 * GB };
+    expect(whyNoRoom(o, GB, { ...mine, may: 5 * GB })).toBeUndefined();
+    expect(whyNoRoom(o, GB + 1, { ...mine, may: 5 * GB })).toMatch(/no room/);
+    expect(whyNoRoom([], GB + 1, { ...mine, may: 5 * GB })).toMatch(/no room/);
+    expect(whyNoRoom(o, GB, { grows: 0, ...mine, may: 0 })).toBeUndefined();
+    expect(whyNoRoom(o, GB / 2, { stores: 0, keeps: 0, may: 0 })).toBeUndefined();
+  });
+
   it('with no device known nothing is refused: the file waits here', () => expect(whyNoRoom([], 5 * GB, nobody)).toBeUndefined());
 });

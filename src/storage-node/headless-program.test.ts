@@ -172,7 +172,7 @@ describe('what the account earns, in the status', () => {
   it('is what the relays say, and not known while one of them does not', async () => {
     const p = await program('node-c', KEY);
     expect((await p.status()).pay).toBe('not known');
-    vi.spyOn(running!.server.node.storage, 'payFigures').mockResolvedValue({ days: 3, soFar: 878n });
+    vi.spyOn(running!.server.node.storage, 'payFigures').mockResolvedValue({ days: 3, soFar: 878n, rate: 100 });
     expect((await p.status()).pay).toEqual({ days: 3, soFar: '878' });
   }, 60_000);
 });

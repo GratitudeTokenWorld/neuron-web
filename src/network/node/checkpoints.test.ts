@@ -8,7 +8,7 @@ import { attestAt, TEST_ATTESTERS } from '../../engine/core/test-identity';
 import { cosign, encodeStatement, type CheckpointStatement } from '../../engine/core/checkpoint';
 import { bytesToBase64 } from '../../engine/core/block-codec';
 import type { Block } from '../../engine/core/block';
-import { COLLECT_PERIODS, dayFee, payPeriodOf } from '../../engine/content/escrow';
+import { COLLECT_PERIODS, dayLock, payPeriodOf } from '../../engine/content/escrow';
 import { dayOf } from '../../engine/content/checker-draw';
 import { GB_BYTES as GB } from '../../engine/content/storage-price';
 import type { LockWish } from '../../engine/core/storage-lock';
@@ -126,7 +126,7 @@ describe('pay for storing comes in with a checkpoint', () => {
   });
 
   it('pays the storage fee in the same block when there is nothing else to pay it with', async () => {
-    const fee = dayFee(31 * GB), w = await paying(60n * fee);
+    const fee = dayLock(31 * GB), w = await paying(60n * fee);
     await w.l.createStorageCommit(w.pub, w.keys, { publishRoot: 'ab'.repeat(32), fileCount: 1, storedBytes: 31 * GB });
     const to = generateKeyPair();
     w.l.registerAccount({ pub: to.pub, username: 'b' } as Parameters<typeof w.l.registerAccount>[0]);
@@ -136,7 +136,7 @@ describe('pay for storing comes in with a checkpoint', () => {
     expect(await go()).toEqual({});
     expect(await go(async () => ({ amount: 60n * fee, oldest: period - 1 }))).toMatchObject({ reason: 'storage', block: { type: 'checkpoint' } });
     // Whole days, with room for a quarter more than is stored; less than a day's fee is left over.
-    const day = dayFee(39 * GB), days = (60n * fee) / day;
+    const day = dayLock(39 * GB), days = (60n * fee) / day;
     expect(w.asked[0]).toEqual({ reserved: 39 * GB, locked: days * day });
     expect(w.balance()).toBe(60n * fee - days * day);
   });

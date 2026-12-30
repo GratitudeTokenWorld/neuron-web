@@ -31,7 +31,7 @@ export interface OwnerLinesDeps {
   network: () => string;
   /** The accounts whose keys are here, as key pairs of the engine. */
   owners: () => Array<{ pub: string; priv: string }>;
-  /** Bytes the account's last checkpoint pays for, or 0: it has the free gigabyte. */
+  /** Bytes the account's last checkpoint pays for, or 0: it has the free gigabyte. Less while the relays take no more (relay/day-pay.ts): a message over that is refused whole, lost copies made again included. */
   reservedOf: (owner: string) => number;
   deviceId: () => string;
   /** Is this file in the account's record, whichever of its devices placed it? */
@@ -122,9 +122,10 @@ export class OwnerLines {
   }
 
   private async forOwner(owner: { pub: string; priv: string }, now: number): Promise<number> {
-    const { deps } = this, reserved = Math.max(deps.reservedOf(owner.pub), FREE_TIER_BYTES), part = partOf(owner.pub, deps.deviceId());
+    const { deps } = this, part = partOf(owner.pub, deps.deviceId());
     const answers = await deps.given(owner.pub);
     if (!answers?.length) return 0;
+    const reserved = Math.max(deps.reservedOf(owner.pub), FREE_TIER_BYTES);   // after the answers: they may say that less is taken now
     const inPart = (p: string) => new Given(answers.map(a => new Map(a.filter(l => l.part === p).map(l => [l.holder, l]))));
     const own = inPart(part), others = [...new Set(answers.flat().filter(l => l.part !== part && l.stands > 0).map(l => l.part))];
     const taken = others.reduce((n, p) => n + [...inPart(p).stands().values()].reduce((s, b) => s + b, 0), 0);

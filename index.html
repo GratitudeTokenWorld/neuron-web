@@ -1935,7 +1935,7 @@
               <li><strong>Mainnet:</strong> 1 account per face &nbsp;|&nbsp; <strong>Testnet:</strong> up to 3 per face</li>
               <li>Usernames are always lowercase (auto-converted)</li>
             </ul>
-            <p style="margin-top:12px;">Keeping other people's files earns UNIT: 1 UNIT for each GB kept for 30 days. It comes from the people whose files they are: storing beyond the free gigabyte costs 10 UNIT per GB per 30 days, one for each of its ten copies. Reading is free and pays nobody.</p>
+            <p style="margin-top:12px;">Keeping other people's files earns UNIT: 1 UNIT for each GB kept for 30 days. It comes from the people whose files they are: storing beyond the free gigabyte costs 10 UNIT per GB per 30 days, one for each of its ten copies. While the network is short of space both rise, to twice that at most. Reading is free and pays nobody.</p>
           </div>
 
           <!-- BLOCK TYPES -->
@@ -2227,8 +2227,9 @@ From what you earn beyond that, a tenth is burned.</pre>
             <pre class="help-pre">fee per day = 10 UNIT &#215; max(0, GB_reserved &#8722; 1 GB free) / 30   (rounded up)
 
 GB_reserved = what your latest checkpoint reserves: what you store, and a little room
-added files = three days of their fee at once, burned</pre>
-            <p>The fee is set aside for about three months at a time by a checkpoint on your own chain, and drains by the day: no block is written for time passing. When it runs out, nothing is owed and you can still send and receive; the free gigabyte stays covered (your oldest files first) and the rest are no longer repaired, though nothing is deleted.</p>
+added files = three days of their fee at once, burned
+from 60 % to 90 % full the fee rises evenly, to twice as much; all of it goes to those who keep the files</pre>
+            <p>The fee is set aside for about three months at a time by a checkpoint on your own chain, at twice the usual fee, and drains by the day; what the days did not cost comes back at the end of each period: no block is written for time passing. When it runs out, nothing is owed and you can still send and receive; the free gigabyte stays covered (your oldest files first) and the rest are no longer repaired, though nothing is deleted.</p>
             <h3>Score</h3>
             <pre class="help-pre">score            = latency_factor &#215; spotcheck_factor     (each floored at 0.1)
 latency_factor   = 1000ms / avg_retrieval_latency           (max 1.0)
@@ -2663,7 +2664,7 @@ interface PublishEstimate {
   /** True: publishing it now would throw NO_PROVIDERS, for space is short in the network; `warning` says what helps. */
   refused?: true;
   warning?: string;
-  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
+  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept: up to twice that while the network is short of space. Both 0 within the free gigabyte. */
   burnedNow: bigint;
   feePer30Days: bigint;
 }</pre>
@@ -2887,7 +2888,7 @@ interface Person {
                   <tr><td>Contracts</td><td>None - no contract VM by design; NFTs are native block types</td></tr>
                   <tr><td>Balances</td><td>bigint milli-UNIT on-chain; the API returns a number (safe up to Number.MAX_SAFE_INTEGER milli-UNIT)</td></tr>
                 <tr><td>Storage pay period</td><td>30 days</td></tr>
-                <tr><td>Storage price</td><td>10 UNIT per GB beyond the free gigabyte per 30 days, paid by the storer: 1 UNIT for each of ten copies, to the people who keep them, less a tenth burned</td></tr>
+                <tr><td>Storage price</td><td>10 UNIT per GB beyond the free gigabyte per 30 days, paid by the storer: 1 UNIT for each of ten copies, to the people who keep them, less a tenth burned; up to twice that while the network is short of space</td></tr>
                 <tr><td>Storage lease</td><td>12 hours without observed service before a replica stops counting</td></tr>
                 <tr><td>Payment recall</td><td>After 360 days unclaimed; after 10 years unclaimed and unrecalled, the UBI pot</td></tr>
                 <tr><td>Checkpoints</td><td>Written before a send: yearly, after 256 blocks, or when spending credit received since the last one; cosigned by 2 relays of the built-in set</td></tr>

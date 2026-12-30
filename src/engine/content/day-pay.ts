@@ -11,7 +11,7 @@
 
 import { hashHex, utf8ToBytes, type Hex } from '../core/hash.js';
 import { sign, verify } from '../core/keys.js';
-import { closeRow, COLLECT_PERIODS, FAILED_DAYS, PAID_COPIES, PERIOD_DAYS, splitDay, type Row, type Share } from './escrow.js';
+import { chargedAt, closeRow, COLLECT_PERIODS, FAILED_DAYS, PAID_COPIES, PERIOD_DAYS, rateOf, splitDay, type Row, type Share } from './escrow.js';
 import { parseDayShelf, type DayShelf } from './day-check.js';
 import { STORAGE_EPOCH_MS } from './provider-ledger.js';
 import { shelfRootOf, type ShelfLine } from './shelf-root.js';
@@ -110,6 +110,10 @@ export interface MyPay {
   held: HeldLine[]; given: Array<{ holder: Hex; part: string; number: number; filesRoot: Hex; bytes: number; stands: number }>;
   /** Since when, on its clock, this relay has kept lines without losing them: before that one may be missing for no fault of its owner's. */
   since?: number;
+  /** How full the network was on the last day all referees stated, in hundredths; absent: not known. */
+  full?: number;
+  /** Only while the relays take no more: of how many bytes this account may have ten copies listed. */
+  may?: number;
   pay?: { through?: number; closed: Array<[period: number, earned: string, back: string]>; open: Array<[period: number, days: number, gross: string, spent: string, back: string]> };
 }
 /** What a relay answered, or undefined for what is no answer. */
@@ -119,7 +123,7 @@ export function parseMyPay(raw: unknown): MyPay | undefined {
   if (!r.held.every(l => isLine(l) && isKey(l.owner) && isKey(l.person)) || !r.given.every(l => isLine(l) && isKey(l.holder) && isCount(l.stands))) return undefined;
   const row = (x: unknown, counts: number, amounts: number): boolean => Array.isArray(x) && x.length === counts + amounts && x.slice(0, counts).every(isCount) && x.slice(counts).every(a => typeof a === 'string' && AMOUNT.test(a));
   const pay = r.pay && (r.pay.through === undefined || r.pay.through === -1 || isCount(r.pay.through)) && Array.isArray(r.pay.closed) && Array.isArray(r.pay.open) && r.pay.closed.every(x => row(x, 1, 2)) && r.pay.open.every(x => row(x, 2, 3)) ? r.pay : undefined;
-  return { held: r.held, given: r.given, ...(isCount(r.since) ? { since: r.since } : {}), ...(pay ? { pay } : {}) };
+  return { held: r.held, given: r.given, ...(isCount(r.since) ? { since: r.since } : {}), ...(isCount(r.full) && r.full <= 100 ? { full: r.full } : {}), ...(isCount(r.may) ? { may: r.may } : {}), ...(pay ? { pay } : {}) };
 }
 
 /** What the next checkpoint of the person's main chain collects, and the oldest period in it. */
@@ -154,16 +158,44 @@ export const MAX_STATED = 20_000;
 export interface PaidHolder { holder: Hex; person: Hex; root: Hex }
 /** `fee`: what the lock pays for the day (escrow.ts `closedOn`), of `reserved` bytes. */
 export interface Storer { owner: Hex; person: Hex; fee: bigint; reserved: number }
-/** `failed`: holders that answered wrong over what they signed for. */
-export interface DayStatement { network: string; day: number; referee: Hex; holders: PaidHolder[]; storers: Storer[]; failed: Hex[]; sig: Hex }
+/** `failed`: holders that answered wrong over what they signed for. `full`: how full the network is ({@link fullOf}); absent when too few people keep files to say. */
+export interface DayStatement { network: string; day: number; referee: Hex; holders: PaidHolder[]; storers: Storer[]; failed: Hex[]; full?: number; sig: Hex }
 
-const statementHash = (s: Omit<DayStatement, 'sig'>): Hex => hashHex(utf8ToBytes(`day-pay-v2|${s.network}|${s.day}|${s.referee}`
-  + `|${s.holders.map(h => `${h.holder},${h.person},${h.root}`).join(';')}|${s.storers.map(o => `${o.owner},${o.person},${o.fee},${o.reserved}`).join(';')}|${s.failed.join(';')}`));
+/** Below this many people who keep files nobody can say how full the network is: one of them would be the middle. As for the checks (checker-draw.ts). */
+export const FULL_FROM_PEOPLE = 20;
+/** Of what a person keeps, how much counts: more, and made-up files that need no disk would buy a voice (sim/network-fill.ts). */
+const COUNTED_BYTES = 30 * 1024 ** 3;
+/** What a device that passed was shown to keep for others, and what its chain offers. */
+export interface KeptBy { person: Hex; kept: number; offered: number }
+/**
+ * How full the person in the middle is, in hundredths, each counting by what they were SHOWN to keep, 30 GB at most. Not kept over offered in all: an offer is
+ * only a word, and one liar in twenty would hide any shortage.
+ */
+export function fullOf(devices: readonly KeptBy[]): number | undefined {
+  const of = new Map<Hex, { kept: number; offered: number }>();
+  for (const { person, kept, offered } of devices) {
+    if (!(kept > 0) || !(offered > 0) || !Number.isFinite(kept + offered)) continue;
+    const p = of.get(person) ?? { kept: 0, offered: 0 };
+    of.set(person, { kept: p.kept + kept, offered: p.offered + offered });
+  }
+  if (of.size < FULL_FROM_PEOPLE) return undefined;
+  const all = [...of.values()].map(p => ({ full: Math.min(100, Math.floor((100 * p.kept) / p.offered)), weight: Math.min(COUNTED_BYTES, p.kept) })).sort((a, b) => a.full - b.full);
+  let left = all.reduce((n, p) => n + p.weight, 0) / 2;
+  for (const p of all) if ((left -= p.weight) <= 0) return p.full;
+  return all[all.length - 1]!.full;
+}
+/** The least that ALL referees state: one alone can keep the fee down, never raise it. Undefined if one cannot say. */
+export const agreedFull = (statements: readonly DayStatement[]): number | undefined =>
+  statements.length > 0 && statements.every(s => s.full !== undefined) ? Math.min(...statements.map(s => s.full!)) : undefined;
+
+const statementHash = (s: Omit<DayStatement, 'sig'>): Hex => hashHex(utf8ToBytes(`day-pay-v3|${s.network}|${s.day}|${s.referee}`
+  + `|${s.holders.map(h => `${h.holder},${h.person},${h.root}`).join(';')}|${s.storers.map(o => `${o.owner},${o.person},${o.fee},${o.reserved}`).join(';')}|${s.failed.join(';')}|${s.full ?? '-'}`));
 
 export function signStatement(s: Omit<DayStatement, 'sig' | 'referee'>, referee: { pub: Hex; priv: Hex }): DayStatement {
   const out = {
     network: s.network, day: s.day, referee: referee.pub,
     holders: [...s.holders].sort((a, b) => (a.holder < b.holder ? -1 : 1)), storers: [...s.storers].sort((a, b) => (a.owner < b.owner ? -1 : 1)), failed: [...s.failed].sort(),
+    ...(s.full !== undefined ? { full: s.full } : {}),
   };
   return { ...out, sig: sign(statementHash(out), referee.priv) };
 }
@@ -174,12 +206,12 @@ export const statementToWire = (s: DayStatement): unknown => ({ ...s, storers: s
 export function parseStatement(raw: unknown, network: string, referees: readonly Hex[]): DayStatement | null {
   const s = raw as (Omit<DayStatement, 'storers'> & { storers: Array<Omit<Storer, 'fee'> & { fee: string }> }) | null;
   if (!s || s.network !== network || !isCount(s.day) || !referees.includes(s.referee) || !Array.isArray(s.holders) || !Array.isArray(s.storers) || !Array.isArray(s.failed)) return null;
-  if (s.holders.length > MAX_STATED || s.storers.length > MAX_STATED || s.failed.length > MAX_STATED || !s.failed.every(isKey) || !rising(s.failed, h => h)) return null;
+  if (s.holders.length > MAX_STATED || s.storers.length > MAX_STATED || s.failed.length > MAX_STATED || (s.full !== undefined && !(isCount(s.full) && s.full <= 100)) || !s.failed.every(isKey) || !rising(s.failed, h => h)) return null;
   if (!s.holders.every(h => h && isKey(h.holder) && isKey(h.person) && isHash(h.root)) || !rising(s.holders, h => h.holder)) return null;
   if (!s.storers.every(o => o && isKey(o.owner) && isKey(o.person) && typeof o.fee === 'string' && AMOUNT.test(o.fee) && isCount(o.reserved)) || !rising(s.storers, o => o.owner)) return null;
   const out = {
     network, day: s.day, referee: s.referee, holders: s.holders.map(({ holder, person, root }) => ({ holder, person, root })),
-    storers: s.storers.map(({ owner, person, fee, reserved }) => ({ owner, person, fee: BigInt(fee), reserved })), failed: [...s.failed],
+    storers: s.storers.map(({ owner, person, fee, reserved }) => ({ owner, person, fee: BigInt(fee), reserved })), failed: [...s.failed], ...(s.full !== undefined ? { full: s.full } : {}),
   };
   return signed(s.sig, statementHash(out), s.referee) ? { ...out, sig: s.sig } : null;
 }
@@ -226,10 +258,12 @@ export function addDay(month: Month, statements: readonly DayStatement[], linesO
       if (l) l.push({ holder: h.holder, bytes }); else shares.set(owner, [{ holder: h.holder, bytes }]);
     }
   }
-  const copies = BigInt(PAID_COPIES), splits = [...storers.values()].filter(o => o.fee > 0n).map(o => {
+  const rate = rateOf(agreedFull(statements)), copies = BigInt(PAID_COPIES), splits = [...storers.values()].filter(o => o.fee > 0n).map(o => {
     const lines = shares.get(o.owner) ?? [], listed = lines.reduce((n, l) => n + BigInt(l.bytes), 0n), over = (listed + copies - 1n) / copies;
     // More than ten times what is reserved only while the owner has just reserved less: then all of them share.
-    return { o, ...splitDay(o.fee, over > BigInt(o.reserved) ? over : BigInt(o.reserved), lines) };
+    // The lock paid for the highest rate; what the day did not cost goes back with what nobody earned.
+    const charged = chargedAt(o.fee, rate), split = splitDay(charged, over > BigInt(o.reserved) ? over : BigInt(o.reserved), lines);
+    return { o, earned: split.earned, back: split.back + o.fee - charged };
   });
   for (const { o, earned, back } of splits) {
     for (const [holder, n] of earned) {
