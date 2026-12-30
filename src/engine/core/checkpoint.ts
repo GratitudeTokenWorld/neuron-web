@@ -650,6 +650,12 @@ export function anchorBefore(chain: readonly Block[], beforeIndex: number): Chec
   return undefined;
 }
 
+/** What a step adds to the balance: to one that cannot see its source, unshown. */
+export function riseOf(step: BlockContent, before: BlockContent): bigint {
+  const rise = step.balance - balanceBase(step, before);
+  return rise > 0n ? rise : 0n;
+}
+
 /**
  * D19 (S34) on a light claim: is `send` covered by credit a cosigned anchor
  * vouched for? From the anchor (P = its pending; an open's is 0) every step
@@ -661,10 +667,7 @@ export function anchorBefore(chain: readonly Block[], beforeIndex: number): Chec
  */
 export function lightBackingError(steps: readonly BlockContent[], anchorPending: bigint): string | undefined {
   let unshown = anchorPending;
-  for (let i = 1; i < steps.length; i++) {
-    const rise = steps[i]!.balance - balanceBase(steps[i]!, steps[i - 1]!);
-    if (rise > 0n) unshown += rise;
-  }
+  for (let i = 1; i < steps.length; i++) unshown += riseOf(steps[i]!, steps[i - 1]!);
   const send = steps[steps.length - 1]!;
   return send.balance >= unshown ? undefined
     : `send not backed: ${unshown - send.balance} milli-UNIT of its funding is unshown since the last checkpoint`;
