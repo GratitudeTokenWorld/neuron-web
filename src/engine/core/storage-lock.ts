@@ -7,7 +7,7 @@ import { dayOf } from '../content/checker-draw.js';
 import { STORAGE_EPOCH_MS } from '../content/provider-ledger.js';
 import { storedBytesOf } from '../content/storage-charge.js';
 import { FREE_TIER_BYTES, GB_BYTES } from '../content/storage-price.js';
-import { anchorBefore, checkpointFromHex, lightBackingError } from './checkpoint.js';
+import { anchorBefore, checkpointFromHex, riseOf } from './checkpoint.js';
 import type { Block } from './block.js';
 
 export interface StorageLock {
@@ -27,7 +27,9 @@ export function storageLockOf(chain: readonly Block[]): StorageLock | undefined 
   if (!head || !anchor) return undefined;
   const paid = Math.max(anchor.lock.bytes, FREE_TIER_BYTES), since = chain.slice(chain.findIndex(b => b.hash === anchor.hash));
   const over = since.find((b, i) => i > 0 && b.type === 'storage-commit' && storedBytesOf(b) > paid);
-  const backed = !over || since.every((b, i) => i === 0 || !b.storageCharge || !lightBackingError(since.slice(0, i + 1), pendingAt(since[0]!)));
+  // `lightBackingError` at every paying commit, in one pass: anybody can write thousands of them, and each holder reads them.
+  let unshown = over ? pendingAt(since[0]!) : 0n;
+  const backed = !over || since.every((b, i) => { if (i > 0) unshown += riseOf(b, since[i - 1]!); return i === 0 || !b.storageCharge || b.balance >= unshown; });
   return { lock: anchor.lock, stored: storedBytesOf(head), ...(over && backed ? { overSince: dayOf(over.timestamp) } : {}) };
 }
 const pendingAt = (anchor: Block): bigint => (anchor.type === 'checkpoint' ? checkpointFromHex(anchor.checkpoint).statement.pending : 0n);

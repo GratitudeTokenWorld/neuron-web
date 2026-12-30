@@ -4,7 +4,7 @@ import { append, head, open, pub, send, sub, type Chain } from './test-chains.js
 import { at, buildWorld, checkpointAt, DAY, random, worldLedger } from './test-world.js';
 import { MINT } from './engine/types.js';
 import { attestAt, TEST_ATTESTERS, testIdentityPolicy } from '../engine/core/test-identity.js';
-import { balanceAfter, checkpointFromHex, checkpointToHex, cosign, type CheckpointStatement } from '../engine/core/checkpoint.js';
+import { balanceAfter, checkpointFromHex, checkpointToHex, cosign, lightBackingError, type CheckpointStatement } from '../engine/core/checkpoint.js';
 import { coveredUntil, lockOn, lockPlan, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
 import { dayFee, GRACE_DAYS, lockError as lockErrorOf, payPeriodOf, raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
@@ -120,6 +120,26 @@ describe('three days of grace', () => {
     at(a, T0 + 2, { type: 'receive', sourceHash: 'cd'.repeat(32), amount: 10n ** 15n }, 10n ** 15n);
     commit(a, T0 + 3, 2_000_000 * GB);            // more than its own UNIT covers
     expect(storageLockOf(a.blocks)!.overSince).toBeUndefined();
+  });
+});
+
+describe('whether the grace was paid for with shown credit', () => {
+  it('is found in one pass exactly as the rule for a light claim finds it at each commit', () => {
+    const rnd = random(77), seen = new Set<boolean>();
+    for (let k = 0; k < 300; k++) {
+      let balance = BigInt(rnd(3_000));
+      const chain = [{ index: 0, type: 'open', hash: 'h0', balance, timestamp: T0 }] as unknown as Block[];
+      for (let i = 1; i < 2 + rnd(12); i++) {
+        const storageCharge = rnd(3) ? undefined : BigInt(rnd(900)), change = storageCharge !== undefined ? -storageCharge : BigInt(rnd(1200)) - 600n;
+        balance = balance + change < 0n ? 0n : balance + change;
+        chain.push({ index: i, type: storageCharge === undefined ? (change > 0n ? 'receive' : 'send') : 'storage-commit', hash: `h${i}`, balance, timestamp: T0 + i, storedBytes: 5 * GB, ...(storageCharge ? { storageCharge } : {}) } as unknown as Block);
+      }
+      if (!chain.some(b => b.type === 'storage-commit')) continue;
+      const backed = chain.every((b, i) => i === 0 || !b.storageCharge || !lightBackingError(chain.slice(0, i + 1), 0n));
+      expect(storageLockOf(chain)!.overSince !== undefined).toBe(backed);
+      seen.add(backed);
+    }
+    expect(seen.size).toBe(2);
   });
 });
 
