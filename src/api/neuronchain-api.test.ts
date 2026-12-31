@@ -339,11 +339,29 @@ describe('NeuronChainAPI — what the screens needed beside it (C3, C11, C12)', 
     expect(api.getStorageOffer('p')).toBeNull();
     node.ledger.storageProviders.set('p', p as never);
     vi.spyOn(node.ledger, 'isProviderLive').mockReturnValue(true);
-    Object.assign(node.storage, { registeredOnAnotherDevice: () => true, getReceipts: () => [] });
-    expect(api.getStorageOffer('p')).toEqual({ ...p, live: true, measured: false, onThisDevice: false });
+    Object.assign(node.storage, { registeredOnAnotherDevice: () => true, leavingAs: () => false, getReceipts: () => [] });
+    expect(api.getStorageOffer('p')).toEqual({ ...p, live: true, measured: false, onThisDevice: false, leaving: false });
     expect(api.listStorageProviders()).toMatchObject([{ pub: 'p', live: true, measured: false }]);
     p.capacityGB = 0;
     expect(api.getStorageOffer('p')).toBeNull();
+  });
+
+  it('leaving outlasts a change of the offered space, and an offer made anew starts without it', async () => {
+    let left = '';
+    const { api, node } = withNode(), p = { pub: 'p', capacityGB: 5, score: 1 }, keys = { pub: 'p', priv: '1'.repeat(64) };
+    Object.assign(node, { localKeys: new Map([['p', keys]]) });
+    Object.assign(node.storage, { registeredOnAnotherDevice: () => false, getReceipts: () => [], leaveAs: (pub: string, on: boolean) => { left = on ? pub : ''; }, leavingAs: (pub: string) => left === pub });
+    expect(() => api.leaveStorage('p')).toThrow();                       // it offers nothing
+    node.ledger.storageProviders.set('p', p as never);
+    api.leaveStorage('p');
+    expect(api.getStorageOffer('p')?.leaving).toBe(true);
+    Object.assign(node, { writeOffer: async () => ({ success: true }) });
+    await node.registerStorage('p', 7, keys as never);                   // only resized
+    expect(api.getStorageOffer('p')?.leaving).toBe(true);
+    p.capacityGB = 0;
+    await node.registerStorage('p', 7, keys as never);
+    p.capacityGB = 7;
+    expect(api.getStorageOffer('p')?.leaving).toBe(false);
   });
 
   it('a stream address is for a large file; for a small, a hidden or an absent one it says so', async () => {

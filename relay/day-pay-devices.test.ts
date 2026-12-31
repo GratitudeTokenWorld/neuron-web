@@ -208,7 +208,8 @@ describe('a server that is full, and one that is leaving', () => {
   it('leaving: it is paid until another has its file, and then nobody counts on it', async () => {
     const w = await stored(), [h] = w.held, { say } = await heard(w, h!), counted = () => h!.sm.countedOn(h!.pub);
     expect(await counted()).toEqual({ people: 1, bytes: w.bytes });
-    h!.sm.setLeaving(true);
+    h!.sm.leaveAs(h!.pub, true);                        // as a person says it; a server's setting is `setLeaving`
+    expect(['leavingAs', 'goesSoon'].map(f => [h!, w.owner].map(d => (d.sm as unknown as Record<string, (p: string) => boolean>)[f]!(d.pub)))).toEqual([[true, false], [true, false]]);
     expect((await say()).checkMe).toBeDefined();
     expect(w.owner.sm.holderCounts(w.root).live).toBe(9);
     // Nobody has replaced it yet: its line stands, and it earns.

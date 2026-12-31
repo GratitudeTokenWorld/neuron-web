@@ -451,13 +451,29 @@ announceStorage(account: string): Promise<void>
 
 Tells the network where this device is, so it can be asked for files. The node does it by itself, soon after `serveStorage` too.
 
+### leaveStorage
+
+```ts
+leaveStorage(account: string, leaving = true): void
+```
+
+Announces that this device will stop, so that others copy its files first. Until then it takes in nothing new, and still serves and is paid; `getStorageCounted` says when no file counts on it, and `stopServing` ends it. `false` takes it back.
+
+### getStorageCounted
+
+```ts
+getStorageCounted(account: string): Promise<{ people: number; bytes: number } | null>
+```
+
+Whose files are paid for on this account's space, and how much that is, asked of the relays. Null: they did not all answer.
+
 ### stopServing
 
 ```ts
 stopServing(account: string): Promise<void>
 ```
 
-Stops offering it.
+Stops offering it at once: files that counted on this device are a copy short until others have them. See `leaveStorage`.
 
 ### getStorageOffer
 
@@ -708,6 +724,8 @@ interface Provider extends StorageProvider {
 interface StorageOffer extends Provider {
   /** Does the account serve from this device? Its space is of one device; the others only show it. */
   onThisDevice: boolean;
+  /** Set by NeuronChainAPI.leaveStorage: it still serves and is paid, but takes in nothing new. */
+  leaving: boolean;
 }
 
 interface StorageClock {

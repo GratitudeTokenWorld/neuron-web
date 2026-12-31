@@ -120,6 +120,8 @@ export interface Provider extends StorageProvider {
 export interface StorageOffer extends Provider {
   /** Does the account serve from this device? Its space is of one device; the others only show it. */
   onThisDevice: boolean;
+  /** Set by {@link NeuronChainAPI.leaveStorage}: it still serves and is paid, but takes in nothing new. */
+  leaving: boolean;
 }
 export interface StorageClock {
   /** 'normal', or a faster one in development; all devices must have the same. */
@@ -395,7 +397,21 @@ export class NeuronChainAPI {
   }
   /** Tells the network where this device is, so it can be asked for files. The node does it by itself, soon after {@link serveStorage} too. */
   async announceStorage(account: string): Promise<void> { await this.node.storage.broadcastStorageStats(account, keysOf(this.node, account)); }
-  /** Stops offering it. */
+  /**
+   * Announces that this device will stop, so that others copy its files first. Until then it takes in nothing new, and still serves and is
+   * paid; {@link getStorageCounted} says when no file counts on it, and {@link stopServing} ends it. `false` takes it back.
+   */
+  leaveStorage(account: string, leaving = true): void {
+    keysOf(this.node, account);
+    if (!this.getStorageOffer(account)?.onThisDevice) throw refusal('Not a registered storage provider');
+    this.node.storage.leaveAs(account, leaving);
+  }
+  /** Whose files are paid for on this account's space, and how much that is, asked of the relays. Null: they did not all answer. */
+  async getStorageCounted(account: string): Promise<{ people: number; bytes: number } | null> {
+    keysOf(this.node, account);
+    return await this.node.storage.countedOn(account) ?? null;
+  }
+  /** Stops offering it at once: files that counted on this device are a copy short until others have them. See {@link leaveStorage}. */
   async stopServing(account: string): Promise<void> {
     const r = await this.node.deregisterStorage(account, keysOf(this.node, account));
     if (!r.success) throw refusal(r.error);
@@ -403,7 +419,7 @@ export class NeuronChainAPI {
   /** What an account offers. Null: nothing, as far as this device knows. */
   getStorageOffer(account: string): StorageOffer | null {
     const { ledger, storage } = this.node, p = ledger.storageProviders.get(account);
-    return p && p.capacityGB > 0 ? { ...this.provider(p), onThisDevice: !storage.registeredOnAnotherDevice(account) } : null;
+    return p && p.capacityGB > 0 ? { ...this.provider(p), onThisDevice: !storage.registeredOnAnotherDevice(account), leaving: storage.leavingAs(account) } : null;
   }
   /** Providers this device knows, best first. `live`: only those seen serving now, the ones that count as copies. */
   listStorageProviders(o: { live?: boolean; limit?: number } = {}): Provider[] {

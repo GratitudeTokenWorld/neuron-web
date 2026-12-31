@@ -73,6 +73,23 @@ test.describe('T8 — provider lifecycle', () => {
     }
   });
 
+  test('step 2b — preparing to stop keeps it serving, says what still counts on it, and can be taken back', async () => {
+    let asked = 0;
+    a.page.on('request', r => { if (r.url().includes('/my-pay')) asked++; });
+    const [button, status] = ['#btnLeaveStorage', '#leaveStorageStatus'].map(q => a.page.locator(q));
+    await button!.click();
+    await expect(button!).toHaveText('Keep Serving');
+    // Nobody stored anything here: once every relay has said so, it may stop. Never before.
+    await expect(status!).toContainText('No file counts on this device any more', { timeout: 60_000 });
+    await expect(a.page.locator('#stopServingArea')).toBeVisible();
+    await button!.click();
+    await expect(button!).toHaveText('Prepare to Stop');
+    await expect(status!).toContainText('Going to stop?');
+    // An open tab does not ask again on every event (S89).
+    await a.page.waitForTimeout(20_000);
+    expect(asked).toBeLessThan(8);
+  });
+
   test('step 3 — deregistering removes it from discovery, and it can come back', async () => {
     test.setTimeout(600_000);
     await a.page.click('#btnStopServing');

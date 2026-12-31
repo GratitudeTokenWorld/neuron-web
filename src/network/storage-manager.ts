@@ -131,6 +131,8 @@ export const PRESENCE_ASK_MIN_MS = 60_000;
 
 /** The first shelf check after the start. ASSUMED: the relays and the holders' addresses are known by then. */
 const FIRST_SHELF_CHECK_MS = 90_000;
+/** The account whose space on this device is being given up (`leaveAs`). */
+const LEAVING_KEY = 'neuronchain_leaving';
 /** Files whose new copies are being pushed at one time. ASSUMED: each is ≤ 1 MB a block to up to ten devices, and a phone does it too. */
 const MAX_REPAIR_PUSHES = 16;
 
@@ -398,13 +400,13 @@ export class StorageManager extends EventEmitter {
         this.proofs.noteBackings(env);
       },
       // Since ever: for owners that is longer than a lease, so they replace it now, while it still serves.
-      paused: () => (this.leaving ? 0 : this.paused),
+      paused: () => (this.goesSoon() ? 0 : this.paused),
       servesAll: () => this.servesAll(),
     });
     this.intake = new CacheIntake({
       ledger, net, store, localKeys, emit, sendReceipt,
       servesFromThisDevice: servesHere,
-      leaving: () => this.leaving,
+      leaving: () => this.goesSoon(),
       localDeviceId: getDeviceId,
       isOwnUpload: cid => this.ownCids.has(cid),
       hasRoom: bytes => this.room.hasRoom(bytes),
@@ -445,7 +447,7 @@ export class StorageManager extends EventEmitter {
       me: async () => { const pub = this.servingPub(), addr = pub && await store.getSmokeHostname(); return pub && addr ? { pub, addr } : undefined; },
       hasRoom: async () => {
         const p = this.ledger.storageProviders.get(this.servingPub() ?? '');
-        return !!p && this.paused === undefined && !this.leaving && await this.room.hasRoom();
+        return !!p && this.paused === undefined && !this.goesSoon() && await this.room.hasRoom();
       },
       isPerson: owner => this.isPerson(owner),
       takeIn: async (list, parts, sources) => {
@@ -680,6 +682,17 @@ export class StorageManager extends EventEmitter {
     this.leaving = on;
     void this.repostPresence();
   }
+
+  /** The same, said by a person for this device: remembered between visits, for that account alone. */
+  leaveAs(pub: string, on: boolean): void {
+    if (on === this.leavingAs(pub)) return;
+    kv().set(LEAVING_KEY, on ? pub : '');
+    void this.repostPresence();
+  }
+  leavingAs(pub: string | undefined): boolean {
+    try { return !!pub && kv().get(LEAVING_KEY) === pub; } catch { return false; }
+  }
+  private goesSoon(): boolean { return this.leaving || this.leavingAs(this.servingPub()); }
 
   /** The people whose files are paid for here, and how much that is, as the relay with the most has it; undefined: they did not all say. */
   async countedOn(pub: string): Promise<{ people: number; bytes: number } | undefined> {

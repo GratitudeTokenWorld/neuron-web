@@ -27,7 +27,7 @@ import { Journal } from '../src/storage-node/journal.js';
 import { isPeerRelay } from './attendance.js';
 import { DAY_PAY_FILE } from './config.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
-import { checkAndRecordIp, DAY_PAY_IP_MAX, getClientIp, ipDayPayLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
+import { checkAndRecordIp, DAY_PAY_IP_MAX, getClientIp, ipDayPayLog, ipMyPayLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
 import { forgetNetwork } from './network-keys.js';
 
 /** How far from this clock an owner's message or a device's question may be; longer than a line ended is remembered, an old message would bring it back. */
@@ -543,8 +543,8 @@ export function payView(network: string, person: Hex, referees: readonly Hex[]):
 
 const json = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' };
 const send = (res: ServerResponse, status: number, body: unknown): void => { res.writeHead(status, json); res.end(JSON.stringify(body)); };
-const limited = (req: IncomingMessage, res: ServerResponse): boolean => {
-  if (checkAndRecordIp(ipDayPayLog, getClientIp(req), DAY_PAY_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) return false;
+const limited = (req: IncomingMessage, res: ServerResponse, log = ipDayPayLog): boolean => {
+  if (checkAndRecordIp(log, getClientIp(req), DAY_PAY_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) return false;
   send(res, 429, { error: `Rate limit: max ${DAY_PAY_IP_MAX} per IP per minute` });
   return true;
 };
@@ -565,7 +565,7 @@ export const handleShelf = (req: IncomingMessage, res: ServerResponse, archive: 
 
 /** GET /my-pay?network=&pub=&ts=&sig=: a device's lines and its person's pay (`myPayPayload`), signed: a device counts referees, not addresses. */
 export function handleMyPay(req: IncomingMessage, res: ServerResponse, archive: (network: string) => Archive, referees: (network: string) => readonly Hex[], me: { pub: Hex; priv: Hex }): void {
-  if (limited(req, res)) return;
+  if (limited(req, res, ipMyPayLog)) return;
   const q = new URL(req.url!, 'http://localhost').searchParams, network = networkParam(q), pub = q.get('pub') ?? '', ts = Number(q.get('ts')), sig = q.get('sig') ?? '';
   if (!/^0[23][0-9a-f]{64}$/.test(pub) || !/^[0-9a-f]{128}$/.test(sig) || !(Math.abs(Date.now() - ts) <= CLOCK_MS) || !verify(sig, myPayPayload(network, pub, ts), pub)) {
     send(res, 403, { error: 'the question must be signed by the device it is about, now' });

@@ -1624,8 +1624,10 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <input type="number" class="form-input" id="adjustCapacityGB" placeholder="Capacity (GB)" min="1" max="10000" style="width:160px;" />
             <button class="btn btn-outline" id="btnAdjustCapacity">Adjust Capacity</button>
+            <button class="btn btn-outline" id="btnLeaveStorage">Prepare to Stop</button>
             <button class="btn btn-outline" id="btnStopServing" style="color:var(--danger);border-color:var(--danger);">Stop Serving Storage</button>
           </div>
+          <div id="leaveStorageStatus" role="status" style="font-size:12px;color:var(--text-dim);margin-top:8px;"></div>
         </div>
       </div>
 
@@ -2433,7 +2435,9 @@ stop();</pre>
 <tbody>
 <tr><td class="mono">serveStorage(o: { account: string; capacityGB: number }): Promise&lt;void&gt;</td><td>Offers space on this device to others under <code>account</code>, or changes how much. Paid from the storers' fees for each day the checks are passed.</td></tr>
 <tr><td class="mono">announceStorage(account: string): Promise&lt;void&gt;</td><td>Tells the network where this device is, so it can be asked for files. The node does it by itself, soon after <code>serveStorage</code> too.</td></tr>
-<tr><td class="mono">stopServing(account: string): Promise&lt;void&gt;</td><td>Stops offering it.</td></tr>
+<tr><td class="mono">leaveStorage(account: string, leaving = true): void</td><td>Announces that this device will stop, so that others copy its files first. Until then it takes in nothing new, and still serves and is paid; <code>getStorageCounted</code> says when no file counts on it, and <code>stopServing</code> ends it. <code>false</code> takes it back.</td></tr>
+<tr><td class="mono">getStorageCounted(account: string): Promise&lt;{ people: number; bytes: number } | null&gt;</td><td>Whose files are paid for on this account's space, and how much that is, asked of the relays. Null: they did not all answer.</td></tr>
+<tr><td class="mono">stopServing(account: string): Promise&lt;void&gt;</td><td>Stops offering it at once: files that counted on this device are a copy short until others have them. See <code>leaveStorage</code>.</td></tr>
 <tr><td class="mono">getStorageOffer(account: string): StorageOffer | null</td><td>What an account offers. Null: nothing, as far as this device knows.</td></tr>
 <tr><td class="mono">listStorageProviders(o: { live?: boolean; limit?: number } = {}): Provider[]</td><td>Providers this device knows, best first. <code>live</code>: only those seen serving now, the ones that count as copies.</td></tr>
 <tr><td class="mono">lookupStorageProviders(): Promise&lt;number&gt;</td><td>Asks the relays for providers this device does not know yet; <code>listStorageProviders</code> then has them. Returns how many they named.</td></tr>
@@ -2610,6 +2614,8 @@ interface Provider extends StorageProvider {
 interface StorageOffer extends Provider {
   /** Does the account serve from this device? Its space is of one device; the others only show it. */
   onThisDevice: boolean;
+  /** Set by NeuronChainAPI.leaveStorage: it still serves and is paid, but takes in nothing new. */
+  leaving: boolean;
 }
 
 interface StorageClock {

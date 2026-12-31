@@ -1082,7 +1082,11 @@ export class NeuronNode extends EventEmitter {
 
   /** Register as a storage provider. capacityGB = 0 deregisters. */
   async registerStorage(pub: string, capacityGB: number, keys: KeyPair): Promise<{ success: boolean; error?: string }> {
-    return this.writeOffer(pub, keys, () => this.ledger.createStorageRegister(pub, capacityGB, engineKeysFromAppPrivate(keys.priv), getDeviceId()));
+    // An offer made anew is not leaving, whatever this device said of an earlier one; one that is only resized still is.
+    const anew = !(this.ledger.storageProviders.get(pub)?.capacityGB) || this.storage.registeredOnAnotherDevice(pub);
+    const r = await this.writeOffer(pub, keys, () => this.ledger.createStorageRegister(pub, capacityGB, engineKeysFromAppPrivate(keys.priv), getDeviceId()));
+    if (r.success && anew) this.storage.leaveAs(pub, false);
+    return r;
   }
 
   /** A server's program asks again by itself (storage-node/headless-node.ts), so there it is one try and no request of its own. */

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { ContentRecord } from './content-library';
 import {
   holdersCellHtml, librarySizeText, libraryRowHtml, myProviderStatsRowHtml, providerRowHtml,
-  storageNetworkFigures, storageStatBarHtml, myStorageHtml, payHtml, type ProviderView,
+  storageNetworkFigures, storageStatBarHtml, myStorageHtml, payHtml, leavingText, type ProviderView,
 } from './storage-view.js';
 import { HOSTILE, callRecorder, handlersOf, hasInjectedMarkup, runHandler } from './test-html.js';
 
@@ -12,6 +12,15 @@ const provider = (over: Partial<ProviderView> = {}): ProviderView => ({
 });
 const row = (p: ProviderView, o: Partial<{ isMine: boolean; live: boolean; measuredPerf: boolean }> = {}) =>
   providerRowHtml(p, { isMine: false, live: true, measuredPerf: true, ...o });
+
+describe('leavingText', () => {
+  it('says a device can stop only when every relay said that nothing counts on it', () => {
+    expect(leavingText(true, { people: 0, bytes: 0 })).toContain('You can stop now');
+    for (const c of [undefined, null, { people: 1, bytes: 5 }, { people: 2, bytes: 0 }]) expect(leavingText(true, c)).not.toContain('can stop');
+    expect(leavingText(true, { people: 1, bytes: 2048 })).toContain('Files of 1 person (2.0 KB) still count');
+    expect(leavingText(false, { people: 0, bytes: 0 })).not.toContain('can stop now');
+  });
+});
 
 describe('providerRowHtml — rendering safety', () => {
   it('a DISCOVERED provider with a markup capacityGB cannot inject (String#toLocaleString returns the string)', () => {

@@ -7,7 +7,7 @@ import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
 import { api, appState } from './state';
-import { refreshStorage, servingOffer } from './storage-tab';
+import { refreshLeaving, refreshStorage, servingOffer } from './storage-tab';
 
 export function wireStorageProvider(): void {
   $('#btnServeStorage')?.addEventListener('click', async () => {
@@ -60,6 +60,13 @@ export function wireStorageProvider(): void {
     if (!newGB || newGB <= 0) { toast('Enter a valid capacity in GB', 'error'); return; }
 
     try { await api.serveStorage({ account: offer.pub, capacityGB: newGB }); toast(`Capacity updated to ${newGB} GB`, 'success'); refreshStorage(); }
+    catch (e) { toast(`Error: ${(e as Error).message}`, 'error'); }
+  });
+
+  $('#btnLeaveStorage')?.addEventListener('click', () => {
+    const offer = servingOffer();
+    if (!offer) { toast('Not currently serving storage', 'error'); return; }
+    try { api.leaveStorage(offer.pub, !offer.leaving); refreshStorage(); void refreshLeaving(); }
     catch (e) { toast(`Error: ${(e as Error).message}`, 'error'); }
   });
 

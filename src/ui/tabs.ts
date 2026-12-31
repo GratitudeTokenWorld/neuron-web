@@ -10,7 +10,7 @@ import { $, $$ } from './dom';
 import { refreshExplorer } from './explorer';
 import { refreshNode } from './node-tab';
 import { api } from './state';
-import { refreshArchiveFileCount, refreshStorage, refreshStoragePay } from './storage-tab';
+import { refreshArchiveFileCount, refreshLeaving, refreshStorage, refreshStoragePay } from './storage-tab';
 import { refreshTransfer } from './transfer-view';
 
 export function wireTabs(): void {
@@ -26,6 +26,7 @@ export function wireTabs(): void {
       if (['explorer', 'account', 'transfer'].includes(tabId)) {
         api.resync();
       }
+      if (tabId === 'storage') storageAskedAt = -Infinity;
       refreshTab();
     });
   });
@@ -51,6 +52,22 @@ export function activeTab(): string {
   return document.querySelector('.tab-btn.active')?.getAttribute('data-tab') || 'node';
 }
 
+/**
+ * What the Storage tab asks the relays: when it is opened, and every few minutes while it stays open. `refreshTab` also runs on every
+ * event, several a second in a busy network, and each answer brings more: asked there, one open tab sent 130 questions a minute (S89).
+ */
+export const STORAGE_ASK_MS = 5 * 60_000;
+let storageAskedAt = -Infinity;
+function askForStorage(): void {
+  const now = performance.now();
+  if (now - storageAskedAt < STORAGE_ASK_MS) return;
+  storageAskedAt = now;
+  void api.lookupStorageProviders();
+  void refreshArchiveFileCount();
+  void refreshStoragePay();
+  void refreshLeaving();
+}
+
 export function refreshTab() {
   switch (activeTab()) {
     case 'chain': refreshChain(); break;
@@ -58,13 +75,9 @@ export function refreshTab() {
     case 'account': refreshAccount(); refreshDevices(); break;
     case 'transfer': refreshTransfer(); break;
     case 'explorer': refreshExplorer(); break;
-    // Re-ask the archives when the tab is opened, so looking at the list is
-    // itself a refresh rather than a view of whenever the last poll happened.
     case 'storage':
       refreshStorage();
-      void api.lookupStorageProviders();
-      void refreshArchiveFileCount();
-      void refreshStoragePay();
+      askForStorage();
       break;
   }
 }

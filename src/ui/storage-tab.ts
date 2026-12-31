@@ -6,7 +6,7 @@
 import type { StorageOffer } from '../api/neuronchain-api';
 import { loadContentLibrary } from './content-library';
 import { $, escHtml } from './dom';
-import { libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, spaceNoticeText, storageStatBarHtml } from './storage-view';
+import { leavingText, libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, spaceNoticeText, storageStatBarHtml } from './storage-view';
 import { api, appState } from './state';
 
 export function setStorageTypeFields(type: string): void {
@@ -31,7 +31,7 @@ export async function refreshArchiveFileCount(): Promise<void> {
   } catch { /* offline — leave the last measurement, or "—" */ }
 }
 
-/** What each account here earned, asked of the relays when the Storage tab opens, never on a timer. */
+/** What each account here earned, asked of the relays by tabs.ts → `askForStorage` alone. */
 export async function refreshStoragePay(): Promise<void> {
   const el = document.getElementById('storagePay');
   if (!el) return;
@@ -41,6 +41,15 @@ export async function refreshStoragePay(): Promise<void> {
 
 /** The account here that offers storage, if one does. */
 export const servingOffer = (): StorageOffer | undefined => appState.localAccounts.map(a => api.getStorageOffer(a.pub)).find(o => o !== null) ?? undefined;
+
+/** Whether files still count on this device, asked when the Storage tab opens and when the person says it will stop. */
+let counted: { people: number; bytes: number } | null | undefined;
+export async function refreshLeaving(): Promise<void> {
+  const offer = servingOffer();
+  if (!offer?.leaving) { counted = undefined; return; }
+  counted = await api.getStorageCounted(offer.pub).catch(() => null);
+  refreshStorage();
+}
 
 const copiesOf = (cid: string) => { const f = api.getMyFile(cid); return { live: f?.copies ?? 0, ever: f?.copiesEver ?? 0 }; };
 
@@ -90,6 +99,8 @@ export function refreshStorage() {
     statsDiv.style.display = 'block';
     stopArea.style.display = 'block';
     $('#myProviderStatsRow').innerHTML = myProviderStatsRowHtml(offer);
+    $('#btnLeaveStorage').textContent = offer.leaving ? 'Keep Serving' : 'Prepare to Stop';
+    $('#leaveStorageStatus').textContent = leavingText(offer.leaving, counted);
   } else {
     serveForm.style.display = 'block';
     statsDiv.style.display = 'none';
