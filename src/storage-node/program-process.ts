@@ -14,22 +14,26 @@ export interface Ending {
   log(m: string): void;
 }
 
-/** Runs `stop` on the first signal and exits 0 when it finished, 1 when it failed or took past `withinMs`. */
-export function exitOnSignals(stop: () => Promise<void>, end: Ending, withinMs = STOP_WITHIN_MS): () => void {
+/**
+ * Runs `stop` on the first signal and exits 0 when it finished, 1 when it failed or took past `withinMs`.
+ * `own`: the program's own reason to end, logged, with the code it exits with after the same clean stop.
+ */
+export function exitOnSignals(stop: () => Promise<void>, end: Ending, withinMs = STOP_WITHIN_MS, own?: { reason: Promise<string>; code: number }): () => void {
   let stopping = false;
-  const onSignal = (signal: string) => {
+  const onSignal = (signal: string, code = 0) => {
     if (stopping) return;
     stopping = true;
     end.log(`${signal}: stopping`);
-    const timer = setTimeout(() => { end.log(`not stopped within ${withinMs / 1000} s: exiting`); end.abort(1); }, withinMs);
+    const timer = setTimeout(() => { end.log(`not stopped within ${withinMs / 1000} s: exiting`); end.abort(code || 1); }, withinMs);
     stop().then(
-      () => { clearTimeout(timer); end.log('stopped'); end.exit(0); },
-      (e: unknown) => { clearTimeout(timer); end.log(`stop failed: ${message(e)}`); end.exit(1); },
+      () => { clearTimeout(timer); end.log('stopped'); end.exit(code); },
+      (e: unknown) => { clearTimeout(timer); end.log(`stop failed: ${message(e)}`); end.exit(code || 1); },
     );
   };
   const term = () => onSignal('SIGTERM'), int = () => onSignal('SIGINT');
   process.on('SIGTERM', term);
   process.on('SIGINT', int);
+  void own?.reason.then(why => onSignal(why, own.code));
   return () => { process.off('SIGTERM', term); process.off('SIGINT', int); };
 }
 

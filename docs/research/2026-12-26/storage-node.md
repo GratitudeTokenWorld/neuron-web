@@ -163,8 +163,8 @@ owner's browser must pull the sub's chain; the client already falls back to that
   same. So: a lock on the data directory; before the first write after a start, ask the relays for the chain's head and
   refuse to write if ours is behind or cannot be confirmed; document "never clone the data directory".
   Built 2026-12-27 (`data-dir.ts`, `engine/core/head-check.ts`, called by `headless-node.ts` before the key joins the node): the
-  check catches a restored snapshot and a copy started later. **It cannot see two copies that ask at the same time**; that needs a relay to order
-  the first write after a start. Its caller must pass one answer per known relay, the unreached included, keep the mark that
+  check catches a restored snapshot and a copy started later. **It cannot see two copies while neither has written**; their beacons do since 2026-12-31
+  (`headless-twin.ts`). Its caller must pass one answer per known relay, the unreached included, keep the mark that
   the key has published outside `dataDir` (a directory with its own marker file, so an unmounted one is refused), write a block only once the one before is on the publish quorum, and start
   from a restored backup only with every relay reached.
 - **A revoked server stayed selectable** (confirmed, fixed 2026-12-27): it is no longer listed, selected, counted or paid.

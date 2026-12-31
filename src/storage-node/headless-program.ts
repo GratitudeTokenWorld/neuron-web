@@ -11,14 +11,16 @@ import { joinFingerprint } from '../engine/core/join-request';
 import type { ServedBlocks } from './block-store-served';
 import { RecordDir } from './file-records-dir';
 import { onQuorum, publishQuorum } from './headless-relay-heads';
-import { ConfigError, deviceLabel, type ProgramConfig } from './program-config';
+import { ConfigError, EXIT_CONFIG, deviceLabel, type ProgramConfig } from './program-config';
 import { claimStoreAccount, freeBytes, openStore, prepareStoreDirs, type OpenStore } from './program-dirs';
 import { accountFigures, describeAccount, type AccountOptions, type Pause } from './program-account';
 import { watchPause } from './program-pause';
 import { keepSharedKey, type SharedKey } from './program-group';
 import { keepOffer } from './program-offer';
 import { figure, NOT_KNOWN, RelayStanding, serveStatus, statusEndpoint, type StatusFigures } from './program-status';
-import { exitOnSignals, type Ending } from './program-process';
+import { exitOnSignals, STOP_WITHIN_MS, type Ending } from './program-process';
+import { watchTwin } from './headless-twin';
+import { fetchPresence, relayHttpBase } from '../network/account-resolver';
 
 export interface ProgramIo extends Ending {
   /** What the operator asked for (the join request): stdout. Everything else goes to `log`. */
@@ -72,6 +74,8 @@ export interface Running {
   readonly blocks: ServedBlocks;
   /** Whether the node takes in nothing new and why, as of now (the disk, the account's limits). */
   paused(): Pause;
+  /** Settles, with why, only when another copy of this node runs and this one must stop (headless-twin.ts). */
+  readonly mustStop: Promise<string>;
   stop(): Promise<void>;
 }
 
@@ -133,9 +137,19 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
     });
     const ownChain = () => s.node.ledger.getAccountChain(s.pub);
     const registerBlock = () => ownChain().filter(b => b.type === 'storage-register').at(-1);
+    let stopFor = (_why: string) => {};
+    const mustStop = new Promise<string>(ok => { stopFor = ok; });
+    const twin = watchTwin({
+      pub: s.pub,
+      address: async () => s.node.net.libp2p.peerId.toString(),
+      ask: () => fetchPresence(relays.map(relayHttpBase).filter((b): b is string => !!b), s.node.ledger.network, [s.pub]),
+      repost: () => s.node.storage.broadcastStorageStatsForLocalProviders(),
+      onTwin: stopFor,
+      log: io.log,
+    });
     void keepOffer(cfg.offerGB, {
       declared: () => s.node.ledger.storageProviders.get(s.pub)?.capacityGB,
-      register: (gb) => s.registerProvider(gb),
+      register: async (gb) => twin.suspected() ? { ok: false, error: 'another copy of this node may be running' } : s.registerProvider(gb),
       registerBlock,
       onQuorum: (hash) => onQuorum(relays, s.node.ledger.network, hash, publishQuorum(relays.length), 0),
       resend: (hash) => { const b = ownChain().find(x => x.hash === hash); if (b) s.node.net.publishEngineBlock(b); },
@@ -151,10 +165,12 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
       server: s,
       blocks: served,
       paused: () => store.pause(),
+      mustStop,
       stop: async () => {
         if (stopped) return;
         stopped = true;
         for (const wake of [...wakers]) wake();
+        twin.stop();
         unwatchPause();
         shared?.stop();
         await status.close();
@@ -176,5 +192,6 @@ const joined = (s: ServerNode) => !!s.node.ledger.getAccountHead(s.pub);
 /** `run` as the service runs it: until SIGTERM or SIGINT, then a clean stop, then exit. */
 export async function runUntilSignal(cfg: ProgramConfig, io: ProgramIo): Promise<void> {
   const r = await runCommand(cfg, io);
-  exitOnSignals(() => r.stop(), io);
+  // Not restarted by the service: only the operator can say which copy stays.
+  exitOnSignals(() => r.stop(), io, STOP_WITHIN_MS, { reason: r.mustStop, code: EXIT_CONFIG });
 }

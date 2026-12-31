@@ -2011,7 +2011,12 @@ commits, checkpoints) and its commands.
 - A claim needs the chain's head stated by enough relays. That number carries no proof, so one configured relay that
   overstates it stops the claims, and only the claims.
 - A failed save is logged and never thrown, and an unsaved block is not sent.
-- Not covered: two copies of one disk started at the same moment; the app's own create-then-submit calls
+- **Two copies of one disk running at once** (a cloned machine, a backup beside the original) pass the start check for as long as neither
+  writes, and a server writes only when its offer changes. Their presence beacons show it (`headless-twin.ts`, 2026-12-31): the key signs
+  them, and the address in them is new at every start. A server asks its relays for its own beacon every five minutes; one under another
+  address, signed again after this start, is another copy that runs. The greater address stops with exit 78, the other serves on; a relay can
+  hide a copy, never invent one. Two copies started together found each other after 15.0 minutes (MEASURED, one run on a local relay; within 25 in every simulated order).
+- Not covered: a write in those first minutes, before either has seen the other; the app's own create-then-submit calls
   (`neuronchain-api.ts`, `src/ui/`), which a server does not make.
 
 **The program** (`headless-program-main.ts`, `npm run storage-node -- init|join|run|status`; operators:

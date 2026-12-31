@@ -5,9 +5,10 @@
  * must be what the relays state — never behind it, never beside it, and
  * confirmed, not assumed, when they cannot be asked.
  *
- * What it cannot see: two copies of one disk that ask at the same time both
- * hold the head every relay states, and both may write. A data-directory lock
- * cannot see a copy on another machine either; that cover is a separate step.
+ * What it cannot see: a second copy of the disk while neither has written since
+ * the copy was made. Both hold the head every relay states, and both may write.
+ * A data-directory lock cannot see a copy on another machine either; their
+ * beacons show it (storage-node/headless-twin.ts).
  *
  * How a caller gets each relay's answer from existing queries, one relay at a time (never a union):
  *  - `GET /pending-sends?network=…&pub=<own>` → `headIndex`: the highest index that relay archives (−1: none);

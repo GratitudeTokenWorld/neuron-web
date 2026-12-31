@@ -39,6 +39,15 @@ describe('stopping on a signal', () => {
     expect([aborts, exits]).toEqual([[1], []]);
   });
 
+  it('the program\'s own reason stops it as cleanly, with its own code, which systemd does not restart on', async () => {
+    const { exits, logs, end } = ending();
+    const stop = vi.fn(async () => {});
+    undo.push(exitOnSignals(stop, end, 20_000, { reason: Promise.resolve('another copy runs'), code: EXIT_CONFIG }));
+    await vi.waitFor(() => expect(exits).toEqual([EXIT_CONFIG]));
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(logs[0]).toContain('another copy runs');
+  });
+
   it('a stop that fails exits 1', async () => {
     const { exits, end } = ending();
     undo.push(exitOnSignals(async () => { throw new Error('disk'); }, end));

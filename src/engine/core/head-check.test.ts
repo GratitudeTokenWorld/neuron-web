@@ -55,7 +55,7 @@ describe('the first write after a start', () => {
     expect(headCheck(chain(disk), [{ reached: true, headIndex: 2, at: 2, hashes: ['b2', 'x2'] }], 1)).toMatchObject({ reason: 'differs' });
   });
 
-  it('cannot see two copies of one disk that ask at the same time: both may write (a separate step covers it)', () => {
+  it('cannot see a second copy of the disk while neither has written: both may write (storage-node/headless-twin.ts finds it)', () => {
     const answers = [relay(disk, 2), relay(disk, 2)];
     expect([headCheck(chain(disk), answers, 1), headCheck(chain(disk), answers, 1)]).toEqual([{ write: true }, { write: true }]);
   });

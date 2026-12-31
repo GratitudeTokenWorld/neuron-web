@@ -359,6 +359,47 @@ describe.skipIf(!LIVE)('the storage node program on a local relay', () => {
     const logs = output.replace(request, '');
     for (const n of needles) expect(logs.includes(n), `a log carried ${n.slice(0, 12)}…`).toBe(false);
   }, 600_000);
+
+  // On the real clock, five minutes between two looks: some 30 minutes in all. NEURON_LIVE_TWIN=1 as well.
+  it.skipIf(process.env.NEURON_LIVE_TWIN !== '1')('a copied disk run beside the original: one stops with 78, the other serves on, the chain is whole', async () => {
+    const dirs = ['twin-data', 'twin-marks', 'twin-blocks'];
+    const configOf = async (suffix: string) => {
+      const [dataDir, markDir, blocksDir] = dirs.map(d => join(root, d + suffix)) as [string, string, string];
+      const config = join(root, `twin${suffix}.json`);
+      await fs.writeFile(config, JSON.stringify({ dataDir, markDir, blocksDir, offerGB: 1, relays: [relayAddr], label: 'twin' }));
+      return { config, endpoint: statusEndpoint(dataDir) };
+    };
+    const one = await configOf('');
+    const init = program(['init', '--config', one.config]);
+    expect(await init.done).toBe(0);
+    const request = init.out().trimEnd(), pub = request.split(' ')[2]!;
+    expect(await program(['join', '--config', one.config], (await localTestAccount()).answer(request)).done).toBe(0);
+    const registered = async (endpoint: string) => waitFor('the registration', 60_000, async () => {
+      const f = await readStatus(endpoint);
+      return f && f.registered !== 'not known' && f.registered && f.registered.onRelays === true ? f : undefined;
+    });
+    const first = program(['run', '--config', one.config]);
+    await registered(one.endpoint);
+    signalStop(first);
+    expect(await first.done).toBe(0);
+    for (const d of dirs) await fs.cp(join(root, d), join(root, `${d}-copy`), { recursive: true });
+    const two = await configOf('-copy');
+
+    const t = performance.now();
+    const runs = [one, two].map(c => ({ ...c, run: program(['run', '--config', c.config]) }));
+    for (const r of runs) await registered(r.endpoint);   // the start check lets both in: that is the hole
+    const ended = await Promise.race(runs.map(r => r.run.done.then(code => ({ r, code }))));
+    process.stdout.write(`MEASURED two copies found each other after ${((performance.now() - t) / 60_000).toFixed(1)} min\n`);
+    expect(ended.code).toBe(78);
+    expect(ended.r.run.text()).toMatch(/another copy of this node is running/);
+    const left = runs.find(r => r !== ended.r)!;
+    await sleep(6 * 60_000);   // one more look
+    expect(left.run.exitCode).toBeNull();
+    expect(await readStatus(left.endpoint)).toMatchObject({ running: true });
+    expect(await relayHead(pub)).toBe(1);
+    signalStop(left.run);
+    expect(await left.run.done).toBe(0);
+  }, 45 * 60_000);
 });
 
 /** Every form of the device's private keys, from the data directory (the program must not be running). */
