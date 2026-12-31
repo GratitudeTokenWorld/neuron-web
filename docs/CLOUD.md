@@ -3,9 +3,9 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2026-12-28): two relays are running**, rebuilt that day ([Relay boxes](#relay-boxes)).
+**State (2027-01-01): three relays are running** ([Relay boxes](#relay-boxes)): two since 2026-12-28, the third since 2027-01-01.
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
-(read-only `list`/`show` are fine). Creating these two boxes and deploying to them need no question since 2026-12-28 (DECISIONS).
+(read-only `list`/`show` are fine). Creating these boxes and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01). They are deleted once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01).
 
 ## Access
 
@@ -101,13 +101,14 @@ start at a generation above the last one so old browser data is dropped.
 
 Not ours in the account: the servers `WoW` and `p2e-c5a-1` and, if still there, a port named `probe-port`. Never touch them.
 
-Exactly two boxes, the cheapest flavour. Nothing is backed up: a rebuild gets
+Exactly three boxes (D0b.3: three with 2 signatures while one person runs them all), the cheapest flavour. Nothing is backed up: a rebuild gets
 fresh identities and new IPs. Earlier boxes' addresses are in HISTORY.md → §1.6.
 
 | Box | IPv4 | IPv6 | TLS hostname | peerId |
 |---|---|---|---|---|
 | `neuron-relay-1` | 185.104.181.231 | 2a06:1fc0:0:1::83e | `185-104-181-231.nip.io` | `12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8` |
 | `neuron-relay-2` | 185.104.181.58 | 2a06:1fc0:0:1::51a | `185-104-181-58.nip.io` | `12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS` |
+| `neuron-relay-3` | 185.104.183.48 | 2a06:1fc0:0:1::7a4 | `185-104-183-48.nip.io` | `12D3KooWQrCXdaKKnDi38QAm6YMnweBqFpEVSSLpop3ncXrCerQA` |
 
 **TLS (since 2026-12-19).** Each box runs Caddy on 443 for its hostname:
 `https://<host>/…` → the HTTP API (9092, including the `/smoke-hub`
@@ -154,7 +155,7 @@ To run without them — a standalone stack, or while a box is down:
 
 ### Rebuild checklist
 
-From zero, ≈ 30 min, most of it waiting. Written for the current two boxes; for
+From zero, ≈ 30 min, most of it waiting. Written for two boxes; for
 N, extend the name and IP lists and give each box's `PEER_RELAYS` every other
 box. Lucian authorised cheapest-box rebuilds; still confirm before creating.
 Run from the repo root in Git Bash unless marked PowerShell. Substitute the
@@ -223,7 +224,7 @@ IPs/peerIds you get.
      `/turn-credentials` → 200;
    - one after the other, a minute apart (together they run into the relays' limit per address and fail):
    - `npx tsx scripts/g1-resolve-smoke.mts` → ALL CHECKS PASSED (the count is in
-     the script's header: 31 per relay + 19 network-wide, 81 with two relays). Since D14 its probe identity is
+     the script's header: 31 per relay + 19 network-wide, 112 with three relays). Since D14 its probe identity is
      signed on each box over ssh (`scripts/probe-identity.mts`), so it needs the
      ops key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`), and it checks
      `/judge/status` reports a judge and `/judge/dev-synthetic` is 404. Its cross-relay checks are
@@ -245,20 +246,18 @@ fronts each box (above). SSH:
 `min-release-age=30` days (repo `.npmrc`); the `react-native-webrtc` peer tree
 is stubbed out via package.json `overrides` (it is never executed).
 
-**Both are baked into the client** (`vite.config.ts`
+**All are baked into the client** (`vite.config.ts`
 `__BOOTSTRAP_ADDRS__`) and into the dev relay's default `PEER_RELAYS`
 (`relay/vite-plugin.ts`), the E2E harness and the two probes; *Baked addresses*
 below lists every file.
 
-⚠ **Two boxes leave no slack.** A build needs `REQUIRED_ATTESTERS` = 2
+**One box may be down.** A build needs `REQUIRED_ATTESTERS` = 2
 attestations (`vite.config.ts` → `requiredAttesters` floors a build at 2), and
 creation aborts unless the recovery share reaches 2 custodians; the share is a
 Shamir split at k=2 (`SHAMIR_K`) across the attesters. A production build bakes
-only these two boxes, so it needs **both** up to open an account, and both to
-release for a fresh-device recovery (two custodians, k=2): one box down blocks
-both. With three, one could be down. The dev stack hides this — `npm run dev`
-adds the local relay as a third attester and custodian (3 attestations, a
-2-of-3 split).
+these three boxes, so any two are enough to open an account, and any two that
+hold the share to release it for a fresh-device recovery. With two boxes both were needed. The dev stack hides this — `npm run dev`
+adds the local relay as one more custodian.
 
 ⚠ **Both share one failure domain.** cloudify exposes a single availability
 zone (`nova`). That is fine for everything being tested — different IPs is all
@@ -452,7 +451,8 @@ baked values for a dev stack without any edit (`E2E_RELAYS` for the specs).
 
 Since D0 (2026-12-19) consensus trusts only the attester keys baked into
 `src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.181.231`)
-`03b8c52b…`, relay-2 (`185.104.181.58`) `03441c61…`. Each relay's key lives in
+`03b8c52b…`, relay-2 (`185.104.181.58`) `03441c61…`, relay-3 (`185.104.183.48`)
+`0301d736…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
 `.relay-data/.relay-attester-key.json` and survives wipes, so a redeploy keeps
 it; a **rebuilt** box gets a new key. After a rebuild: read the new key from
 `curl https://<a-b-c-d>.nip.io/relay-info` (`attesterPub`) or the relay's startup log

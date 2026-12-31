@@ -4,7 +4,7 @@
  * recall or pool — and persists the commitment BEFORE it signs anything that
  * depends on it. An outcome needs k of n referees, so two outcomes for one send
  * can both be signed only if 2k ≤ n (`refereeQuorumError` refuses such a
- * policy; today k = n = 2).
+ * policy; today k = 2 of n = 3).
  *
  * - claim: a receive of the send BY ITS RECIPIENT was archived here (first
  *   sight wins) — anyone can sign a receive naming any send, and the archive

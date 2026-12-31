@@ -60,7 +60,7 @@ function prune(now: number): void {
 }
 
 /**
- * Who this relay picks among for `network`: the BAKED set (both relays must
+ * Who this relay picks among for `network`: the BAKED set (all relays must
  * agree, and a client that chose the set could choose among subsets). A lone
  * LOCAL_ONLY dev relay picks among itself only — ⚠ dev only; `devSelfOnly`
  * is refused for a baked key (service.ts).

@@ -432,7 +432,7 @@ export function checkpointPolicyFrom(
 /**
  * D21's exclusivity: each referee signs at most one outcome per send, and an
  * outcome needs k of n — two outcomes can both reach k only if 2k ≤ n. Today
- * k = n = 2. A policy that fails this refereees nothing: recalls and pools are
+ * k = 2 of n = 3. A policy that fails this refereees nothing: recalls and pools are
  * refused under it (stated, not assumed — ARCHITECTURE §4.6).
  */
 export function refereeQuorumError(policy: CheckpointPolicy): string | undefined {

@@ -23,21 +23,21 @@ UI actually looks and feels.
 **Test proportionately** (PRINCIPLES.md → 4): run the rows a change touches,
 not the whole matrix; run the whole matrix before a deploy or a phase boundary.
 
-**Topology under test:** 2 cloud relays (super-node archive + attester each) +
+**Topology under test:** 3 cloud relays (super-node archive + attester each) +
 your local dev relay + 2–3 browser profiles.
 
-> The two cloud relays were rebuilt on 2026-12-26 ([CLOUD.md → Relay boxes](CLOUD.md#relay-boxes));
-> the three before them were deleted on 2026-10-17. A rebuild gets new IPs, so
+> Two cloud relays were rebuilt on 2026-12-28 and a third added on 2027-01-01 ([CLOUD.md → Relay boxes](CLOUD.md#relay-boxes)). A rebuild gets new IPs, so
 > update this table and the baked addresses then ([CLOUD.md → Rebuild checklist](CLOUD.md#rebuild-checklist)).
-> With two cloud relays a production build needs **both** for account creation
+> A production build needs any **two** of the three for account creation
 > and fresh-device recovery. Since D14 the local dev relay takes no part in a
-> non-`LOCAL_ONLY` creation: only the baked pair can judge and spot-check, and
-> the recovery share goes to those two (T1).
+> non-`LOCAL_ONLY` creation: only the baked relays can judge and spot-check, and
+> the recovery share goes to those (T1).
 
 | Relay | IP | TLS hostname | peerId | Baked into the client? |
 |---|---|---|---|---|
 | relay-1 | `185.104.181.231` | `185-104-181-231.nip.io` | `12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8` | yes (wss) |
 | relay-2 | `185.104.181.58` | `185-104-181-58.nip.io` | `12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS` | yes (wss) |
+| relay-3 | `185.104.183.48` | `185-104-183-48.nip.io` | `12D3KooWQrCXdaKKnDi38QAm6YMnweBqFpEVSSLpop3ncXrCerQA` | yes (wss) |
 
 ## Before you start
 

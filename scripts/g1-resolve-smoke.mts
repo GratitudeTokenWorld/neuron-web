@@ -25,7 +25,7 @@
  * release endpoints gone), /files — the file index, including the inflated-size and
  * wrong-CID records its client-side fold must reject — and /calibration (D11).
  *
- * 31 checks per relay in RELAYS + 19 network-wide (81 with two relays)
+ * 31 checks per relay in RELAYS + 19 network-wide (112 with three relays)
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` account (open, sends, directory record) in
@@ -64,6 +64,7 @@ const POLICY = identityPolicyFor('testnet');
 const RELAYS = [
   { name: 'relay-1', ssh: 'ubuntu@185.104.181.231', dial: '/ip4/185.104.181.231/tcp/9091/p2p/12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8', http: 'https://185-104-181-231.nip.io' },
   { name: 'relay-2', ssh: 'ubuntu@185.104.181.58', dial: '/ip4/185.104.181.58/tcp/9091/p2p/12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS', http: 'https://185-104-181-58.nip.io' },
+  { name: 'relay-3', ssh: 'ubuntu@185.104.183.48', dial: '/ip4/185.104.183.48/tcp/9091/p2p/12D3KooWQrCXdaKKnDi38QAm6YMnweBqFpEVSSLpop3ncXrCerQA', http: 'https://185-104-183-48.nip.io' },
 ];
 const TOPIC = 'neuronchain/v1/testnet/accounts';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

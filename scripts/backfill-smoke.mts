@@ -3,7 +3,7 @@
  *
  *   npx tsx scripts/backfill-smoke.mts
  *
- * RELAYS below names the two cloud boxes; a rebuild changes them (docs/CLOUD.md →
+ * RELAYS below names two of the cloud boxes; a rebuild changes them (docs/CLOUD.md →
  * Baked addresses). It needs ssh to the target box (key: NEURON_SSH_KEY, default
  * ~/.ssh/neuron-ops).
  *

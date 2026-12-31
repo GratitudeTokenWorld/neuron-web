@@ -123,7 +123,7 @@ supported yet.
 - **A damaged or missing block** takes its file off the list of what you hold; the file's other blocks stay as spares and
   are reused if the block comes back.
 - **While a relay is down**, the node keeps serving files. It writes nothing new to its chain until most of its relays
-  hold its last block; with two relays, that means both.
+  hold its last block: two of today's three.
 - **When it refuses to start**, the log says why. The service retries what may pass by itself, such as a relay outage or
   a disk not mounted yet, for as long as it takes. It stops (exit code 78) on what only you can fix.
 - **After a network reset** it stops and keeps its data. Move `dataDir`, `markDir` and `blocksDir` away, and set it up
