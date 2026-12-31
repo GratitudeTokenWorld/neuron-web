@@ -128,5 +128,5 @@ threshold. Seven plain-language choices: research doc §12.
 | Cost of an automated injection or splice pipeline | whether D14 is worth its access cost | red-team the judge; price it per account against 1M UNIT + consensus weight |
 | Honest check duration (with retries) and attestation-to-open latency | judge slots; T5's 15-min window (ASSUMED) | log session length and `open.timestamp − max issuedAt` |
 | Relay availability and clock offset | 2-of-2 onboarding availability (a², a unmeasured); T5 skew | pm2 uptime over a week; relay `Date` against a reference |
-| Packed store on a real Linux disk | D33: whether packed files replace one file per block | rerun [pack-bench](research/2026-12-26/pack-bench.md) on a real Linux disk (first WSL result: holds at 16 KB, mixed at 256 KB, fails at 1 MB) |
+| Packed store | D33: whether packed files replace one file per block | **measured 2026-12-31 on a Linux server** ([pack-bench](research/2026-12-26/pack-bench.md)): 1.5× holds up to 64 KB, not above, and most bytes are in 8 MB blocks: one file per block stays. Look again when a node holds very many small files |
 | How fast the copy limit may rise | D32 (c) | distinct verified humans seen reading popular files; `sim/popular-file.ts` |

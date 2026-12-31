@@ -116,7 +116,7 @@ how many connections strangers may open either.
 - Firefox's page crashed once ("Target crashed"), while pushing to the Windows server; that server's Firefox push is unmeasured. Not investigated.
 - The one Firefox failure among 100 dials from a running page was not traced.
 - No hostile client was tried.
-- The direct-peer setting is unchanged. The two fixes of 2026-12-27 were measured on one PC with no added delay, not over a real distance.
+- The direct-peer setting was removed on 2026-12-31, on both ends and with a change at the relay (ARCHITECTURE §13 S90). The two fixes of 2026-12-27 were measured on one PC with no added delay, not over a real distance.
 - A read accepts any number of bytes until its time runs out; no size cap exists.
 
 ## Repeat it

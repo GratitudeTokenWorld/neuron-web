@@ -115,7 +115,9 @@ supported yet.
   devices keep theirs. Seven of the last 30 days on without passing, and you get new files only when nobody else can take them.
 - `journalctl -u neuron-storage` shows the log. It never contains keys.
 - **Never run two copies of the same `dataDir`**, for example a server and its restored backup. Two writers on one
-  account freeze it for good. A backup older than the last block refuses to start for this reason.
+  account freeze it for good. A backup older than the last block refuses to start for this reason. Two that run at once
+  find each other within about half an hour: one of them stops with exit code 78 and says so, the other goes on. Delete
+  the data directory of the one that stopped. For a second server, run `init` on an empty directory and pair it.
 - **Lowering `offerGB`** works down to what the node holds for files. Below that it refuses to start, because it would
   delete copies that people count on. To give those copies up, let the server leave.
 - **A damaged or missing block** takes its file off the list of what you hold; the file's other blocks stay as spares and

@@ -12,6 +12,8 @@ import { noise } from '@chainsafe/libp2p-noise';
 import { yamux } from '@libp2p/yamux';
 import { circuitRelayServer } from '@libp2p/circuit-relay-v2';
 import { gossipsub } from '@chainsafe/libp2p-gossipsub';
+import { RELAY_DOOR } from './door.js';
+import { followSubscribers, RELAY_MESH } from '../src/network/gossip-hub.js';
 import { identify } from '@libp2p/identify';
 import { kadDHT } from '@libp2p/kad-dht';
 import { ping } from '@libp2p/ping';
@@ -74,10 +76,11 @@ export async function startP2P(privKey: PrivateKey): Promise<RelayNode | null> {
         })(),
         tcp(),
       ],
+      connectionManager: RELAY_DOOR,
       connectionEncrypters: [noise()],
       streamMuxers: [yamux()],
       services: {
-        pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, runOnLimitedConnection: true }) as GossipsubFactory,
+        pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, runOnLimitedConnection: true, ...RELAY_MESH }) as GossipsubFactory,
         identify: identify(),
         ping: ping(),
         relay: circuitRelayServer({
@@ -239,13 +242,7 @@ async function wireRelayNode(node: RelayNode) {
   // Mirror the per-peer topics peers subscribe to (topic-mirror.ts), and drop
   // each once no peer subscribes — the mirror's remover.
   const mirror = new TopicMirror(PROTOCOL_VERSION, fixedTopics);
-  pubsub.addEventListener('subscription-change', (evt) => {
-    for (const { topic, subscribe } of evt.detail.subscriptions) {
-      if (subscribe && mirror.add(topic)) {
-        try { pubsub.subscribe(topic); } catch { /* already subscribed */ }
-      }
-    }
-  });
+  followSubscribers(pubsub as unknown as Parameters<typeof followSubscribers>[0], topic => mirror.add(topic));
   setInterval(() => {
     for (const t of mirror.sweep(topic => pubsub.getSubscribers(topic).length)) {
       try { pubsub.unsubscribe(t); } catch { /* not subscribed */ }

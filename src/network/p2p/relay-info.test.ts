@@ -108,7 +108,7 @@ describe('a server\'s relays: askRelays + serverRelayView', () => {
     });
     expect(asked.sort()).toEqual(['http://10.0.0.1:9092/relay-info', 'http://10.0.0.2:9092/relay-info', 'http://10.0.0.3:9092/relay-info']);
     const view = serverRelayView(answers);
-    expect(view.directPeers).toEqual([
+    expect(view.relays).toEqual([
       { peerId: 'PeerA', addr: '/ip4/10.0.0.1/tcp/9090/ws' }, { peerId: 'PeerB', addr: '/ip4/10.0.0.2/tcp/9090/ws' },
       { peerId: 'PeerC', addr: '/ip4/10.0.0.3/tcp/9090/ws' },
     ]);
@@ -133,7 +133,7 @@ describe('a server\'s relays: askRelays + serverRelayView', () => {
     const answers = await askRelays([A, B, C], async (url) => String(url).includes('10.0.0.1')
       ? reply({ peerId: 'PeerA', generation: 1 }) : reply({ peerId: 'Someone', generation: 99, operators: ['evil'] }));
     const view = serverRelayView(answers);
-    expect(view.directPeers.map(p => p.peerId)).toEqual(['PeerA']);
+    expect(view.relays.map(p => p.peerId)).toEqual(['PeerA']);
     expect(view.status).toEqual({ generation: -1, operators: [] });
   });
 
@@ -147,6 +147,6 @@ describe('a server\'s relays: askRelays + serverRelayView', () => {
     let calls = 0;
     const view = serverRelayView(await askRelays(['/ip4/10.0.0.1/tcp/9090/ws', '/ip4/10.0.0.1/tcp/9091/p2p/PeerT'], async () => { calls++; return reply({}); }));
     expect(calls).toBe(0);
-    expect(view.directPeers.map(p => p.peerId)).toEqual(['PeerT']);
+    expect(view.relays.map(p => p.peerId)).toEqual(['PeerT']);
   });
 });

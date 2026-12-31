@@ -484,15 +484,16 @@ Any other proxy must do the same:
   The per-account recovery backoff is unaffected — it is keyed on the account.
 
 ⚠ **libp2p cannot see client addresses behind the proxy.** Every browser that
-dials `wss://<host>/relay-ws` reaches libp2p from `127.0.0.1`, so libp2p's
-per-host inbound limit (`inboundConnectionThreshold`, 5 new connections/s per
-host by default) becomes **one bucket for all wss clients**: a flood of new
-connections through 443 delays everyone's dial, where on plain 9090 it only
-throttled the flooder. (`maxIncomingPendingConnections`, 10, was already global.)
-Acceptable at testnet scale; before mainnet, limit new connections per source
-IP in front of 443 (an nftables meter needs no new dependency), or terminate
-TLS in the relay's own WebSocket listener (`@libp2p/websockets` accepts
-`https` options) so libp2p sees real addresses.
+dials `wss://<host>/relay-ws` reaches libp2p from `127.0.0.1`, so libp2p's limits per
+address are **one limit for all**: by its defaults ten silent connections kept
+everybody out (ARCHITECTURE §13 S91). So the limit per person is the
+firewall's: `scripts/neuron-door.nft`, installed by the setup script
+(`sudo bash scripts/install-door.sh` on a box that is up; it survives a reboot).
+One address may hold 128 connections to 443, 9090, 9091 and 9092 together and
+open 20 a second; ssh is never looked at. libp2p's own limits are set for the
+whole box in `relay/door.ts`. **A relay without the firewall rules lets one
+address fill it.** What was refused: `sudo nft list table inet neuron_door`.
+Undo: `sudo systemctl disable --now neuron-door`.
 
 **Closing plain 9090 / 9092 to the public** (not done):
 

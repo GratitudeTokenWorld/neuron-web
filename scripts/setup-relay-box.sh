@@ -174,6 +174,10 @@ EOF
   sudo -u "$RELAY_USER" -H bash -c "sed -i '/^export TLS_HOST=/d' $RELAY_HOME/.relay-env; echo 'export TLS_HOST=$TLS_HOST' >> $RELAY_HOME/.relay-env"
 fi
 
+# One address may not use up the relay's door (scripts/neuron-door.nft). Its own table: whatever else filters stays as it is.
+command -v nft >/dev/null || $APT install -y nftables
+bash "$REPO_DIR/scripts/install-door.sh"
+
 # start under pm2 + survive reboot (2 GB box → 1.5G leak backstop). 1500M is a
 # DEFAULT only: a RELAY_MAX_MEMORY set in ~/.relay-env wins. The `\$` keeps the
 # expansion for the inner shell, which is the one that has sourced the file.

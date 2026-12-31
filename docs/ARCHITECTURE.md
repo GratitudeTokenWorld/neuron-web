@@ -1115,6 +1115,8 @@ backfill: principle self-review*.
 Two deliberate deviations from libp2p defaults, each of which fails
 **silently** if removed:
 
+- **A relay is a hub, not one of many equals** (`src/network/gossip-hub.ts`, §13 S90): every subscriber is in its mesh, up to 1,024 a
+  topic, and no client names its relay a gossip direct peer. Each message costs the relay one send per subscriber of that topic.
 - **gossipsub-compat shims — required on every node type**
   (`src/network/gossipsub-compat.ts`, applied once before `createLibp2p`).
   gossipsub 14.1.2 predates libp2p 3.x's stream API and multiaddr internals, and
@@ -1913,7 +1915,7 @@ a simpler job.
 |---|---|---|
 | **Filesystem** | default for any server node; the CI target | zero dependencies — the honest bottom layer (`src/storage/fs-backend.ts`) |
 | **OPFS / IndexedDB** | browsers | exists (`smoke-store.ts`, `smoke/opfs.ts`) |
-| **Packed files** (D33) | a Linux server holding many blocks | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/pack-backend.ts`). First measurement (WSL, not a real Linux disk): well over the required 1.5× at 16 KB, mixed at 256 KB, below it at 1 MB, and the app's large blocks are 8 MB. So one file per block stays the default; packing is a candidate for small blocks only, pending a run on a real Linux disk (research/2026-12-26/pack-bench.md) |
+| **Packed files** (D33) | a Linux server holding many blocks | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/pack-backend.ts`). Measured on a Linux server's disk (2026-12-31): over the required 1.5× up to 64 KB, not above, and the app's large blocks are 8 MB. So one file per block stays; packing would help only a node with very many small files (research/2026-12-26/pack-bench.md) |
 | **S3-compatible client** | an operator who already runs their own S3-style server (floci, Garage, SeaweedFS, Ceph RGW, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors); run against floci 2.7.0. Rented storage is refused (DECISIONS 2026-12-27) |
 | **Local disk in front of that server** (D33) | the same operator: popular blocks from disk, the rest from the server | in the storage node program since 2026-12-27 (`src/storage/tiered-backend.ts`) |
 | **Read-only S3 gateway** | existing tooling reading network content by CID | later, interop only (fits the gateway tier) |
@@ -2012,7 +2014,12 @@ commits, checkpoints) and its commands.
 - A claim needs the chain's head stated by enough relays. That number carries no proof, so one configured relay that
   overstates it stops the claims, and only the claims.
 - A failed save is logged and never thrown, and an unsaved block is not sent.
-- Not covered: two copies of one disk started at the same moment; the app's own create-then-submit calls
+- **Two copies of one disk running at once** (a cloned machine, a backup beside the original) pass the start check for as long as neither
+  writes, and a server writes only when its offer changes. Their presence beacons show it (`headless-twin.ts`, 2026-12-31): the key signs
+  them, and the address in them is new at every start. A server asks its relays for its own beacon every five minutes; one under another
+  address, signed again after this start, is another copy that runs. The greater address stops with exit 78, the other serves on; a relay can
+  hide a copy, never invent one. Two copies started together found each other after 15.0 minutes (MEASURED, one run on a local relay; within 25 in every simulated order).
+- Not covered: a write in those first minutes, before either has seen the other; the app's own create-then-submit calls
   (`neuronchain-api.ts`, `src/ui/`), which a server does not make.
 
 **The program** (`headless-program-main.ts`, `npm run storage-node -- init|join|run|status`; operators:
@@ -3193,6 +3200,8 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S87 | **A block could be kept out of its own network (2026-12-31, found with S62).** A relay filed blocks by hash alone, and only a first block names its network. Anybody could post a stranger's payment on the other network's topic first: the relay then refused the real one, its chain had a gap there, and nothing after it could be served or cosigned. | **FIXED 2026-12-31**, the wait for early blocks included | `relay/engine-row-store.ts` → `put`, `byHash` |
 | S88 | **A server whose disk is nearly full earned nothing (2026-12-31, by reading).** It said it was full, and code that asked only "is it paused" took that for unable to serve: it signed no shelf and no "check me", so nobody checked it, while it served everything and owners rightly counted it. After seven such days it would also have been last in line for new files. | **FIXED 2026-12-31**: only a server that cannot read part of what it holds stays out of the checks | `storage-manager.ts` → `servesAll` |
 | S89 | **Looking at one's pay used up what earns it (2026-12-31, MEASURED in a browser on the local stack).** The open Storage tab asked the relays for pay, providers and files again on every event: up to 130 `/my-pay` a minute from one page. A relay takes 30 a minute from one address, and the shelf, the lines and the relays' own checks were counted with them, so a home that left the tab open in a busy network could be refused its daily shelf and lose the day's pay. | **FIXED 2026-12-31**: asked when the tab opens and every five minutes after; the relay counts `/my-pay` apart from what earns. Another program on the same address can still use up the shared limit of the posts, as with every limit per address | `ui/tabs.ts` → `askForStorage`, `relay/rate-limit.ts` → `ipMyPayLog` |
+| S90 | **A relay did not hand every message to every client (2026-12-31, MEASURED on 127.0.0.1, `scripts/gossip-delay.mts`).** Clients are linked to relays alone, so what a relay does not pass on, nobody does. gossipsub's defaults are for a mesh of equals: a node passes a message at once to some 6-12 peers and tells a random few of the others at its next one-second beat; and each client named its relay a *direct peer*, which is never among the first. With one relay and 30 clients on one topic, 43 % of the messages never arrived and the others took a median of 1.3 s; with two clients none was lost, but each waited half a second. What was missed (a payment, a new block) was seen only when the client next asked the archive. | **FIXED 2026-12-31**: the relay keeps every subscriber in its mesh and takes a new one in as it subscribes; a client names no direct peer and keeps its relays dialled itself. The same measurement: 0 lost, median 9 ms (2 ms with two clients). An old open page beside a new relay is as before, no worse. A client on two relays now gets most messages twice (DERIVED) | `network/gossip-hub.ts`, `relay/p2p.ts`, `network/libp2p-network.ts` → `dialHomeRelays` |
+| S91 | **Ten silent connections kept everybody out of a relay (known in part since 2026-12-19, proven on the live testnet relay 2026-12-31).** Browsers reach libp2p through Caddy, so all of them come from 127.0.0.1, and libp2p's limits (five new connections a second from one address, ten unfinished handshakes) were one limit for all. One laptop opening 40 connections a second that then said nothing: a visitor from another network joined 2 times of 8. | **FIXED 2026-12-31**: the box's firewall limits each address before any TLS work (128 open, 20 new a second after a burst of 100; IPv6 by /64), and the relay's own limits are the box's (1,000 open, 1,000 unfinished). The same attack: 8 of 8 joined, the attacker held 128. Left: some eight addresses together can still fill a relay's 1,000; more than about 60 people behind one shared address are refused some connections, and use another relay (ASSUMED sizes) | `relay/door.ts`, `scripts/neuron-door.nft`, `scripts/install-door.sh` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-26 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
@@ -3240,13 +3249,6 @@ Not security findings, recorded so they are not lost:
 - Dev and test only: `e2e/device.ts` → `RELAY_BASES` defaults to localhost
   plus the two TLS relays; the automated rows still run with
   `E2E_RELAYS=http://localhost:9092`.
-- **Behind the TLS proxy libp2p sees every wss client as `127.0.0.1`**
-  (2026-12-19), so its per-host inbound limit (5 new connections/s) is one
-  bucket for all of them: a connection flood through 443 delays every
-  browser's dial. The HTTP API is unaffected (Caddy overwrites
-  `X-Forwarded-For`, measured). Fix before mainnet: a per-source-IP limit in
-  front of 443, or TLS in the relay's own WebSocket listener (SUPERNODE.md →
-  *TLS termination*).
 - **Storage, left open 2026-12-19** (from the adversarial review of the S26/S27
   fixes; design or low impact): withdrawal times are not persisted (S26); a holder applying a delete stamps
   its own-files withdrawal with its own clock rather than the delete's signed

@@ -25,7 +25,12 @@ vi.mock('@chainsafe/libp2p-gossipsub', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@chainsafe/libp2p-gossipsub')>()),
   gossipsub: () => () => ({}),
 }));
-import { initCommand, joinCommand, runCommand, type ProgramIo, type Running } from './headless-program';
+// The look for a second copy, every quarter second instead of every five minutes.
+vi.mock('./headless-twin', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./headless-twin')>();
+  return { ...real, watchTwin: (o: Parameters<typeof real.watchTwin>[0]) => real.watchTwin({ ...o, everyMs: 250 }) };
+});
+import { initCommand, joinCommand, runCommand, runUntilSignal, type ProgramIo, type Running } from './headless-program';
 import { parseConfig } from './program-config';
 import { readStatus, statusEndpoint } from './program-status';
 import { GROUP_NOTE } from './program-group';
@@ -40,7 +45,7 @@ import type { Block } from '../engine/core/block';
 import { generateKeyPair, publicKeyFromPrivate } from '../engine/core/keys';
 import { testIdentity } from '../engine/core/test-identity';
 import { provenGroups } from '../engine/content/holder-proof';
-import type { SignedPresence } from '../engine/content/presence';
+import { presencePayload, type SignedPresence } from '../engine/content/presence';
 import { testLedger } from '../ledger/test-ledger';
 import { FakeS3 } from '../storage/fake-s3-server';
 import { accountRecordPayload } from '../network/account-resolver';
@@ -60,6 +65,8 @@ const realFetch = globalThis.fetch;
 let fake: FakeS3 | undefined;
 /** Signed account records the relays answer /resolve with, by pub. */
 const accountRecords = new Map<string, Record<string, unknown>>();
+/** What the relays answer when asked for a key's beacon. */
+let heldBeacon: ((pub: string) => SignedPresence) | undefined;
 
 /** The relays at the HTTP level; the fake S3 over the wire; nothing else is reached. */
 async function fakeFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
@@ -72,6 +79,7 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
     const own = [...r.blocks.values()].filter(b => b.accountId === url.searchParams.get('pub'));
     return json({ headIndex: Math.max(-1, ...own.map(b => b.index)), sends: [] });
   }
+  if (url.pathname === '/presence' && init?.method !== 'POST') return json({ beacons: heldBeacon ? [heldBeacon(url.searchParams.get('pub')!)] : [] });
   if (url.pathname === '/resolve') {
     const rec = accountRecords.get(url.searchParams.get('pub') ?? '');
     return rec ? json(rec) : json({ error: 'not found' }, 404);
@@ -106,6 +114,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await running?.stop().catch(() => {}); running = undefined;
+  heldBeacon = undefined;
   await fake?.close(); fake = undefined;
   useKeyValueStore(browserKv);
   useNodeRecords((network) => new NeuronStore(network));
@@ -148,7 +157,7 @@ async function program(prefix: string, key: typeof KEY) {
     await r.server.node.storage.broadcastStorageStatsForLocalProviders();
     return posted.at(-1)!;
   };
-  return { status, beacon, logs, main };
+  return { status, beacon, logs, main, cfg, io };
 }
 
 describe('run in front of an S3 account', () => {
@@ -174,5 +183,26 @@ describe('what the account earns, in the status', () => {
     expect((await p.status()).pay).toBe('not known');
     vi.spyOn(running!.server.node.storage, 'payFigures').mockResolvedValue({ days: 3, soFar: 878n, rate: 100 });
     expect((await p.status()).pay).toEqual({ days: 3, soFar: '878' });
+  }, 60_000);
+});
+
+describe('another machine runs a copy of this disk', () => {
+  it('the program stops cleanly and exits with the code the service does not restart on; restarted alone, it runs', async () => {
+    const p = await program('node-d', KEY);
+    const keys = (running!.server.node.storage as unknown as { localKeys: Map<string, { priv: string }> }).localKeys.get(running!.server.pub)!;
+    await running!.stop(); running = undefined;
+    const exits: number[] = [];
+    // The copy goes on signing, under an address of its own; dated within the minute of clock difference every relay allows.
+    heldBeacon = (pub) => {
+      const beacon = { pub, smokeAddr: '12D3KooWOther', ts: Date.now() + 59_500 };
+      return { beacon, signature: sign(presencePayload(beacon), engineKeysFromAppPrivate(keys.priv).priv) };
+    };
+    const before = p.logs.length;
+    await runUntilSignal(p.cfg, { ...p.io, exit: c => exits.push(c) });
+    await vi.waitFor(() => expect(exits).toEqual([78]), { timeout: 15_000 });
+    expect(p.logs.slice(before).filter(l => /another copy of this node is running/.test(l))).toHaveLength(1);
+    heldBeacon = undefined;
+    running = await runCommand(p.cfg, p.io);
+    expect(await p.status()).toMatchObject({ running: true });
   }, 60_000);
 });

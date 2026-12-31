@@ -91,7 +91,7 @@ export function bootstrapAddrFor(loc: { hostname: string; port: string; protocol
 /**
  * Fetch the same-origin relay's peer ID and bootstrap address from /relay-info.
  * The peer ID is required (@libp2p/bootstrap silently skips addrs without
- * /p2p/<id>), and the addr becomes a gossipsub directPeer.
+ * /p2p/<id>), and the addr is kept dialled.
  *
  * Retries matter: after a testnet reset the page can reload before the relay
  * has started, and without them the node starts fully isolated. start() also
@@ -187,20 +187,20 @@ export async function askRelays(
 }
 
 /**
- * A server's gossip direct peers and network epoch from its relays' answers. An unreached relay
- * stays a direct peer (gossipsub keeps dialling it); one that answered as another peer does not,
+ * The relays a server keeps connected, and the network epoch, from its relays' answers. An unreached relay
+ * stays one of them (it is dialled again and again); one that answered as another peer does not,
  * and neither does its epoch. The epoch is the one a majority of ALL the relays given state, −1 when none has that:
  * a server acts on no smaller number, so one relay can neither stop it nor renumber it.
  */
 export function serverRelayView(answers: readonly ServerRelayAnswer[]): {
-  directPeers: { peerId: string; addr: string }[]; status: NetworkStatus;
+  relays: { peerId: string; addr: string }[]; status: NetworkStatus;
 } {
   const named = answers.filter(a => a.peerId && !a.mismatch);
   const infos = named.flatMap(a => a.info ? [a.info] : []);
   const stated = infos.map(i => i.generation).find((g): g is number =>
     Number.isSafeInteger(g) && infos.filter(i => i.generation === g).length * 2 > answers.length);
   return {
-    directPeers: named.map(a => ({ peerId: a.peerId, addr: a.addr.replace(`/p2p/${a.peerId}`, '') })),
+    relays: named.map(a => ({ peerId: a.peerId, addr: a.addr.replace(`/p2p/${a.peerId}`, '') })),
     status: { generation: stated ?? -1, operators: aggregateNetworkStatus(undefined, infos).operators },
   };
 }

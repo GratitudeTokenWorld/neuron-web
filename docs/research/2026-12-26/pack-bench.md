@@ -29,3 +29,28 @@ images and manifests are where it does. Blocks over 1 MB were not measured.
 **Consequence.** One file per block stays the default. Packing is a candidate for small blocks only, with the limit taken
 from a run on a real Linux disk (add 64 KB, 512 KB and 8 MB). A rule "small blocks packed, the rest as files" was thought of
 AFTER seeing these figures, so it needs its own measurement, against the same 1.5×, before it is used.
+
+## On a Linux server's disk (2026-12-31)
+
+The deciding run, by the falsifier set above. Relay box 2 (2 cores, 2 GB, ext4 on the cloud's disk, `QEMU HARDDISK`), Node 26, 3 repeats, medians, all
+MEASURED. It is a rented virtual machine: what lies under its disk is not known, but no Windows cache is in between. The relay was running and idle.
+
+Packed ÷ one file per block. First figure: neither waits for the disk. In brackets: both wait for it.
+
+| step | 16 KB | 64 KB | 256 KB | 512 KB | 1 MB |
+|---|---|---|---|---|---|
+| write, 16 at once | 3.1 (10.5) | 1.4 (5.1) | 0.53 (2.9) | 0.47 (2.4) | 0.58 (1.4) |
+| write, one at a time | 1.6 (2.2) | 1.1 (2.6) | 0.68 (2.5) | 0.90 (1.9) | 0.84 (1.8) |
+| random read from disk, one at a time | 2.4 (2.1) | 1.8 (1.7) | 1.5 (1.5) | 1.2 (1.2) | 1.2 (1.1) |
+| random read from disk, 16 at once | 2.0 (2.2) | 1.7 (1.6) | 1.2 (1.3) | 1.0 (1.1) | 1.1 (1.2) |
+| random read from memory, 16 at once | 1.8 (2.5) | 0.96 (1.0) | 0.78 (0.93) | 0.96 (0.94) | 1.3 (1.1) |
+| in-order read from disk, one at a time | 14 (15) | 9.1 (9.5) | 5.2 (5.6) | 4.5 (4.4) | 3.9 (3.5) |
+
+16 KB had 800 blocks, the others 240 to 2,000. At 8 MB (24 blocks, two single runs, both given): write 16 at once 0.55 and 0.43, random read from disk one at a
+time 1.46 and 1.35, 16 at once 1.30 and 1.27.
+
+**Reading.** Random reads from the disk are what a node serving strangers does. There packing passes 1.5x up to 64 KB, sits at the line at 256 KB and
+stays under it above. In-order reads gain at every size, but only when blocks are read in the order they were written, which readers of many files do not do.
+
+**Consequence.** One file per block stays. Nearly all bytes are in 8 MB blocks, where nothing here speaks for packing. Packing blocks up to 64 KB would help a
+node that holds very many small files; none does yet, so it is not built in.
