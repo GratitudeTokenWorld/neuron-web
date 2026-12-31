@@ -7,7 +7,7 @@
  */
 import type { GossipSub } from '@chainsafe/libp2p-gossipsub';
 
-/** For the relay: every subscriber in its mesh. Above the connections it takes (libp2p's default 300); if that is raised past this, raise this. */
+/** For the relay: every subscriber in its mesh. Above the connections it takes (relay/door.ts; its test compares them). */
 export const RELAY_MESH = { D: 1024, Dlo: 1024, Dhi: 1024 } as const;
 
 /** What of gossipsub's inside is used below; gossip-hub.test.ts fails when a new version moves it. */

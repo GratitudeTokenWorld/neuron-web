@@ -12,6 +12,7 @@ import { noise } from '@chainsafe/libp2p-noise';
 import { yamux } from '@libp2p/yamux';
 import { circuitRelayServer } from '@libp2p/circuit-relay-v2';
 import { gossipsub } from '@chainsafe/libp2p-gossipsub';
+import { RELAY_DOOR } from './door.js';
 import { followSubscribers, RELAY_MESH } from '../src/network/gossip-hub.js';
 import { identify } from '@libp2p/identify';
 import { kadDHT } from '@libp2p/kad-dht';
@@ -75,6 +76,7 @@ export async function startP2P(privKey: PrivateKey): Promise<RelayNode | null> {
         })(),
         tcp(),
       ],
+      connectionManager: RELAY_DOOR,
       connectionEncrypters: [noise()],
       streamMuxers: [yamux()],
       services: {
