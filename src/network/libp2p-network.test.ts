@@ -88,9 +88,9 @@ describe('Libp2pNetwork timers', () => {
     expect(vi.getTimerCount()).toBe(0);
     await net.start();
     const armed = vi.getTimerCount();
-    // circuit-check, relay-info and relay-ping intervals, the 20-min relay
+    // home-relay, circuit-check, relay-info and relay-ping intervals, the 20-min relay
     // re-gossip, the 3 s relay-info retry (no relay here) and the 5 s relay dial.
-    expect(armed).toBe(6);
+    expect(armed).toBe(7);
     await net.stop();
     expect(vi.getTimerCount()).toBe(0);
     await net.start();

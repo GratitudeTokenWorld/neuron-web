@@ -10,7 +10,8 @@ import { join } from 'node:path';
 
 const h = vi.hoisted(() => ({
   config: null as null | { transports: unknown[]; addresses: { listen: string[] } },
-  gossipsub: null as null | { directPeers: { id: { toString(): string }; addrs: { toString(): string }[] }[] },
+  gossipsub: null as null | { directPeers?: unknown },
+  dials: [] as string[],
   onPublish: (_topic: string, _data: Uint8Array) => {},
   subscribed: [] as string[],
 }));
@@ -24,7 +25,7 @@ vi.mock('libp2p', () => ({
         subscribe: (topic: string) => { h.subscribed.push(topic); }, getSubscribers: () => [], addEventListener: () => {}, removeEventListener: () => {},
       } },
       addEventListener: () => {}, start: async () => {}, stop: async () => {},
-      getConnections: () => [], getMultiaddrs: () => [], dial: async () => {},
+      getConnections: () => [], getMultiaddrs: () => [], dial: async (ma: { toString(): string }) => { h.dials.push(ma.toString()); },
     };
   },
 }));
@@ -165,10 +166,11 @@ async function joinedAndRegistered() {
 }
 
 describe('startServerNode', () => {
-  it('a server: relays from its list as direct peers, WebSockets only, no circuit reservation', async () => {
+  it('a server: relays from its list dialled, none a gossip direct peer (gossip-hub.ts), WebSockets only, no circuit reservation', async () => {
+    h.dials.length = 0;
     const s = await start({ init: true });
-    expect(h.gossipsub!.directPeers.map(p => p.id.toString())).toEqual([relay(A).peerId, relay(B).peerId]);
-    expect(h.gossipsub!.directPeers.map(p => p.addrs.map(String))).toEqual([['/ip4/10.0.0.1/tcp/9090/ws'], ['/ip4/10.0.0.2/tcp/9090/ws']]);
+    expect(h.dials.slice(0, 2)).toEqual([A, B]);
+    expect(h.gossipsub!.directPeers).toBeUndefined();
     expect(h.config!.transports).toHaveLength(1);
     expect(h.config!.addresses.listen).toEqual([]);
     expect(s.pub).toMatch(/^0[23][0-9a-f]{64}$/);

@@ -112,7 +112,7 @@ and `new NeuronNode('testnet')` constructs. It has not been started there.
 | Chain, tracked files, relays | `NeuronStore` (`p2p/store.ts`), IndexedDB | an interface; the Node side is an append log plus snapshot in the data directory |
 | `localStorage` | device id, generation, relay list, withdrawal time | one injected key-value store, file-backed |
 | Device id | `node/device.ts:13` | from that store. MEASURED: today it is `""` in Node, and the node then refuses all custody (`ownership.ts`), which is the safe direction |
-| Relay discovery | `fetchRelayInfo` returns null without `window` (`relay-info.ts:58`) | build gossip `directPeers` from the baked relays (`libp2p-network.ts:270`); without them messages may not flow |
+| Relay discovery | `fetchRelayInfo` returns null without `window` (`relay-info.ts:58`) | dial the baked relays and keep them dialled (`dialHomeRelays`; until 2026-12-31 gossip `directPeers`, S90) |
 | Build constants | `__BOOTSTRAP_ADDRS__` and others, read through `typeof` | set as globals from the config before the first import. The attester set is not a setting: it stays baked |
 | libp2p transports | `webRTC()` and `circuitRelayTransport()` | leave out on a server: WebSocket or TCP to the relays is enough. A missing native file must not stop the program |
 

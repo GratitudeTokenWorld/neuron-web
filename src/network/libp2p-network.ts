@@ -26,7 +26,6 @@ import { yamux } from '@libp2p/yamux';
 import { identify } from '@libp2p/identify';
 import { ping } from '@libp2p/ping';
 import { bootstrap } from '@libp2p/bootstrap';
-import { peerIdFromString } from '@libp2p/peer-id';
 import { multiaddr } from '@multiformats/multiaddr';
 import { GossipSub } from '@chainsafe/libp2p-gossipsub';
 
@@ -74,14 +73,14 @@ export function useNodeRecords(factory: (network: string) => NodeRecords): void 
 
 let serverTransport = false;
 
-/**
- * For nodes started after this: a server (storage-node/). Its relays are the baked list (set from its configuration),
- * each a gossip direct peer; WebSockets only, with no circuit reservation and no libp2p WebRTC, which nothing uses to
- * reach a server and whose native code must not stop it. The browser's start is unchanged.
- */
 /** The network was reset and a server's records were not: only its operator can answer that. */
 export class ServerResetError extends Error {}
 
+/**
+ * For nodes started after this: a server (storage-node/). Its relays are the baked list (set from its configuration),
+ * each kept connected; WebSockets only, with no circuit reservation and no libp2p WebRTC, which nothing uses to
+ * reach a server and whose native code must not stop it. The browser's start is unchanged.
+ */
 export function useServerTransport(on = true): void { serverTransport = on; }
 
 /**
@@ -90,6 +89,8 @@ export function useServerTransport(on = true): void { serverTransport = on; }
  * `relay:addresses-ready`. Local only: nothing is published (DECISIONS.md D8).
  */
 const CIRCUIT_CHECK_MS = 15_000;
+/** How often a home relay that is not connected is dialled again. */
+const HOME_RELAY_REDIAL_MS = 10_000;
 
 export interface NetworkStats {
   peerId: string;
@@ -126,6 +127,9 @@ export class Libp2pNetwork extends EventEmitter {
   private circuitCheckTimer: ReturnType<typeof setInterval> | null = null;
   private relayPingTimer: ReturnType<typeof setInterval> | null = null;
   private relayInfoTimer: ReturnType<typeof setInterval> | null = null;
+  /** The relay a browser started from, or all of a server's: kept connected. */
+  private homeRelays: { peerId: string; addr: string }[] = [];
+  private homeRelayTimer: ReturnType<typeof setInterval> | null = null;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private relayRegossipTimer: ReturnType<typeof setInterval> | null = null;
   /**
@@ -289,12 +293,10 @@ export class Libp2pNetwork extends EventEmitter {
     }
     const bootstrapList = buildBootstrapList(relayInfo);
 
-    // directPeers forces a gossipsub stream to the relay regardless of mesh
-    // heuristics; without it no messages flow between browser peers.
-    const gsDirectPeers = server ? server.directPeers.map(p => ({ id: peerIdFromString(p.peerId), addrs: [multiaddr(p.addr)] })) : relayInfo ? [{
-      id: peerIdFromString(relayInfo.peerId),
-      addrs: [multiaddr(relayInfo.bootstrapAddr.replace(`/p2p/${relayInfo.peerId}`, ''))],
-    }] : [];
+    // Kept connected below. Never gossip DIRECT PEERS: a relay's messages would then wait for its next beat, and with
+    // many clients on a topic be lost (gossip-hub.ts).
+    this.homeRelays = server ? server.relays : relayInfo
+      ? [{ peerId: relayInfo.peerId, addr: relayInfo.bootstrapAddr.replace(`/p2p/${relayInfo.peerId}`, '') }] : [];
 
     // Without these shims a client can SEND via a patched relay but never RECEIVE.
     // The ONLY application in the client (gossipsub-compat.ts guards re-entry).
@@ -335,7 +337,7 @@ export class Libp2pNetwork extends EventEmitter {
         bootstrap({ list: bootstrapList, timeout: 3000 }),
       ],
       services: {
-        pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, directPeers: gsDirectPeers, runOnLimitedConnection: true, directConnectTicks: 10 }) as unknown as () => unknown,
+        pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, runOnLimitedConnection: true }) as unknown as () => unknown,
         dht: kadDHT({ clientMode: true }),
         identify: identify(),
         ping: ping(),
@@ -367,6 +369,8 @@ export class Libp2pNetwork extends EventEmitter {
     });
 
     await this.libp2p.start();
+    this.dialHomeRelays();
+    this.homeRelayTimer = setInterval(() => this.dialHomeRelays(), HOME_RELAY_REDIAL_MS);
 
     const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
     for (const topic of startupTopics(this.network)) pubsub.subscribe(topic);
@@ -476,6 +480,7 @@ export class Libp2pNetwork extends EventEmitter {
     this.relayReconnectBackoff = 2_000;
     if (this.circuitCheckTimer) { clearInterval(this.circuitCheckTimer); this.circuitCheckTimer = null; }
     if (this.relayPingTimer) { clearInterval(this.relayPingTimer); this.relayPingTimer = null; }
+    if (this.homeRelayTimer) { clearInterval(this.homeRelayTimer); this.homeRelayTimer = null; }
     if (this.relayInfoTimer) { clearInterval(this.relayInfoTimer); this.relayInfoTimer = null; }
     if (this.relayReconnectTimer) { clearTimeout(this.relayReconnectTimer); this.relayReconnectTimer = null; }
     if (this.relayRegossipTimer) { clearInterval(this.relayRegossipTimer); this.relayRegossipTimer = null; }
@@ -484,6 +489,15 @@ export class Libp2pNetwork extends EventEmitter {
     await this.libp2p?.stop();
     this.trackedPeers.clear();
     this.emit('network:stopped');
+  }
+
+  /** Dials each home relay that is not connected; one that is down is tried again at the next turn. */
+  private dialHomeRelays(): void {
+    const connected = new Set(this.libp2p.getConnections().map(c => c.remotePeer.toString()));
+    for (const { peerId, addr } of this.homeRelays) {
+      if (connected.has(peerId)) continue;
+      try { this.libp2p.dial(multiaddr(`${addr}/p2p/${peerId}`) as unknown as DialTarget).catch(() => {}); } catch { /* a malformed address */ }
+    }
   }
 
   private tryRelayReconnect(): void {

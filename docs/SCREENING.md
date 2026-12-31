@@ -992,6 +992,15 @@ never be refused?
 A path the dev server does not know is answered with the page and a 200: "nobody answered" on a local stack may be a missing proxy line
 (`relay/dev-proxy.test.ts`).
 
+### 45. A library's defaults meant for another shape of network (2026-12-31)
+
+gossipsub expects many equals, each linked to several others, so it may pass a message to a few and leave the rest to hearsay. Ours is a star:
+each client is linked to relays alone. Nothing failed with the two or three devices every test used; from about a dozen clients on one topic, messages
+were lost (S90). Whatever passes messages on is measured with more receivers than the library's own numbers, and what is counted is
+what did NOT arrive, not only how fast the rest did.
+
+A setting kept by a comment ("without it nothing flows") is measured again once what it worked around is fixed.
+
 ## Stress-test for these
 
 Ordered by what would hurt most, not by ease.
