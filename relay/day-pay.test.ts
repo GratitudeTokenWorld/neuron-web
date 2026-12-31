@@ -495,12 +495,17 @@ describe('a device asks for its lines and pay', () => {
         { writeHead: (s: number) => { status = s; }, end: (b: string) => { body = b; } } as never, () => archive, () => relays.map(x => x.key.pub), relays[0].key);
       return { status, ...JSON.parse(body) as object };
     };
-    const req = Object.assign(Readable.from([JSON.stringify(give([[h1, 70]], now))]), { headers: {}, socket: { remoteAddress: '198.51.100.8' } });
-    let status = 0;
-    await r.handleLines(req as never, { writeHead: (s: number) => { status = s; }, end: () => {} } as never, () => archive);
-    expect(status).toBe(200);
+    const given = JSON.stringify(give([[h1, 70]], now)), post = async () => {
+      let status = 0;
+      await r.handleLines(Object.assign(Readable.from([given]), { headers: {}, socket: { remoteAddress: '198.51.100.8' } }) as never, { writeHead: (s: number) => { status = s; }, end: () => {} } as never, () => archive);
+      return status;
+    };
+    expect(await post()).toBe(200);
     expect(ask(h1.pub, now, h1)).toMatchObject({ status: 200, held: [{ owner: owner.pub, bytes: 70 }], pay: { closed: [] } });
     expect(ask(owner.pub, now, owner)).toMatchObject({ status: 200, given: [{ holder: h1.pub, bytes: 70 }] });
     expect([ask(h1.pub, now, h2).status, ask(h1.pub, now - 3_600_000, h1).status]).toEqual([403, 403]);
+    // Asking too often is refused, and leaves what earns the pay alone (S89).
+    for (let i = 0; i < 30; i++) ask(h1.pub, now, h1);
+    expect([ask(h1.pub, now, h1).status, await post()]).toEqual([429, 200]);
   });
 });

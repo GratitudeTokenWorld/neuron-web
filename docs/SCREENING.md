@@ -982,6 +982,16 @@ network emptied the other (S62), and whoever posted a block on the wrong network
 **Screen for:** a key that is unique only within something the key does not name. Seed two networks, act on one, and
 compare the other before and after.
 
+### 44. A question asked on every event (2026-12-31)
+
+A screen that asks a server when it is drawn asks as often as anything redraws it, and here each answer caused the next drawing. The
+Storage tab asked 130 times a minute, and the limit it used up was shared with the messages that earn the day's pay (S89). Drawing reads
+what is here; asking has its own trigger and its own clock. And ask of every limit: what else is counted with this, and which of the two must
+never be refused?
+
+A path the dev server does not know is answered with the page and a 200: "nobody answered" on a local stack may be a missing proxy line
+(`relay/dev-proxy.test.ts`).
+
 ## Stress-test for these
 
 Ordered by what would hurt most, not by ease.

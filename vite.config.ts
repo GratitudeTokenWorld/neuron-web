@@ -126,6 +126,15 @@ export default defineConfig(({ command }) => {
       '/outcome': { target: 'http://localhost:9092' },
       '/token': { target: 'http://localhost:9092' },
       '/block': { target: 'http://localhost:9092' },
+      // Storage pay and the daily checks (relay/dev-proxy.test.ts fails on a path that is missing here).
+      '/my-pay': { target: 'http://localhost:9092' },
+      '/lines': { target: 'http://localhost:9092' },
+      '/shelf': { target: 'http://localhost:9092' },
+      '/seats': { target: 'http://localhost:9092' },
+      '/check-result': { target: 'http://localhost:9092' },
+      '/own-check': { target: 'http://localhost:9092' },
+      '/own-answer': { target: 'http://localhost:9092' },
+      '/own-proof': { target: 'http://localhost:9092' },
     },
   },
   build: {

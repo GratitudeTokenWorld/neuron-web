@@ -286,6 +286,16 @@ export function payHtml(username: string, v: Omit<PayView, 'username'> | null): 
     + '</div>';
 }
 
+/** Beside the button that ends serving. `counted`: null when the relays did not all say, undefined before they were asked. */
+export function leavingText(leaving: boolean, counted: { people: number; bytes: number } | null | undefined): string {
+  if (!leaving) return 'Going to stop? Press “Prepare to Stop” first: others copy the files kept here while you are still paid for them.';
+  const now = counted === undefined ? 'Checking whether files still count on this device…'
+    : counted === null ? 'Could not find out whether files still count on this device. Keep the app open and look again later.'
+      : counted.people === 0 ? 'No file counts on this device any more. You can stop now.'
+        : `Files of ${counted.people} ${counted.people === 1 ? 'person' : 'people'} (${fmtBytes(counted.bytes)}) still count on this device. Keep the app open and look again later.`;
+  return `This device takes in no new files. ${now}`;
+}
+
 /**
  * The "Your storage" panel: free tier, stored, rate, what is set aside, and covered-until
  * or lapsed (custody follows coverage). The data-* attributes carry the raw
