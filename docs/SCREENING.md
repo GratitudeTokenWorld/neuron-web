@@ -673,7 +673,7 @@ face's F1 bindings to accounts the wipe destroyed (the code path cleared both).
 **Fixed:** the sweep frames — the step a picture cannot pass — must be the
 sampled human (`compareFaces`) on the judge and again on the checker,
 with a test that performs the splice; the recipe now mirrors the code's wipe
-(`performNetworkWipe`, which since 2026-12-24 erases the testnet faces). The
+(`performTestnetWipe`, which since 2026-12-24 erases the testnet faces). The
 threshold on close-range sweep frames is unmeasured (TESTPLAN T1 logs
 `sweepDist`).
 
@@ -979,6 +979,14 @@ by itself: who gains when it moves, what does it cost them to move it, and at wh
 **A limit one party enforces is a fact the other needs.**
 
 ---
+
+### 43. One store for two networks (2026-12-31)
+
+A relay serves two networks and filed blocks by hash, names by name and pending sign-ups by key alone. A reset of one
+network emptied the other (S62), and whoever posted a block on the wrong network first kept it out of the right one (S87).
+
+**Screen for:** a key that is unique only within something the key does not name. Seed two networks, act on one, and
+compare the other before and after.
 
 ## Stress-test for these
 

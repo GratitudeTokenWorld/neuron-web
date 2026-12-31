@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { createHmac } from 'crypto';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { FACE_DB_FILE } from './config.js';
-import { eraseTestnetFaces, FACE_MATCH_THRESHOLD, faceDB, findMatchingFace, loadFaceDB, saveFaceDB, setFaceDB, validateDescriptor } from './face.js';
+import { eraseFaces, FACE_MATCH_THRESHOLD, faceDB, findMatchingFace, loadFaceDB, saveFaceDB, setFaceDB, validateDescriptor } from './face.js';
 import { mintTurnCredentials } from './turn.js';
 import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
 import { FACE_MODEL } from '../src/core/face/sface.js';
@@ -105,7 +105,7 @@ describe('stored faces — kept by every restart and update, gone after a networ
     await saveFaceDB();
     await saveFaceDB();
     expect(existsSync(`${FACE_DB_FILE}.bak`)).toBe(true);
-    await eraseTestnetFaces();
+    await eraseFaces('testnet');
     expect(JSON.parse(readFileSync(FACE_DB_FILE, 'utf8'))).toEqual([]);
     expect(existsSync(`${FACE_DB_FILE}.bak`)).toBe(false);
   });

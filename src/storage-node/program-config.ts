@@ -27,6 +27,8 @@ export interface ProgramConfig {
   indexDir: string;
   /** The space offered; costs the operator disk, so it has no default. */
   offerGB: number;
+  /** The operator wants to switch it off for good: nothing new, and its files are copied to others first. */
+  leaving: boolean;
   /** Undefined: the baked production relays. */
   relays?: string[];
   /** The UDP ports WebRTC may use, so a firewall can open just these. */
@@ -54,7 +56,7 @@ const SECRET_KEYS = /^(accessKeyId|secretAccessKey|secretKey|accessKey|secret|pa
 /** Account settings written at the top level: named, so the operator learns they go inside s3. */
 const S3_PARTS = ['bucket', 'endpoint', 'region', 'prefix', 'pathStyle', 'credentialsFile', 'allowHttp'];
 
-const KNOWN = ['dataDir', 'markDir', 'blocksDir', 'offerGB', 'relays', 'udpPorts', 'label', 's3', 'localGB', 'budget'];
+const KNOWN = ['dataDir', 'markDir', 'blocksDir', 'offerGB', 'leaving', 'relays', 'udpPorts', 'label', 's3', 'localGB', 'budget'];
 const S3_KNOWN = ['endpoint', 'bucket', 'region', 'prefix', 'pathStyle', 'credentialsFile', 'allowHttp'];
 const BUDGET_KNOWN = ['period', 'downloadBytes', 'reads', 'writes'];
 const NO_LIMIT = { period: 'month', downloadBytes: 'unlimited', reads: 'unlimited', writes: 'unlimited' };
@@ -94,6 +96,8 @@ export function parseConfig(text: string, source: string): ProgramConfig {
   if (o.offerGB === undefined) fail('offerGB is missing (the space offered, in GB; there is no default)');
   if (typeof o.offerGB !== 'number' || !Number.isFinite(o.offerGB) || o.offerGB <= 0) fail('offerGB must be a number above 0');
 
+  if (o.leaving !== undefined && typeof o.leaving !== 'boolean') fail('leaving must be true or false');
+
   let relays: string[] | undefined;
   if (o.relays !== undefined) {
     if (!Array.isArray(o.relays) || o.relays.length === 0 || !o.relays.every(r => typeof r === 'string' && r)) {
@@ -132,7 +136,7 @@ export function parseConfig(text: string, source: string): ProgramConfig {
     fail('s3.credentialsFile must not be inside blocksDir or dataDir');
   }
 
-  return { dataDir, markDir, blocksDir, indexDir, offerGB: o.offerGB as number, relays, udpPorts, label, ...account };
+  return { dataDir, markDir, blocksDir, indexDir, offerGB: o.offerGB as number, leaving: o.leaving === true, relays, udpPorts, label, ...account };
 }
 
 /** This machine only: 127.0.0.0/8, [::1] or localhost. */

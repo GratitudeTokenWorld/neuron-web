@@ -441,7 +441,7 @@ cross-relay check, unrun against rebuilt relays.
    (`[Archive] Ignored reset — not an authorized operator`; only that browser
    clears + resyncs).
 3. From alice (first account in that browser): Reset Testnet. **Pass:** every relay
-   wipes (`[Archive] WIPED by operator` on the ones that received it,
+   wipes (`[Archive] testnet WIPED by operator` on the ones that received it,
    `WIPED by` the peer follower on the rest within ~60 s), `generation`
    increments on every `/relay-info`, and every open browser clears on next
    refresh.

@@ -28,6 +28,7 @@ import { isPeerRelay } from './attendance.js';
 import { DAY_PAY_FILE } from './config.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
 import { checkAndRecordIp, DAY_PAY_IP_MAX, getClientIp, ipDayPayLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
+import { forgetNetwork } from './network-keys.js';
 
 /** How far from this clock an owner's message or a device's question may be; longer than a line ended is remembered, an old message would bring it back. */
 const CLOCK_MS = 10 * 60_000;
@@ -635,9 +636,14 @@ export async function loadDayPay(): Promise<void> {
 /** When the relay stops. */
 export function closeDayPay(): void { try { disk?.close(); } finally { disk = undefined; written = Promise.resolve(); } }
 /** Wipe, and tests. */
-export function clearDayPay(): void {
-  nets.clear(); warned.clear(); sweptOn.clear();
-  try { openDisk().clear(TABLES); } catch { closeDayPay(); openDisk().clear(TABLES); }   // after a failed write, once more from the disk
-  written = Promise.resolve();
-  failed = false;
+export function clearDayPay(network?: string): void {
+  forgetNetwork(network, nets, warned, sweptOn);
+  const prefix = network === undefined ? '' : `${network} `;
+  try { openDisk().clear(TABLES, prefix); } catch {   // after a failed write, once more from the disk
+    closeDayPay();
+    openDisk().clear(TABLES, prefix);
+    failed = network !== undefined;   // the other network's memory may be ahead of that disk: its next step reads it back
+    return;
+  }
+  if (network === undefined) failed = false;
 }

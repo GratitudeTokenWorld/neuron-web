@@ -21,7 +21,7 @@
  * the second half of a pair. ARCHITECTURE.md §10.2 → *Face slots*.
  */
 
-import { usernameRegistry, markUsernamesDirty, usernamesDirty, saveUsernames } from './usernames.js';
+import { nameKey, usernameRegistry, markUsernamesDirty, usernamesDirty, saveUsernames } from './usernames.js';
 import { MAX_ATTESTATION_TTL_MS } from '../src/engine/core/attestation.js';
 import { sign, verify } from '../src/engine/core/keys.js';
 import {
@@ -29,6 +29,7 @@ import {
   slotMeta, unbindSlot, type FaceEntry,
 } from './face.js';
 import type { AttesterKey } from './identity-keys.js';
+import { ofNetwork } from './network-keys.js';
 
 /** Ask every peer relay's `/judge/held` (each answer is verified by the caller; a dead peer answers nothing). */
 export function peerHeldAsker(bases: readonly string[]): ReleaseDeps['ask'] {
@@ -45,7 +46,7 @@ export function peerHeldAsker(bases: readonly string[]): ReleaseDeps['ask'] {
 
 export interface PendingFaceUse { nid: string; username: string; at: number; network: string }
 
-export const pendingFaceUses = new Map<string, PendingFaceUse>();   // accountId → { nid, username, at, network }
+export const pendingFaceUses = new Map<string, PendingFaceUse>();   // `${network}:${accountId}` →
 /**
  * As long as the attestation itself can be used (T5): a judged creation runs
  * judge → spot-check (which may queue) → PIN → share store, and the share
@@ -54,19 +55,19 @@ export const pendingFaceUses = new Map<string, PendingFaceUse>();   // accountId
 export const FACE_USE_TTL_MS = MAX_ATTESTATION_TTL_MS;
 
 export function releaseStaleFaceUses(now = Date.now()) {
-  for (const [accountId, use] of pendingFaceUses) {
+  for (const [key, use] of pendingFaceUses) {
     if (now - use.at < FACE_USE_TTL_MS) continue;
-    pendingFaceUses.delete(accountId);
+    pendingFaceUses.delete(key);
     // Only release the name if it is still held by THIS abandoned attempt.
-    releaseNameOf(accountId, use.username);
+    releaseNameOf(key.slice(use.network.length + 1), use.network, use.username);
   }
   if (usernamesDirty()) saveUsernames().catch(() => {});
 }
 
-function releaseNameOf(accountId: string, username: string) {
-  const claim = username && usernameRegistry.get(username);
+function releaseNameOf(accountId: string, network: string, username: string) {
+  const key = nameKey(network, username), claim = username && usernameRegistry.get(key);
   if (claim && claim.accountId === accountId) {
-    usernameRegistry.delete(username);
+    usernameRegistry.delete(key);
     markUsernamesDirty();
     console.log(`[Attester] released unused username "${username}"`);
   }
@@ -188,9 +189,9 @@ export async function releaseUnopenedSlots(d: ReleaseDeps): Promise<number> {
     if (verdict === 'complete' || d.hasOpen(face.network, acct)) { markSlotComplete(face, acct); changed = true; continue; }
     if (suspended || (face.releasedAt !== undefined && now() - face.releasedAt < FACE_RELEASE_SPACING_MS)) continue;
     unbindSlot(face, acct, now());
-    const use = pendingFaceUses.get(acct);
-    pendingFaceUses.delete(acct);
-    releaseUsernamesOf(acct, use?.username);
+    const use = pendingFaceUses.get(`${face.network}:${acct}`);
+    pendingFaceUses.delete(`${face.network}:${acct}`);
+    releaseUsernamesOf(acct, face.network, use?.username);
     changed = true; freed++;
     log(`[Attester] released face slot acct=${acct.slice(0, 12)}… (face now holds ${face.count}) — `
       + `${role === 'judge' ? 'judged here, never spot-checked' : 'no peer attested it'} (${others.length} peer(s) signed), no open`);
@@ -200,9 +201,11 @@ export async function releaseUnopenedSlots(d: ReleaseDeps): Promise<number> {
   return freed;
 }
 
-function releaseUsernamesOf(accountId: string, username?: string) {
-  if (username) { releaseNameOf(accountId, username); return; }
-  for (const [name, claim] of usernameRegistry) if (claim.accountId === accountId) releaseNameOf(accountId, name);
+function releaseUsernamesOf(accountId: string, network: string, username?: string) {
+  if (username) { releaseNameOf(accountId, network, username); return; }
+  for (const [key, claim] of usernameRegistry) {
+    if (claim.accountId === accountId && ofNetwork(key, network)) releaseNameOf(accountId, network, key.slice(network.length + 1));
+  }
 }
 
 /**

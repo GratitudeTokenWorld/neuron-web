@@ -279,7 +279,7 @@ generates fresh identities and the baked addresses are updated to match
 | `.relay-engine-blocks.bin` | archived engine blocks (the archive): `NEBA` + version byte, then per block `u8 netLen, network, u32 BE length, binary block` (ARCHITECTURE §4.1.1); rows are re-derived and every block re-verified on load, and a truncated tail is dropped | re-fills from gossip and backfill-on-miss, but recovery durability is degraded until it does |
 | `.relay-keyblobs.json` | archived encrypted key-blobs (arrive via `POST /keyblob`, owner-signed; a row with no signature is dropped on load). Capped at 100,000 | recovery from this relay impossible until the owner's next blob update re-stores it — the other relays' copies are the redundancy |
 | `.relay-recovery-shares.json` | **v3 recovery shares** — this relay's Shamir 2-of-n share of each account's third key factor, nid-bound, with server-side backoff state. Written `0600`; **never** logged or served except via the face-gated release. One share alone reveals nothing about the secret | affected accounts can never complete a fresh-device recovery again once fewer than 2 relays hold a share (devices with the secret cached still work, and re-split on their next session) |
-| `.relay-usernames.json` | username → `{accountId, nid}` registry (the first attested human wins) | username uniqueness resets on this relay — duplicates could be attested, and `/resolve` falls back to its single-claimant rule |
+| `.relay-usernames.json` | `network:username` → `{accountId, nid}` registry (the first attested human wins) | username uniqueness resets on this relay — duplicates could be attested, and `/resolve` falls back to its single-claimant rule |
 | `.relay-accounts.json` | account-record archive (G1 directory tier): engine-verified records of accounts whose attested open is archived here, served via `/resolve`; loaded through the same gate (after the engine archive) | re-fills from owners' 20 s publish ticks and backfill-on-miss |
 | `.relay-files.json` | file-record archive: uploader-signed records served via `/files`. Verified on ingest (payload rebuilt from the record's fields) and keyed per (network, CID, uploader), so a forged or foreign record cannot evict a real one. Capped at 200k records | re-fills from owners' re-announcements (every 5 min); until then the Storage tab's file count reads low on this relay |
 | `.relay-holder-lists.json` | owners' signed holder lists (`/files?holders=1`), saved every 60 s | re-fills from peers on a miss, and from owners, who post again daily; until then readers fall back to the providers they know. Unreadable = the relay refuses to start; delete it to re-fill |
@@ -558,7 +558,7 @@ probes needs the ops ssh key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`).
 - `[SmokeHub] Refused register for … (address in use or invalid)`.
 - `[Relay] FAILED to persist <file>` — a store write failed; look at once (disk full?).
 - `[Relay] HTTP error: …` — a route handler threw; the request got a 500.
-- `[Archive] WIPED by … → generation N` — an operator reset, or the follower
+- `[Archive] testnet WIPED by … → generation N` — an operator reset, or the follower
   catching up with a peer; `[Archive] Ignored reset — not an authorized operator`.
 
 `DEBUG_ARCHIVE=1` adds the per-item lines: `[Archive] Stored <type> acct=… idx=… shard=…`,
@@ -685,9 +685,10 @@ saturation.
 A network reset is honored **only** when **signed by an operator** — the first
 `OPERATOR_COUNT` (3) accounts this relay ever attests, recorded in
 `.relay-operators.json` and served (with the current `generation`) in
-`/relay-info`. Reset is testnet-only. An operator reset wipes **everything,
+`/relay-info`. Reset is testnet-only, and so are its operators: another network on
+the same relay keeps all it has (S62). An operator reset wipes **everything of the testnet,
 everywhere**: the relay's stores (`relay/generation.ts` →
-`performNetworkWipe`: engine blocks — which includes every `storage-*` block —
+`performTestnetWipe`: engine blocks — which includes every `storage-*` block —
 the referee's outcomes and cuts, the UBI pot, key-blobs, recovery shares,
 usernames, account records, the file-record archive, holder lists, presence
 beacons, calibration results, judge tickets, provisional face slots, the
@@ -711,7 +712,7 @@ walks the local **provider record**, which the reset has just destroyed, and it
 keeps lapsed bytes as spare redundancy anyway — so without that row they would
 sit there consuming declared capacity forever.
 
-**Faces are erased too** (DECISIONS 2026-12-24; `eraseTestnetFaces`, the `.bak`
+**Faces are erased too** (DECISIONS 2026-12-24; `eraseFaces`, the `.bak`
 copy included): every account is gone, so a kept face is the biometric of
 someone with no account. People enrol again and get a new `nid`.
 **Only a reset does this — a software update or restart never deletes a face**,
@@ -740,11 +741,11 @@ clients — it only clears that one user's own device (which then re-syncs).
 Net effect: a reset landing on any one relay propagates to all of them within
 ~60 s, and browsers converge on their next start or 2-minute poll.
 
-- **Establishing operators:** the first 3 accounts attested while the operators
+- **Establishing operators:** the first 3 testnet accounts attested while the operators
   file is empty become the operators (`[Attester] operator #n: …`).
 - **Authorized reset:** an operator clicks Reset Testnet from a browser whose
   *first* local account is that operator account; the client signs the reset and
-  the relay wipes (`[Archive] WIPED by operator …`). The operators list is
+  the relay wipes (`[Archive] testnet WIPED by operator …`). The operators list is
   **cleared too**, so the next 3 accounts attested after the wipe become the new
   operators — a wipe destroys every account chain and key-blob, so the old
   operator accounts are unrecoverable and could never authorize the next reset.
@@ -752,9 +753,10 @@ Net effect: a reset landing on any one relay propagates to all of them within
   clients ignore it, and the device keeps the network's current generation so it
   simply re-syncs (`clearAll`).
 - **Bootstrap / manual wipe** (no operators yet, or you want to force one). It
-  must do what `performNetworkWipe` does: bump the generation, or clients will
+  must do what `performTestnetWipe` does: bump the generation, or clients will
   not converge, and erase the testnet faces, or the face limit bars people whose
-  accounts no longer exist. The in-memory stores go with the restart:
+  accounts no longer exist. The in-memory stores go with the restart.
+  ⚠ It deletes whole files, whatever network is in them: never on a box that holds mainnet:
   ```bash
   pm2 stop neuron-relay
   cd ~/neuron-web/.relay-data
@@ -768,7 +770,7 @@ Net effect: a reset landing on any one relay propagates to all of them within
     if (f.existsSync(".relay-face-db.json")) {
       const db=JSON.parse(f.readFileSync(".relay-face-db.json","utf8"));
       f.writeFileSync(".relay-face-db.json", JSON.stringify(db.filter(e => e.network !== "testnet")));
-    }'   # as eraseTestnetFaces: testnet faces go, a mainnet one would stay
+    }'   # as eraseFaces: testnet faces go, a mainnet one would stay
   cd .. && pm2 start neuron-relay
   ```
   With a new version whose chain differs, stop **all** relays first, wipe and update each, then start them: an old one would hand its blocks on. Otherwise do it on **one** relay and the generation follower carries it to the others

@@ -11,7 +11,7 @@ describe('the storage node settings', () => {
   it('reads the minimum, with the blocks and the index in the data directory by default', () => {
     expect(parse(base)).toEqual({
       ...base, blocksDir: join(root, 'data', 'blocks'), indexDir: join(root, 'data', 'index'),
-      relays: undefined, udpPorts: undefined, label: undefined,
+      leaving: false, relays: undefined, udpPorts: undefined, label: undefined,
     });
     const full = parse({ ...base, blocksDir: join(root, 'disk2'), relays: ['/dns4/a/tcp/443/wss/p2p/x'], udpPorts: [50000, 50099], label: 'box-1' });
     expect([full.blocksDir, full.relays, full.udpPorts, full.label]).toEqual([join(root, 'disk2'), ['/dns4/a/tcp/443/wss/p2p/x'], [50000, 50099], 'box-1']);
@@ -31,6 +31,7 @@ describe('the storage node settings', () => {
   it('stops on a wrong type, naming the key', () => {
     expect(refused({ ...base, offerGB: '2' })).toMatch(/offerGB must be a number/);
     expect(refused({ ...base, offerGB: 0 })).toMatch(/offerGB must be a number above 0/);
+    expect(refused({ ...base, leaving: 'yes' })).toMatch(/leaving must be true or false/);
     expect(refused({ ...base, dataDir: 5 })).toMatch(/dataDir must be a path/);
     expect(refused({ ...base, markDir: 'marks' })).toMatch(/markDir must be an absolute path/);
     expect(refused({ ...base, relays: '/dns4/a' })).toMatch(/relays must be a list/);

@@ -156,8 +156,8 @@ export function buildStartAnswer(store: EngineRowStore, network: string, pub: st
 
 /** One block from before such a start, under the root its segment's closing checkpoint states. */
 export function buildEarlierAnswer(store: EngineRowStore, network: string, hash: string, periodMs: number) {
-  const row = store.get(hash);
-  const rows = row?.network === network ? store.chain(network, row.accountId) : [];
+  const row = store.byHash(network, hash);
+  const rows = row ? store.chain(network, row.accountId) : [];
   const e = isContiguous(rows) && rows[row!.index].hash === hash ? buildEarlierBlock(rows.map(r => decodeBlock(r.block)), row!.index, periodMs) : null;
   return e ? { block: b64(row!), closedBy: b64(rows[e.closedBy.index]), proof: e.proof } : null;
 }

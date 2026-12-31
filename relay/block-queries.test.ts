@@ -413,7 +413,7 @@ describe('/checkpoint-start and /checkpoint-earlier, as the client reads them', 
     // The head's own segment is closed by nothing yet; the other network holds nothing.
     expect(buildEarlierAnswer(engineBlockStore, 'testnet', after.hash, policy.periodMs)).toBeNull();
     expect(buildEarlierAnswer(engineBlockStore, 'mainnet', old.hash, policy.periodMs)).toBeNull();
-    engineBlockStore.delete(old.hash);
+    engineBlockStore.delete(`testnet:${old.hash}`);
     expect(buildStartAnswer(engineBlockStore, 'testnet', pub(alice), policy)).toBeNull();
     expect(buildEarlierAnswer(engineBlockStore, 'testnet', alice.blocks[0]!.hash, policy.periodMs)).toBeNull();
     clearEngineBlocks();

@@ -54,7 +54,7 @@ export async function handleRecoveryShareStore(req: IncomingMessage, res: Server
   // relay's OWN attestation of the account (pendingFaceUses /
   // usernameRegistry). Never a client-supplied descriptor (D14): a relay
   // that did not judge or check this account's open cannot become a custodian.
-  const nid = existing?.nid ?? nidForAccount(accountId);
+  const nid = existing?.nid ?? nidForAccount(network, accountId);
   if (!nid) {
     res.writeHead(409, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'no attested identity for this accountId on this relay' })); return;

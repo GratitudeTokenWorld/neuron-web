@@ -100,6 +100,13 @@ describe('the other gates', () => {
     expect(usernameRegistry.size).toBe(0);
   });
 
+  it('a name taken on one network is free on the other', async () => {
+    const other = face.map((x, i) => (i % 2 ? x : -x));
+    expect((await attest('testnet', generateKeyPair().pub, { username: 'alice' })).ok).toBe(true);
+    expect((await attest('mainnet', generateKeyPair().pub, { username: 'alice', descriptor: other })).ok).toBe(true);
+    expect([...usernameRegistry.keys()]).toEqual(['testnet:alice', 'mainnet:alice']);
+  });
+
   it('a username belongs to the first human; another face is refused it', async () => {
     expect((await attest('testnet', generateKeyPair().pub, { username: 'alice' })).ok).toBe(true);
     const other = syntheticDescriptor('other');

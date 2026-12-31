@@ -10,6 +10,7 @@ import { verify } from '../src/engine/core/keys';
 import { TEST_ATTESTERS } from '../src/engine/core/test-identity';
 import type { DayCheckDeps } from '../src/network/storage/day-checks';
 import { dayAskPayload, linesOfAll, relaysDiffer, type DayShelfDeps } from '../src/network/storage/day-shelf';
+import type { SignedPresence } from '../src/engine/content/presence';
 import type { HeldLine } from '../src/engine/content/day-pay';
 import { lineAskPayload, type LineAsk } from '../src/network/storage/line-book';
 import { OwnerLines, planLines, type OwnerLinesDeps } from '../src/network/storage/owner-lines';
@@ -178,6 +179,53 @@ describe('from an owner\'s copies to shelves both relays can pay by', () => {
     await both.inner.dayShelf.round();
     expect(await both.store.localRange(w.root, 0, 1)).toBeNull();
     expect(both.inner.dayShelf.signedOn(dayOf(Date.now()))!.root.bytes).toBe(30_000);
+  }, 120_000);
+});
+
+describe('a server that is full, and one that is leaving', () => {
+  /** What `d` posts of itself reaches the owner, now and whenever it asks. */
+  const heard = async (w: Awaited<ReturnType<typeof stored>>, d: World['owner']) => {
+    const posted: SignedPresence[] = [], ask = (w.owner.sm as unknown as { presenceTransport: { fetch(p: string[]): Promise<SignedPresence[]> } }).presenceTransport.fetch;
+    d.sm.setPresenceTransport({ post: async (e: SignedPresence) => { posted.push(e); }, fetch: ask } as never);
+    w.owner.sm.setPresenceTransport({ post: async () => {}, fetch: async (pubs: string[]) => [...(await ask(pubs)).filter(e => e.beacon.pub !== d.pub), ...pubs.includes(d.pub) ? posted.slice(-1) : []] } as never);
+    const say = async () => { await d.sm.broadcastStorageStats(d.pub, d.app); w.owner.inner.presence.accept(posted.at(-1)); return posted.at(-1)!; };
+    return { say };
+  };
+
+  it('full: it takes in nothing new, but lays its shelf and is checked as before; one that cannot be read is not (S88)', async () => {
+    const w = await stored(), [h] = w.held, { say } = await heard(w, h!);
+    h!.sm.setPaused('full');
+    expect((await say()).checkMe).toBeDefined();
+    await h!.inner.dayShelf.round();
+    expect(h!.inner.dayShelf.signedOn(dayOf(Date.now()))).toBeDefined();
+    w.midnight();
+    h!.sm.setPaused(Date.now() - HOUR);
+    expect((await say()).checkMe).toBeUndefined();
+    await h!.inner.dayShelf.round();
+    expect(h!.inner.dayShelf.signedOn(dayOf(Date.now()))).toBeUndefined();
+  }, 120_000);
+
+  it('leaving: it is paid until another has its file, and then nobody counts on it', async () => {
+    const w = await stored(), [h] = w.held, { say } = await heard(w, h!), counted = () => h!.sm.countedOn(h!.pub);
+    expect(await counted()).toEqual({ people: 1, bytes: w.bytes });
+    h!.sm.setLeaving(true);
+    expect((await say()).checkMe).toBeDefined();
+    expect(w.owner.sm.holderCounts(w.root).live).toBe(9);
+    // Nobody has replaced it yet: its line stands, and it earns.
+    await w.owner.inner.ownerLines.round();
+    expect(await counted()).toEqual({ people: 1, bytes: w.bytes });
+    await h!.inner.dayShelf.round();
+    for (const r of w.relays) expect(r.pay.shelfOn(N, h!.pub, dayOf(Date.now()))?.root.bytes).toBe(w.bytes);
+
+    w.owner.inner.trackedCids.get(w.root)!.lastDistributed = 0;
+    await w.owner.inner.retryUnconfirmedDistributions();
+    await vi.waitFor(() => expect(w.owner.sm.holderCounts(w.root).live).toBe(10), { timeout: 20_000 });
+    expect(await h!.store.hasLocalBlock(w.root)).toBe(true);
+    await w.owner.inner.ownerLines.round();
+    expect(await counted()).toEqual({ people: 0, bytes: 0 });
+    expect(w.relays[0]!.pay.linesFor(N, w.owner.pub, archive).given.filter(l => l.bytes > 0)).toHaveLength(10);
+    w.relays[1]!.down = true;
+    expect(await counted()).toBeUndefined();            // one that does not say is no leave to switch it off
   }, 120_000);
 });
 

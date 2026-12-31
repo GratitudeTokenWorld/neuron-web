@@ -161,8 +161,8 @@ export async function loadFaceDB() {
  * Forget every face of the test network — a network reset only (generation.ts), never an update
  * (DECISIONS 2026-12-24). The `.bak` goes too: it still holds them.
  */
-export async function eraseTestnetFaces() {
-  setFaceDB(faceDescriptorDB.filter(e => e.network !== 'testnet'));
+export async function eraseFaces(network: string) {
+  setFaceDB(faceDescriptorDB.filter(e => e.network !== network));
   await writeDurably(FACE_DB_FILE, JSON.stringify(faceDescriptorDB));   // rejects, unlike saveFaceDB
   await fs.rm(`${FACE_DB_FILE}.bak`, { force: true });
 }

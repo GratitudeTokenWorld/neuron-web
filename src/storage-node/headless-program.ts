@@ -89,6 +89,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
     server = await startServerNode({ ...nodeOptions(cfg, io), contentStore: () => new SmokeStore({ blocks: served, records }) });
     if (!joined(server)) throw new ConfigError('this device has not joined an account: run join first');
     const s = server;
+    s.setLeaving(cfg.leaving);
     unwatchPause = watchPause({ pause: () => store.pause(), say: p => s.setPaused(p), dir: cfg.indexDir, log: io.log });
     const account = store.account;
     // Past the measured account: a refusal at the bucket's root, as a key limited to its prefix gets, says nothing of the blocks.
@@ -118,6 +119,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
         reachableFromOutside: NOT_KNOWN,
         peerId: await figure(() => s.node.net.libp2p.peerId.toString()),
         paused: store.pause(),
+        leaving: cfg.leaving ? await figure(() => s.node.storage.countedOn(s.pub)) : null,
         account: store.account ? accountFigures(store.account, await store.tierState().catch(() => undefined), shared?.figures()) : null,
       };
     };
@@ -142,6 +144,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
       sleep,
       stopped: () => stopped,
     });
+    if (cfg.leaving) io.log('leaving: takes in nothing new and serves until others have its files; status says when it can be switched off');
     io.log(`running: offering ${cfg.offerGB} GB from ${cfg.blocksDir}${store.account ? ` (${cfg.localGB} GB of it) in front of ${describeAccount(store.account.where)}` : ''}`);
     await store.running();
     return {

@@ -48,6 +48,7 @@ import {
   CHECKPOINT_IP_MAX, OUTCOME_IP_MAX, PRESENCE_IP_WINDOW_MS, checkAndRecordIp, getClientIp, ipCheckpointLog, ipOutcomeLog,
 } from './rate-limit.js';
 import { dlog } from './config.js';
+import { forgetNetwork } from './network-keys.js';
 
 /** At most one archive replay per network per this interval (ASSUMED: a 5 s staleness costs a client one retry). */
 export const REBUILD_MIN_MS = 5_000;
@@ -100,7 +101,7 @@ export function cosignerView(network: 'testnet' | 'mainnet', store: EngineRowSto
 }
 
 /** Drop the replays (a wipe). */
-export function clearCosignerLedgers(): void { built.clear(); }
+export function clearCosignerLedgers(network?: string): void { forgetNetwork(network, built); }
 
 export type CosignOutcome =
   | { ok: true; statement: Uint8Array; cosig: Cosignature }

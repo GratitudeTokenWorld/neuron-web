@@ -117,7 +117,7 @@ describe('key-blob archive — ordering is per owner, and bounded in time', () =
 });
 
 describe('key-blob archive — a username answers for ONE account', () => {
-  const claims = (accountId: string): ReadonlyMap<string, UsernameClaim> => new Map([['alice', { accountId, nid: 'n1' }]]);
+  const claims = (accountId: string): ReadonlyMap<string, UsernameClaim> => new Map([['testnet:alice', { accountId, nid: 'n1' }]]);
 
   it('an attested username accepts only the claimant\'s blob — another pub is name-taken, however new', () => {
     expect(put(signed(mallory, 'alice', NOW, 'squat'), 'testnet', claims(alice.pub))).toBe('name-taken');
@@ -158,7 +158,7 @@ describe('key-blob archive — bounded', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     // Fill to the cap with pre-verified rows (signing 100k would only test the CPU).
     // Row 0 is the OLDEST of all but attested for its name; the rest are strangers.
-    const registry = new Map<string, UsernameClaim>([['dormant', { accountId: 'pub-0' }]]);
+    const registry = new Map<string, UsernameClaim>([['testnet:dormant', { accountId: 'pub-0' }]]);
     keyBlobStore.set('testnet:pub-0', { pub: 'pub-0', username: 'dormant', network: 'testnet', updatedAt: 1, sig: 's' });
     for (let i = 1; i < MAX_KEY_BLOBS; i++) {
       keyBlobStore.set(`testnet:pub-${i}`, { pub: `pub-${i}`, username: `u${i}`, network: 'testnet', updatedAt: 1_000 + i, sig: 's' });
@@ -215,7 +215,7 @@ describe('POST/GET /keyblob — the status a client sees', () => {
   });
 
   it('a blob under an attested username from another pub → 409, and ?username= keeps answering the owner', async () => {
-    usernameRegistry.set('alice', { accountId: alice.pub, nid: 'n1' });
+    usernameRegistry.set('testnet:alice', { accountId: alice.pub, nid: 'n1' });
     expect((await post(live(alice, 'alice', 'real', 60_000))).status).toBe(200);
     expect((await post(live(mallory, 'alice', 'squat'))).status).toBe(409);
     const got = res();

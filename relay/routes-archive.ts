@@ -118,10 +118,9 @@ export function handleBlock(req: IncomingMessage, res: ServerResponse) {
   // Self-certifying; the client re-verifies.
   const q = query(req);
   const network = networkParam(q);
-  const row = engineBlockStore.get(String(q.get('hash') || ''));
-  const found = row && row.network === network;
-  res.writeHead(found ? 200 : 404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-  res.end(JSON.stringify(found ? { block: bytesToBase64(row.block) } : { error: 'not found' }));
+  const row = engineBlockStore.byHash(network, String(q.get('hash') || ''));
+  res.writeHead(row ? 200 : 404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  res.end(JSON.stringify(row ? { block: bytesToBase64(row.block) } : { error: 'not found' }));
 }
 
 export function handleHeadProof(req: IncomingMessage, res: ServerResponse) {

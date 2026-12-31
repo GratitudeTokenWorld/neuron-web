@@ -284,6 +284,8 @@ export class StorageManager extends EventEmitter {
   private startedAt = 0;
   /** Since when this node has been paused, on its own clock, or 'full' (D33.3, `setPaused`); a browser never is. */
   private paused?: number | 'full';
+  /** This node is going for good (`setLeaving`). */
+  private leaving = false;
   /** The key of the account this server's bytes are in, shared by every node on it (`setAccountGroup`); a browser has none. */
   private accountGroup?: { pub: string; priv: string };
 
@@ -395,11 +397,14 @@ export class StorageManager extends EventEmitter {
         if (!this.providerOf(pub) && !this.isHolder(pub)) return;   // outsider-keyed state (SCREENING.md §1)
         this.proofs.noteBackings(env);
       },
-      paused: () => this.paused,
+      // Since ever: for owners that is longer than a lease, so they replace it now, while it still serves.
+      paused: () => (this.leaving ? 0 : this.paused),
+      servesAll: () => this.servesAll(),
     });
     this.intake = new CacheIntake({
       ledger, net, store, localKeys, emit, sendReceipt,
       servesFromThisDevice: servesHere,
+      leaving: () => this.leaving,
       localDeviceId: getDeviceId,
       isOwnUpload: cid => this.ownCids.has(cid),
       hasRoom: bytes => this.room.hasRoom(bytes),
@@ -440,7 +445,7 @@ export class StorageManager extends EventEmitter {
       me: async () => { const pub = this.servingPub(), addr = pub && await store.getSmokeHostname(); return pub && addr ? { pub, addr } : undefined; },
       hasRoom: async () => {
         const p = this.ledger.storageProviders.get(this.servingPub() ?? '');
-        return !!p && this.paused === undefined && await this.room.hasRoom();
+        return !!p && this.paused === undefined && !this.leaving && await this.room.hasRoom();
       },
       isPerson: owner => this.isPerson(owner),
       takeIn: async (list, parts, sources) => {
@@ -460,7 +465,7 @@ export class StorageManager extends EventEmitter {
     const drawn = {
       store,
       network: () => this.ledger.network,
-      me: () => (this.paused === undefined ? this.servingPub() : undefined),
+      me: () => (this.servesAll() ? this.servingPub() : undefined),
       sign: (payload: string, me: string) => this.signMsg(payload, this.localKeys.get(me)!),
       referees: () => this.ledger.identityPolicy.trustedAttesters,
     };
@@ -493,6 +498,7 @@ export class StorageManager extends EventEmitter {
         return t?.ownerPub === owner ? [{ cid, parts: t.additionalCids, holders: [...t.confirmedProviders] }] : [];
       }),
       isLive: pub => this.ledger.isProviderLive(pub),
+      goneSoon: pub => this.presence.pauseStandingOf(pub) === 'lapsed',
       blocksOf: (owner, file) => this.ownPieces.of(owner, file),
       personOf: pub => this.proofs.humanOf(pub),
       addrOf: pub => this.addrOf(pub),
@@ -660,6 +666,28 @@ export class StorageManager extends EventEmitter {
     if (key?.pub === this.accountGroup?.pub) return;
     this.accountGroup = key && { pub: key.pub, priv: key.priv };
     void this.repostPresence();
+  }
+
+  /** Everything held can be read now. Only then is it shown to checkers, who pay for it; being full takes nothing away (S88). */
+  private servesAll(): boolean { return typeof this.paused !== 'number'; }
+
+  /**
+   * This node will be switched off for good. Its beacons say it is paused since ever, so owners stop counting it and copy
+   * its files to others, while it serves, is checked and is paid until they have; `countedOn` says when. Taken back by false.
+   */
+  setLeaving(on: boolean): void {
+    if (on === this.leaving) return;
+    this.leaving = on;
+    void this.repostPresence();
+  }
+
+  /** The people whose files are paid for here, and how much that is, as the relay with the most has it; undefined: they did not all say. */
+  async countedOn(pub: string): Promise<{ people: number; bytes: number } | undefined> {
+    const said = await this.myPay(pub);
+    return said && {
+      people: new Set(said.flatMap(p => p.held.map(l => l.person))).size,
+      bytes: Math.max(0, ...said.map(p => p.held.reduce((n, l) => n + l.bytes, 0))),
+    };
   }
 
   /** What `setPaused` last set: since when, on this node's clock, or 'full'; undefined while it takes in new blocks. */

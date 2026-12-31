@@ -161,7 +161,7 @@ describe('the account\'s key', () => {
     const status = JSON.stringify(figures) + formatStatus({
       running: true, joined: false, registered: false, waitingForRelays: null, resetTo: null, offeredGB: 1, blocksHeld: 0, bytesHeld: 0,
       diskFree: 0, bytesServedSinceStart: 0, relays: { connected: 0, given: 1 }, pay: 'not known', reachableFromOutside: 'not known',
-      peerId: 'p', paused: pauseOf(false, a.budget), account: figures,
+      peerId: 'p', paused: pauseOf(false, a.budget), leaving: null, account: figures,
     });
     const everything = [...logs, status, inspect(a, { depth: 10, showHidden: true }), JSON.stringify(a),
       ...errors.map(e => `${inspect(e, { depth: 10, showHidden: true })} ${String(e)} ${JSON.stringify(e, Object.getOwnPropertyNames(e as object))}`),

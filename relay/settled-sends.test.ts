@@ -100,7 +100,7 @@ describe('what may be forgotten', () => {
     archive(rc);
     expect(forget(alice)).toBe(1);
     // Even with the recall itself gone from the archive, the late receive earns nothing here.
-    engineBlockStore.delete(rc.hash);
+    engineBlockStore.delete(`testnet:${rc.hash}`);
     receive(bob, s);
     archive(head(bob));
     expect(view().ledger.getPendingCredit(pub(bob))).toBe(100);
@@ -141,10 +141,10 @@ describe('the attack: a forgotten claim, recalled', () => {
     const { alice, bob, claimed } = scene();
     forget(alice);
     attack(alice, claimed);
-    engineBlockStore.delete(claimed.hash);
-    engineBlockStore.delete(bob.blocks[1]!.hash);           // the claim is gone too
+    engineBlockStore.delete(`testnet:${claimed.hash}`);
+    engineBlockStore.delete(`testnet:${bob.blocks[1]!.hash}`);           // the claim is gone too
     archive(claimed);
-    expect(engineBlockStore.has(claimed.hash)).toBe(true);
+    expect(engineBlockStore.has(`testnet:${claimed.hash}`)).toBe(true);
     attack(alice, claimed);
     archive(bob.blocks[1]!);                                // nor does the claim, seen again, open an entry
     attack(alice, claimed);

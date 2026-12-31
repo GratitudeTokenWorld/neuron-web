@@ -15,7 +15,7 @@ afterEach(async () => { await server?.close(); server = undefined; await fs.rm(r
 const figures = (over: Partial<StatusFigures> = {}): StatusFigures => ({
   running: true, joined: { as: 'box', account: 'mainpub' }, registered: { capacityGB: 2, onRelays: true }, waitingForRelays: null, resetTo: null, offeredGB: 2,
   blocksHeld: 3, bytesHeld: 2_500_000, diskFree: 40e9, bytesServedSinceStart: 0, relays: { connected: 1, given: 2 },
-  pay: NOT_KNOWN, reachableFromOutside: NOT_KNOWN, peerId: 'peer', paused: { paused: false, reasons: [] }, account: null, ...over,
+  pay: NOT_KNOWN, reachableFromOutside: NOT_KNOWN, peerId: 'peer', paused: { paused: false, reasons: [] }, leaving: null, account: null, ...over,
 });
 
 describe('the status figures', () => {
@@ -52,6 +52,16 @@ describe('the status figures', () => {
     expect(formatStatus(figures({ pay: { days: 3, soFar: '878', waiting: { amount: '1200', until: '2029-12-30' } } }))).toMatch(/ready for the account:\s+1200 milli-UNIT: open the main account before 2029-12-30/);
     expect(formatStatus(figures({ pay: { days: 3, soFar: '878' } }))).not.toContain('ready for the account');
     expect(formatStatus(figures({ pay: { days: 3, soFar: '878' } }))).toMatch(/account's pay so far:\s+878 milli-UNIT over 3 paid day/);
+  });
+});
+
+describe('leaving', () => {
+  it('says to switch it off only once the relays know of no file that counts on it', () => {
+    const row = (leaving: StatusFigures['leaving']) => /^leaving:.*$/m.exec(formatStatus(figures({ leaving })))?.[0];
+    expect(row(null)).toBeUndefined();
+    expect(row({ people: 0, bytes: 0 })).toContain('can be switched off');
+    for (const l of [NOT_KNOWN, { people: 3, bytes: 5e6 }] as const) expect(row(l)).toMatch(/keep it running$/);
+    expect(row({ people: 3, bytes: 5e6 })).toContain('3 person(s)');
   });
 });
 

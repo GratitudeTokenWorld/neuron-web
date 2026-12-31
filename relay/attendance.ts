@@ -22,6 +22,7 @@ import { admissionPolicyFor, engineBlockStore, openedBefore } from './engine-blo
 import { networkParam } from './http-util.js';
 import { durableSaver, readStored } from './persist.js';
 import { getClientIp, isLoopbackIp } from './rate-limit.js';
+import { forgetNetwork } from './network-keys.js';
 
 /** Days of what was signed: a relay whose midnight came before the other's value still finishes the day, and a peer that was down finds it. */
 const DAYS_KEPT = 2;
@@ -263,4 +264,4 @@ export const ringOf = (network: string, day: number): CheckerRing | undefined =>
 /** The devices heard on a day; those with a `sig` keep files for others. */
 export const heardOn = (network: string, day: number): ReadonlyMap<Hex, Readonly<Heard>> => nets.get(network)?.heard.get(day) ?? new Map();
 /** Wipe, and tests. */
-export function clearAttendance(): void { nets.clear(); saver.mark(); heardSaver.mark(); }
+export function clearAttendance(network?: string): void { forgetNetwork(network, nets); saver.mark(); heardSaver.mark(); }

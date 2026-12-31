@@ -174,4 +174,6 @@ export async function confirmAbsent(
 }
 
 /** Wipe (generation.ts): tickets name accounts the wipe destroyed. */
-export function clearTickets(): void { tickets.clear(); }
+export function clearTickets(network?: string): void {
+  for (const [k, s] of tickets) if (network === undefined || s.ticket.network === network) tickets.delete(k);
+}

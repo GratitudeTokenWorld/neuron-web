@@ -18,6 +18,7 @@ import { networkHeader, networkParam, readJsonBody } from './http-util.js';
 import { LATE_DAYS, ownFailed, ownPassed } from './own-checks.js';
 import { durableSaver, readStored } from './persist.js';
 import { checkAndRecordIp, DAY_CHECK_IP_MAX, getClientIp, ipDayCheckLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
+import { forgetNetwork } from './network-keys.js';
 
 /** Seats told at once; the next come as results do. ASSUMED. */
 const MAX_SEATS_TOLD = 50;
@@ -183,4 +184,4 @@ export async function loadDayChecks(): Promise<void> {
 }
 export const saveDayChecks = (): Promise<void> => saver.save();
 /** Wipe, and tests. */
-export function clearDayChecks(): void { days.clear(); seated.clear(); saver.mark(); }
+export function clearDayChecks(network?: string): void { forgetNetwork(network, days, seated); saver.mark(); }

@@ -46,6 +46,7 @@ import type { EngineRow, EngineRowStore } from './engine-row-store.js';
 import type { AttesterKey } from './identity-keys.js';
 import { SEND_OUTCOMES_FILE } from './config.js';
 import { durableSaver } from './persist.js';
+import { forgetNetwork } from './network-keys.js';
 
 export type OutcomeKind = 'claim' | 'recall' | 'pool';
 export interface OutcomeRec {
@@ -93,8 +94,8 @@ export function isForgotten(network: string, send: Pick<EngineRow, 'hash' | 'acc
  */
 export function isClosedHere(network: string, sendHash: string, store: EngineRowStore): boolean {
   if (isVoidedHere(network, sendHash)) return true;
-  const row = store.get(sendHash);
-  return !!row && row.network === network && row.type === 'send' && isForgotten(network, row);
+  const row = store.byHash(network, sendHash);
+  return !!row && row.type === 'send' && isForgotten(network, row);
 }
 export function sendOutcomeCount(): number { return table.size; }
 
@@ -121,14 +122,14 @@ export function noteArchivedBlock(network: string, block: Block, store: EngineRo
     if (r?.seenAt === undefined) { table.set(k, { ...r, seenAt: now }); saver.mark(); }
     if (!r?.kind && store.claimedBy(network, block.hash, block.recipient)) commit(network, block.hash, 'claim', now);
   } else if (block.type === 'receive' && block.sourceHash) {
-    const send = store.get(block.sourceHash);
-    if (send?.network === network && send.type === 'send' && send.recipient === block.accountId && !isForgotten(network, send)
+    const send = store.byHash(network, block.sourceHash);
+    if (send?.type === 'send' && send.recipient === block.accountId && !isForgotten(network, send)
       && !table.get(key(network, block.sourceHash))?.kind) commit(network, block.sourceHash, 'claim', now);
   } else if (block.type === 'nft-send' && block.recipient) {
     if (!isForgotten(network, block) && store.claimedBy(network, block.hash, block.recipient)) commit(network, block.hash, 'claim', now);
   } else if (block.type === 'nft-receive' && block.sourceHash) {
-    const send = store.get(block.sourceHash);
-    if (send?.network === network && send.type === 'nft-send' && send.recipient === block.accountId && !isForgotten(network, send)) {
+    const send = store.byHash(network, block.sourceHash);
+    if (send?.type === 'nft-send' && send.recipient === block.accountId && !isForgotten(network, send)) {
       commit(network, block.sourceHash, 'claim', now);
     }
   } else if (block.type === 'nft-burn') {
@@ -144,8 +145,8 @@ export function noteArchivedBlock(network: string, block: Block, store: EngineRo
 
 /** `hash` is a send of `accountId`, or not archived here (then the k referees who signed vouch for it). */
 function ownSend(network: string, hash: string, accountId: string, store: EngineRowStore): boolean {
-  const row = store.get(hash);
-  return !row || (row.network === network && row.type === 'send' && row.accountId === accountId);
+  const row = store.byHash(network, hash);
+  return !row || (row.type === 'send' && row.accountId === accountId);
 }
 
 function recallIsCosigned(block: Block, policy: CheckpointPolicy): boolean {
@@ -197,8 +198,8 @@ export function decideRecall(
   if (typeof req.sendHash !== 'string' || !/^[0-9a-f]{64}$/.test(req.sendHash) || !Number.isSafeInteger(req.ts) || typeof req.sig !== 'string') {
     return { ok: false, status: 400, error: 'bad request' };
   }
-  const row = store.get(req.sendHash);
-  if (!row || row.network !== req.network) return { ok: false, status: 404, error: 'send not archived here' };
+  const row = store.byHash(req.network, req.sendHash);
+  if (!row) return { ok: false, status: 404, error: 'send not archived here' };
   let send: Block;
   try { send = decodeBlock(row.block); } catch { return { ok: false, status: 404, error: 'send not archived here' }; }
   if (send.type !== 'send' || send.amount === undefined) return { ok: false, status: 400, error: 'not a send' };
@@ -314,4 +315,4 @@ export async function loadSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void>
 export function saveSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void> { return saver.save(file); }
 
 /** Wipe (generation bump), and tests. */
-export function clearSendOutcomes(): void { table.clear(); forgotten.clear(); version++; saver.mark(); }
+export function clearSendOutcomes(network?: string): void { forgetNetwork(network, table, forgotten); version++; saver.mark(); }

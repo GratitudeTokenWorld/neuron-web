@@ -44,6 +44,8 @@ export interface OwnerLinesDeps {
   blocksOf: (owner: string, file: PaidFile) => Promise<PieceBlock[] | undefined>;
   /** Its lease runs, as far as this device knows. */
   isLive: (holder: string) => boolean;
+  /** Paused longer than a lease, or leaving for good: it keeps its line only until ten others have the file. */
+  goneSoon: (holder: string) => boolean;
   /** The person behind a key; undefined while that is not known. A line for a device of the same person pays nothing. */
   personOf: (pub: string) => string | undefined;
   addrOf: (pub: string) => string | undefined;
@@ -140,7 +142,7 @@ export class OwnerLines {
       sized.push({ file, bytes: b.reduce((s, x) => s + x.size, 0) });
     }
     const me = deps.personOf(owner.pub), lined = (h: string) => own.has(h);
-    const plan = planLines(sized, reserved - taken / PAID_COPIES, { lined, live: deps.isLive, paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } }, own.stands());
+    const plan = planLines(sized, reserved - taken / PAID_COPIES, { lined, live: h => deps.isLive(h) && !deps.goneSoon(h), paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } }, own.stands());
     await deps.findAddresses([...plan.keys()].filter(h => !deps.addrOf(h))).catch(() => 0);
 
     const lines: Line[] = [];

@@ -15,7 +15,7 @@ import { averageDescriptors } from '../src/core/face/matching.js';
 import { FACE_MODEL } from '../src/core/face/sface.js';
 import { bindSlot, euclideanDistance, faceDB, FACE_MATCH_THRESHOLD, findMatchingFace, freeSlotIndex, nearestDistance, saveFaceDB, slotMeta, validateDescriptor, type FaceEntry } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
-import { usernameRegistry, markUsernamesDirty } from './usernames.js';
+import { nameKey, usernameRegistry, markUsernamesDirty } from './usernames.js';
 import { isValidRootName } from '../src/engine/core/sub-accounts.js';
 import { recordOperator } from './generation.js';
 import { checkIpLimit, recordIpVerification, IP_MAX_PER_DAY } from './rate-limit.js';
@@ -65,7 +65,7 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
   if (username) {
     // A dot marks a person's device (ARCHITECTURE §10.7).
     if (!isValidRootName(username)) return { ok: false, status: 400, error: 'a username is a–z, 0–9 and hyphens', refusal: 'username' };
-    const existing = usernameRegistry.get(username);
+    const existing = usernameRegistry.get(nameKey(network, username));
     if (existing && existing.nid && existing.nid !== nid) return { ok: false, status: 409, error: 'username taken', refusal: 'username' };
   }
 
@@ -95,9 +95,9 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
     type: req.type, typeVersion: req.typeVersion, claimHash: deriveCommitment(nullifier, accountId),
     issuedAt, expiresAt: issuedAt + MAX_ATTESTATION_TTL_MS,
   }, { pub: attester.pub, priv: attester.priv });
-  pendingFaceUses.set(accountId, { nid, username, at: Date.now(), network });   // released if no open block follows
-  if (username) { usernameRegistry.set(username, { accountId, nid }); markUsernamesDirty(); }
-  recordOperator(accountId);
+  pendingFaceUses.set(`${network}:${accountId}`, { nid, username, at: Date.now(), network });   // released if no open block follows
+  if (username) { usernameRegistry.set(nameKey(network, username), { accountId, nid }); markUsernamesDirty(); }
+  recordOperator(network, accountId);
   const matched = matchedFace ? (boundSlot === undefined ? 'matched' : 'retry') : 'new';
   console.log(`[Attester] ${req.type} acct=${accountId.slice(0, 12)}… face=${slot + 1}/${faceMax} (${matched}) nearest=${nearest === Infinity ? 'none' : nearest.toFixed(3)}`);
   return { ok: true, nullifier, attestation, slot, faceMax, matched };
