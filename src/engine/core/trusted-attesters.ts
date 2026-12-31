@@ -9,14 +9,15 @@ import type { Hex } from './hash.js';
  * flat set per network and a quorum that is a network constant. Never
  * operator-listed and never read at runtime — nodes with different sets or k
  * disagree on which opens exist, which is a fork (d0-d14 §4.3, §4.4).
- * Changing the set means a new build and, in dev mode, a wipe; there are no
+ * Changing the set means a new build and, in dev mode, a wipe — only ADDING a key
+ * needs none: opens signed under the smaller set stay valid. There are no
  * validity windows (a retired key would stay a mint key inside one, §8 #11).
  *
- * The keys are the two cloudify relays' engine attester keys
+ * The keys are the three cloudify relays' engine attester keys
  * (`.relay-data/.relay-attester-key.json`, which survives wipes; CLOUD.md →
  * *Baked attester keys*). One key per relay signs for both networks; the
- * network is inside the signature. Both boxes are one failure domain, so
- * 2-of-2 here is 1-of-1 against a custodian adversary (ARCHITECTURE §10.5).
+ * network is inside the signature. All three boxes are one failure domain, so
+ * 2-of-3 here is 1-of-1 against a custodian adversary (ARCHITECTURE §10.5).
  */
 
 /** k: distinct trusted attesters an open needs. Never below 2 in a build (vite.config.ts → requiredAttesters). */
@@ -24,10 +25,11 @@ export const IDENTITY_QUORUM = 2;
 
 const RELAY_1 = '03b8c52b4ebe44ae3127be3ba281d57f4172244efc89627d6bc78d172de6e33ba5'; // 185.104.181.231
 const RELAY_2 = '03441c618a1e77b0049d3edddfef5636821efdeef13571a9ac1bf7c0aa7d57fb2c'; // 185.104.181.58
+const RELAY_3 = '0301d7360a7c7e7e5d9fde12761241378038d3fa67010089d346aef2ab2a2a7af3'; // 185.104.183.48
 
 export const BAKED_ATTESTERS: Readonly<Record<string, readonly Hex[]>> = {
-  testnet: [RELAY_1, RELAY_2],
-  mainnet: [RELAY_1, RELAY_2],
+  testnet: [RELAY_1, RELAY_2, RELAY_3],
+  mainnet: [RELAY_1, RELAY_2, RELAY_3],
 };
 
 /**

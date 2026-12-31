@@ -13,6 +13,7 @@ import { ConfigError } from './program-config';
 export const PRODUCTION_RELAYS: readonly string[] = [
   '/dns4/185-104-181-231.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8',
   '/dns4/185-104-181-58.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS',
+  '/dns4/185-104-183-48.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWQrCXdaKKnDi38QAm6YMnweBqFpEVSSLpop3ncXrCerQA',
 ];
 
 /** Each development switch and the one value a server runs it at; absent reads as that value too. */
