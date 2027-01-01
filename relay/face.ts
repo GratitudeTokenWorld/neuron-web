@@ -48,8 +48,8 @@ export interface FaceEntry {
 
 /**
  * `judge`: this relay issued only the judged half — provisional until the checker says it never
- * completed the pair. `checker`/`complete`: a usable pair exists (this relay signed the second half,
- * a peer signed the other, or the open is archived) — held for good: T5 bounds the window, not when
+ * completed the pair. `checker`: this relay signed a spotcheck, which with two signatures needed completes the pair; with
+ * more it is provisional too. `complete`: a usable set exists (the peers say so, or the open is archived) — held for good: T5 bounds the window, not when
  * an open is published (ARCHITECTURE.md §10.2).
  */
 export interface SlotMeta { at: number; role: 'judge' | 'checker' | 'complete' }
@@ -86,13 +86,14 @@ export function reindexFaceDB() {
 export function slotMeta(e: FaceEntry, accountId: string): { at: number; role?: SlotMeta['role'] } {
   return e.meta?.[accountId] ?? { at: loadedAt };
 }
-const isProvisional = (m: { role?: SlotMeta['role'] }) => m.role !== 'checker' && m.role !== 'complete';
+const isProvisional = (m: { role?: SlotMeta['role'] }) => m.role !== 'complete';
 
 export function faceForAccount(network: string, accountId: string): FaceEntry | undefined { return boundIndex.get(ikey(network, accountId)); }
 export function releasedFaceForAccount(network: string, accountId: string): FaceEntry | undefined { return releasedIndex.get(ikey(network, accountId)); }
-/** The bindings that may still be given back: `[accountId, face]`. */
-export function provisionalBindings(): [string, FaceEntry][] {
-  return [...provisionalIndex].map(([k, e]) => [k.slice(e.network.length + 1), e]);
+/** The bindings that may still be given back: `[accountId, face]`. A checker's only where an open needs more than two signatures (`quorum`). */
+export function provisionalBindings(quorum = (_network: string) => 2): [string, FaceEntry][] {
+  return [...provisionalIndex].map(([k, e]): [string, FaceEntry] => [k.slice(e.network.length + 1), e])
+    .filter(([acct, e]) => slotMeta(e, acct).role !== 'checker' || quorum(e.network) > 2);
 }
 
 /** The lowest slot index no key holds: a released slot's index (and nullifier `nid#i`) is reused. */

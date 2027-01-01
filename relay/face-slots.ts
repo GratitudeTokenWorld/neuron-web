@@ -11,14 +11,15 @@
  * an attestation is a capability — T5 bounds its window, not when an open
  * using it is published (ARCHITECTURE.md §10.2) — so "no open arrived in time"
  * proves nothing, and a slot freed on a clock let one face stockpile pairs.
- * What does prove it: an open needs one `personhood-judged` and one
- * `personhood-spotcheck` from two DIFFERENT attesters, a checker signs only on
- * a judge receipt younger than MAX_ATTESTATION_TTL_MS, and receipts cannot be
- * re-issued for a released key without a new judged session here. So a
- * binding this relay earned as JUDGE alone, whose window has closed, is dead
- * once every other attester signs that it holds no spotcheck for the key and
- * none is in flight. A checker binding is never given back: this relay signed
- * the second half of a pair. ARCHITECTURE.md §10.2 → *Face slots*.
+ * What does prove it: an open needs one `personhood-judged` and k − 1
+ * `personhood-spotcheck` from k DIFFERENT attesters whose windows overlap, a
+ * checker signs only on a judge receipt younger than MAX_ATTESTATION_TTL_MS,
+ * and receipts cannot be re-issued for a released key without a new judged
+ * session here. So a binding whose window has closed is dead once every other
+ * attester has signed what it holds for the key, none has a session in flight,
+ * and the spotchecks are fewer than k − 1. At k = 2 a checker's binding is
+ * never given back: this relay signed the one that is needed.
+ * ARCHITECTURE.md §10.2 → *Face slots*.
  */
 
 import { nameKey, usernameRegistry, markUsernamesDirty, usernamesDirty, saveUsernames } from './usernames.js';
@@ -128,7 +129,9 @@ export function verifyHeld(x: unknown): x is HeldAnswer {
 }
 
 export interface ReleaseDeps {
-  /** The attesters whose half could complete a pair with ours: the pick set minus this relay. */
+  /** Signatures an open needs in this network (k). Absent: 2. */
+  quorum?: (network: string) => number;
+  /** The attesters whose signature could complete a set with ours: the pick set minus this relay. */
   others: (network: string) => readonly string[];
   /** Every peer's answer about the key, unverified (verified here). */
   ask: (network: string, accountId: string) => Promise<unknown[]>;
@@ -140,15 +143,20 @@ export interface ReleaseDeps {
 
 type Verdict = 'free' | 'complete' | 'wait';
 
-/** What the peers' answers prove about a binding dated `at`, of `role`. */
-export function judgePeers(network: string, accountId: string, at: number, role: 'judge' | undefined, others: readonly string[], answers: unknown[]): Verdict {
+/**
+ * What the peers' answers prove about a binding dated `at`, of `role`, where an open needs `k` signatures. A checker held its judge's signed
+ * receipt, so it counts spotchecks alone: a judge that now denies its own gains nothing. An unknown role counts whatever a peer holds.
+ */
+export function judgePeers(network: string, accountId: string, at: number, role: 'judge' | 'checker' | undefined, others: readonly string[], answers: unknown[], k = 2): Verdict {
+  let spotchecks = role === 'checker' ? 1 : 0;
+  if (spotchecks >= k - 1) return 'complete';
   for (const pub of others) {
     // Signed after the window closed by its own clock: no spotcheck on our receipt can come later.
     const a = answers.find((x): x is HeldAnswer => verifyHeld(x) && x.attesterPub === pub
       && x.network === network && x.accountId === accountId && x.at > at + MAX_ATTESTATION_TTL_MS);
     if (!a) return 'wait';                       // unreachable, stale or forged: fail closed
     if (a.inflight) return 'wait';
-    if (role === 'judge' ? a.spotcheck : a.any) return 'complete';
+    if (role === undefined ? a.any : a.spotcheck && ++spotchecks >= k - 1) return 'complete';
   }
   return 'free';
 }
@@ -170,18 +178,19 @@ export async function releaseUnopenedSlots(d: ReleaseDeps): Promise<number> {
   const now = () => d.now?.() ?? Date.now();
   const log = d.log ?? ((m: string) => console.log(m));
   let asked = 0, freed = 0, changed = false;
-  for (const [acct, face] of provisionalBindings()) {
+  const k = d.quorum ?? (() => 2);
+  for (const [acct, face] of provisionalBindings(k)) {
     const m = slotMeta(face, acct);
     if (d.hasOpen(face.network, acct)) { markSlotComplete(face, acct); changed = true; continue; }
     if (now() < m.at + MAX_ATTESTATION_TTL_MS + RELEASE_SKEW_MS) continue;
     if (face.releasedAt !== undefined && now() - face.releasedAt < FACE_RELEASE_SPACING_MS) continue;
     if (asked >= RELEASE_ASKS_PER_SWEEP) break;
     asked++;
-    const role = m.role === 'judge' ? 'judge' : undefined;
+    const role = m.role === 'complete' ? undefined : m.role;
     const others = d.others(face.network);
     let answers: unknown[] = [];
     try { answers = others.length ? await d.ask(face.network, acct) : []; } catch { answers = []; }
-    const verdict = judgePeers(face.network, acct, m.at, role, others, answers);
+    const verdict = judgePeers(face.network, acct, m.at, role, others, answers, k(face.network));
     if (verdict === 'wait') continue;
     // Re-read after the await: a retry may have re-dated it, its open may have landed, another release may have run.
     const now2 = slotMeta(face, acct);
@@ -194,7 +203,7 @@ export async function releaseUnopenedSlots(d: ReleaseDeps): Promise<number> {
     releaseUsernamesOf(acct, face.network, use?.username);
     changed = true; freed++;
     log(`[Attester] released face slot acct=${acct.slice(0, 12)}… (face now holds ${face.count}) — `
-      + `${role === 'judge' ? 'judged here, never spot-checked' : 'no peer attested it'} (${others.length} peer(s) signed), no open`);
+      + `${role === 'judge' ? 'judged here, too few spot-checks' : role === 'checker' ? 'spot-checked here, too few others did' : 'no peer attested it'} (${others.length} peer(s) signed), no open`);
   }
   if (changed || marksDirty) { marksDirty = false; await saveFaceDB().catch(() => {}); }
   if (usernamesDirty()) saveUsernames().catch(() => {});

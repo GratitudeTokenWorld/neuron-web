@@ -27,7 +27,9 @@ function owner(holders: number, over: Partial<TimedCheckDeps> = {}, askTimed = (
 
 describe('the owner times its holders', () => {
   it('each once a day, spread over the hours', async () => {
-    const { deps, asked } = owner(100), each: number[] = [];
+    let seed = 1;
+    const random = () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647;   // fixed draws: with chance ones an hour passed the limit once in some 50 runs
+    const { deps, asked } = owner(100, { random }), each: number[] = [];
     for (let h = 0; h < TIMED_SWEEPS; h++) { const n = asked.length; await runTimedChecks(deps, h * HOUR); each.push(asked.length - n); }
     expect(new Set(asked).size).toBe(100);
     expect(asked.length).toBeLessThan(115);   // due after 23 hours: the sweeps are not exact

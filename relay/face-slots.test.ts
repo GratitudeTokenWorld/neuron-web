@@ -233,3 +233,43 @@ describe('heldAnswer — what this relay tells a peer', () => {
     expect(heldAnswer('mainnet', j, false, self)).toMatchObject({ any: false });   // per network
   });
 });
+
+describe('three signatures needed: one judge, two checkers (S58)', () => {
+  const [c1, c2, c3] = [generateKeyPair(), generateKeyPair(), generateKeyPair()], three = { quorum: () => 3, others: () => [c1.pub, c2.pub, c3.pub] };
+  const say = (held: Record<string, 'judge' | 'checker' | undefined>) => (acct: string) => [c1, c2, c3].map(c => {
+    const role = held[c.pub];
+    return peerSays({ accountId: acct, at: Date.now() + AFTER, spotcheck: role === 'checker', any: !!role }, c);
+  });
+
+  it('an attempt that stopped after two signatures gives the slot back at the judge and at the checker', async () => {
+    await attest(key());
+    expect(await releaseUnopenedSlots(deps({ ...three, answers: say({ [c1.pub]: 'checker' }) }))).toBe(1);
+    expect((await attest(key(), PERSONHOOD_SPOTCHECK)).ok).toBe(true);         // the freed slot, now as a checker's
+    expect((await attest(key())).ok).toBe(false);
+    const day = Date.now() + AFTER + FACE_RELEASE_SPACING_MS + 1_000;
+    const at = (answers: unknown[]) => answers.map(a => peerSays({ ...(a as HeldAnswer), at: day }, [c1, c2, c3].find(c => c.pub === (a as HeldAnswer).attesterPub)));
+    expect(await releaseUnopenedSlots(deps({ ...three, now: () => day, answers: a => at(say({ [c1.pub]: 'judge' })(a)) }))).toBe(1);
+    expect((await attest(key())).ok).toBe(true);
+  });
+
+  it('a whole set is held for good at each of its three, whatever its judge says afterwards', async () => {
+    const judged = key();
+    await attest(judged);
+    const d = deps({ ...three, answers: say({ [c1.pub]: 'checker', [c3.pub]: 'checker' }) });
+    expect(await releaseUnopenedSlots(d)).toBe(0);
+    expect(await releaseUnopenedSlots(d)).toBe(0);
+    expect(d.asked).toEqual([judged]);                                          // asked once, then known
+    setFaceDB([]);
+    await attest(key(), PERSONHOOD_SPOTCHECK);
+    expect(await releaseUnopenedSlots(deps({ ...three, answers: say({ [c2.pub]: 'checker' }) }))).toBe(0);   // c1 judged it and denies
+    expect((await attest(key())).ok).toBe(false);
+  });
+
+  it('one of the others silent, or still at work, keeps a checker\'s slot too', async () => {
+    await attest(key(), PERSONHOOD_SPOTCHECK);
+    for (const answers of [(a: string) => say({})(a).slice(1), (a: string) => [...say({})(a).slice(1), peerSays({ accountId: a, at: Date.now() + AFTER, inflight: true }, c1)]]) {
+      expect(await releaseUnopenedSlots(deps({ ...three, answers }))).toBe(0);
+    }
+    expect((await attest(key())).ok).toBe(false);
+  });
+});

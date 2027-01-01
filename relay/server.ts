@@ -55,7 +55,7 @@ import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { loadUsernames, saveUsernames } from './usernames.js';
 import { loadGeneration, loadOperators } from './generation.js';
 import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
-import { engineBlockStore, loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy, judgedBy } from './engine-blocks.js';
+import { admissionPolicyFor, engineBlockStore, loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy, judgedBy } from './engine-blocks.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { askPeers, requestArchiveBackfill } from './backfill.js';
 import { wholeThrough } from './block-queries.js';
@@ -214,6 +214,7 @@ async function main() {
   const askHeld = peerHeldAsker(PEER_RELAYS.map(peerRelayHttpBase).filter((b): b is string => !!b));
   setInterval(() => {
     releaseUnopenedSlots({
+      quorum: (n) => Math.max(2, Object.values(admissionPolicyFor(n).require).reduce((k, t) => k + t.min, 0)),   // a lone dev relay: as two
       others: (n) => pickSet(n, attester.pub, devSelfOnly).filter(p => p !== attester.pub),
       ask: askHeld,
       hasOpen: (n, a) => engineBlockStore.hasOpen(n, a),
