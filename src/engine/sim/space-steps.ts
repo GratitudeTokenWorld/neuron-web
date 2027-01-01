@@ -1,6 +1,6 @@
 /**
  * Who is believed to have how much room (DECISIONS 2027-01-01, D36; docs/research/2027-01-01/offered-space.md)? Free space cannot be proven from a distance. Compared:
- * an offer believed as stated (1 TB a person at most, as network/storage/selection.ts does today), and one believed in steps: {@link START_GB}, and {@link TIMES} times what
+ * an offer believed as stated (1 TB a person at most, as network/storage/selection.ts did until 2027-01-01), and one believed in steps: {@link START_GB}, and {@link TIMES} times what
  * the device was SHOWN to keep. A liar here states 10 TB, has `liarGB`, takes every file, says it is stored and drops what does not fit.
  *
  * Also tried: the rule for the free gigabyte. Who was shown to keep less than `part` of what the middle person's fill lets one expect of 12.5 GB does not give.
@@ -8,24 +8,20 @@
  * Left out, and so ASSUMED not to matter for the comparison: distance, turns (content/intake.ts), devices that are away for a while, one person's several devices.
  */
 import { fullOf } from '../content/day-pay.js';
+import { GIVES_GB, givesEnough, JUDGED_FROM, NEW_DAYS, NOTICE_DAYS, SHORT_DAYS } from '../content/gives.js';
+import { BELIEVED_GB, BELIEVED_TIMES } from '../content/intake.js';
 import { GB_BYTES } from '../content/storage-price.js';
 
 const COPIES = 10;
-/** What one gives for the free gigabyte (DECISIONS 2027-01-01). */
-export const GIVES_GB = 12.5;
 /** What a device nobody knows yet is believed to have. */
-export const START_GB = GIVES_GB;
+export const START_GB = BELIEVED_GB;
 /** Twice: a server of 1 TB waits over half a year. Nine times: liars with some room take too much. */
-export const TIMES = 4;
+export const TIMES = BELIEVED_TIMES;
 /** ASSUMED. Large, so that luck plays a larger part than it will. */
 const FILE_GB = 0.5;
 const COUNTED_GB = 1_000, LIAR_STATES_GB = 10_000, BIG_GB = 1_000;
 /** A device's shelf of free files is checked once in so many days. */
 const CHECK_DAYS = 7;
-/** Days a new person is not judged; of the last 30 days, how many must be short before it is told; and the days it then has before the surplus goes. */
-export const NEW_DAYS = 30, SHORT_DAYS = 20, NOTICE_DAYS = 60;
-/** Nobody is judged while the person in the middle is less full: there is room, and some honest people were given little yet. The mark from which only who gives may store more (upload-room.ts). */
-export const JUDGED_FROM = 0.8;
 /** The relays list no more for anybody from here on (relay/day-pay.ts). */
 const TOO_FULL = 0.9;
 
@@ -65,9 +61,6 @@ export interface StepsReading {
   /** Of the people there for long enough to be judged: honest ones who would lose the free gigabyte, and liars who would keep it. */
   honestCut: number; liarsKeep: number;
 }
-
-/** `full`: the fill of the person in the middle, 0 to 1. */
-export const givesEnough = (shownGB: number, full: number, part: number): boolean => shownGB >= part * full * GIVES_GB;
 
 /**
  * A closed group whose members list made-up files for each other. An owner lists ten copies of its free gigabyte at most and counts for 1 GB at one holder, so

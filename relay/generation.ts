@@ -16,6 +16,7 @@ import { clearSubCuts } from './sub-cuts.js';
 import { clearUnseen } from './unseen-locks.js';
 import { clearUbiPot } from './ubi-pot.js';
 import { clearAttendance } from './attendance.js';
+import { clearGives } from './gives.js';
 import { clearPresenceHistory } from './presence-history.js';
 import { clearDayChecks } from './day-checks.js';
 import { clearDayPay } from './day-pay.js';
@@ -61,7 +62,7 @@ export function recordOperator(network: string, accountId: string) {
 
 /** What holds records of accounts, each emptied of one network's (S62). A new store joins this list. */
 const STORES: ReadonlyArray<(network: string) => void> = [
-  clearEngineBlocks, clearCosignerLedgers, clearSendOutcomes, clearSubCuts, clearUnseen, clearUbiPot, clearAttendance, clearPresenceHistory,
+  clearEngineBlocks, clearCosignerLedgers, clearSendOutcomes, clearSubCuts, clearUnseen, clearUbiPot, clearAttendance, clearPresenceHistory, clearGives,
   clearDayChecks, clearDayPay, clearOwnChecks, clearKeyBlobs, clearRecoveryShares, clearUsernames, clearAccounts,
   clearFiles, clearHolderLists, clearPresence, forgetProbeResults, clearTickets,
   n => forgetNetwork(n, pendingFaceUses),

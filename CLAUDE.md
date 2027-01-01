@@ -79,7 +79,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2027-01-01): **4,289 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 361 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2027-01-01): **4,302 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 362 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -361,7 +361,7 @@ most often broken:
   the middle, never by a sum of offers or each device's own reserve (SCREENING §41). Making a lost copy again is never refused by it.
 - Custody follows coverage: past `coveredUntil` the owner repairs only its free
   prefix; nothing is deleted, nothing is owed (ARCHITECTURE §8.7).
-- Every owner gives lines, the free gigabyte too; free ones are on a second shelf, walked one drawn day a week and only logged (`free` in `day-check.ts`): it never counts for the paid day. A file on no line is a spare: uncounted, first to go, a tenth of the offer at most
+- Every owner gives lines, the free gigabyte too; free ones are on a second shelf, walked one drawn day a week (`free` in `day-check.ts`): it never counts for the paid day. An offer of space is a word: placing believes it only as far as passed shelves show (`believedBytes`). A file on no line is a spare: uncounted, first to go, a tenth of the offer at most
   (`storage/room.ts`, §13 S36), and only once EVERY referee has kept lines 30 days.
   What pays needs ALL relays; what deletes must not rest on one that is short: a line only some show ages a file ten times slower.
 - Money is taken only for wrong answers; hanging up proves nothing and costs new files, on every referee's word (§9).
@@ -388,7 +388,7 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- Three relays run since 2027-01-01 (generation 12; CLOUD.md → *Relay boxes*). Each also serves the app at `https://<a-b-c-d>.nip.io`. Creating these and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01), and they are deleted
+- **No relay runs since 2027-01-01, 14:33** (the last three, generation 12, were deleted when idle; CLOUD.md → *Relay boxes*). When they run there are three, each also serving the app at `https://<a-b-c-d>.nip.io`. Creating these and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01), and they are deleted
   once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01);
   quorum and Shamir k are both 2, so a production client
   needs any **two** up to open an account, and two that hold the share to recover on a fresh device; clients

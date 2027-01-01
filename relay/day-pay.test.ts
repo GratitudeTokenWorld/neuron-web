@@ -538,8 +538,37 @@ describe('what a relay tells anybody about who got files', () => {
     r.mod.acceptShelf(N, shelf(h1, D, r.mod.linesFor(N, h1.pub, archive).held), archive, at);
     const a = r.mod.gotAnswer(N, asked, archive, refs, r.key, at)!;
     expect(a).toMatchObject({ by: r.key.pub, ts: at, of: [[h1.pub, 40 * 1024 ** 2]] });
-    expect([verify(a.sig, gotPayload(N, asked, at, a.of, []), a.by), verify(a.sig, gotPayload(N, [h1.pub], at, a.of, []), a.by)]).toEqual([true, false]);
+    expect([verify(a.sig, gotPayload(N, asked, at, a.of, [], []), a.by), verify(a.sig, gotPayload(N, [h1.pub], at, a.of, [], []), a.by)]).toEqual([true, false]);
     expect(r.mod.gotAnswer(N, asked, archive, refs, other, at)).toBeUndefined();
+  });
+
+  const G = 1024 ** 3, shownTo = (day: number, a: Archive = archive, r = relays[0]) => r.mod.gotAnswer(N, [h1.pub, h2.pub], a, relays.map(x => x.key.pub), r.key, after(day))?.kept;
+  const rich = { ...archive, reservedOf: () => 100 * G };
+
+  it('says what a person was shown to keep for others: by a passed check of the last two weeks, a gigabyte of one owner at most', async () => {
+    for (const r of relays) {
+      r.passed = (_, h) => h === h1.pub;
+      for (const [of, b] of [[owner, 3 * G], [other, G / 2]] as const) expect(r.mod.acceptLines(N, give([[h1, b], [h2, b]], D * DAY, of), rich, D * DAY)).toBe('stored');
+    }
+    morning(D);
+    expect(shownTo(D - 1)).toEqual([]);                               // signed for, not checked yet
+    await tick(after(D));
+    expect(shownTo(D)).toEqual([[h1.pub, 1.5 * G]]);
+    // One person's two devices: the same owner counts once, and what is their own not at all.
+    const one = { ...archive, personOf: (p: Hex) => (p === h2.pub ? h1.pub : p) };
+    for (const r of relays) r.passed = () => true;
+    await days(D + 1, D + 2);
+    relays[0].mod = await restart(relays[0]);
+    expect(shownTo(D + 1, one)).toEqual([[h1.pub, 2 * G], [h2.pub, 2 * G]]);
+    expect(shownTo(D + 2, { ...archive, personOf: p => (p === h1.pub ? owner.pub : p) })).toEqual([[h1.pub, G / 2], [h2.pub, 1.5 * G]]);
+    for (let d = D + 2; d <= D + 15; d++) await tick(after(d));
+    expect([shownTo(D + 14), shownTo(D + 15)]).toEqual([[[h1.pub, 1.5 * G], [h2.pub, 1.5 * G]], []]);
+  });
+
+  it('a relay that is away, and so stops every statement, makes nobody doubted', async () => {
+    relays[1].down = true;
+    for (let d = D; d < D + 20; d++) { if (d === D) expect(relays[0].mod.acceptLines(N, give([[h1, 100], [h2, 50]], d * DAY), archive, d * DAY)).toBe('stored'); morning(d); await tick(after(d)); }
+    expect(shownTo(D + 19)).toEqual([[h1.pub, 100], [h2.pub, 50]]);
   });
 });
 
@@ -611,5 +640,31 @@ describe('a holder\'s shelf of files nobody pays for', () => {
     expect(r.mod.freeShelvesOn(N, D)).toHaveLength(1);
     await tick(after(D + 30));
     expect(r.mod.freeShelvesOn(N, D)).toEqual([]);
+  });
+
+  it('once passed says what was kept until the next one is counted, and not for longer than two weeks', async () => {
+    const r = relays[0], a = unpaid(), put = (day: number) => r.mod.acceptShelf(N, freeShelf(h1, day, r.mod.linesFor(N, h1.pub, a, day * DAY).held), a, day * DAY + 1000);
+    const shown = (day: number) => r.mod.gotAnswer(N, [h1.pub], a, relays.map(x => x.key.pub), r.key, after(day))?.kept;
+    expect(r.mod.acceptLines(N, give([[h1, 30]], D * DAY), a, D * DAY)).toBe('stored');
+    expect([put(D), shown(D)]).toEqual(['stored', []]);
+    r.mod.noteFree(N, h1.pub, true);
+    expect(shown(D)).toEqual([[h1.pub, 30]]);
+    expect(put(D + 7)).toBe('stored');
+    r.mod = await restart(r);
+    expect(shown(D + 7)).toEqual([[h1.pub, 30]]);
+    r.mod.noteFree(N, h1.pub, false);
+    expect([shown(D + 29), shown(D + 30)]).toEqual([[[h1.pub, 30]], []]);
+  });
+
+  it('says it only for lines that still stand: a gigabyte handed on to the next friend is not shown by both', () => {
+    const r = relays[0], a = unpaid(), at = D * DAY, shown = (day: number) => r.mod.gotAnswer(N, [h1.pub, h2.pub], a, relays.map(x => x.key.pub), r.key, after(day))?.kept;
+    expect(r.mod.acceptLines(N, give([[h1, 30]], at), a, at)).toBe('stored');
+    expect(r.mod.acceptShelf(N, freeShelf(h1, D, r.mod.linesFor(N, h1.pub, a, at).held), a, at + 1000)).toBe('stored');
+    r.mod.noteFree(N, h1.pub, true);
+    expect(shown(D)).toEqual([[h1.pub, 30]]);
+    expect(r.mod.acceptLines(N, give([[h1, 10], [h2, 30]], at + DAY), a, at + DAY)).toBe('stored');
+    expect(shown(D + 1)).toEqual([[h1.pub, 10]]);
+    expect(r.mod.acceptLines(N, give([[h1, 0]], at + 2 * DAY), a, at + 2 * DAY)).toBe('stored');
+    expect(shown(D + 2)).toEqual([]);
   });
 });

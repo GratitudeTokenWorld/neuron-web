@@ -1,6 +1,6 @@
 # D36 (4): who gives 12.5 GB, when an offer is only a word?
 
-> **Status 2027-01-01: a design, attacked on paper. Nothing is built.** It works out idea 4 of [more-space.md](more-space.md) and the condition in its §4.
+> **Status 2027-01-01: a design, attacked on paper. Steps 1 and 2 of §6 are built the same day** (the weekly check, and offers believed in steps, by the middle of the relays' answers and not in their statements). An attack on the built steps found three things this text has wrong: a friend's gigabyte could be shown by one member after another (now only lines that still stand count), a person with several accounts lists more than one free gigabyte until the rule "all accounts together" of §2 is there, and a free day is drawn anew each day, so 14 days are too short for free files (30 now). It works out idea 4 of [more-space.md](more-space.md) and the condition in its §4.
 > Numbers: [`sim/space-steps.ts`](../../../src/engine/sim/space-steps.ts) (DERIVED; its inputs are ASSUMED).
 
 ## 0. The rule in short

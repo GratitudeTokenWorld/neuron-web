@@ -4,6 +4,7 @@
  * the lease test and this device's id, so this runs without a browser.
  */
 
+import { believedBytes } from '../../engine/content/intake';
 import { kmApart } from '../../engine/content/places';
 import type { StorageProviderState as StorageProvider } from '../../engine/content/provider-ledger';
 
@@ -43,7 +44,7 @@ const DRAWN = 16;
 const FAR_ENOUGH = 0.5, IN_LINE = 4;
 /** What it got lately over its free space counts in steps of this; within a step the farthest gets the copy. */
 const LOAD_STEP = 0.05;
-/** Free space counted for one person at most, all their devices together. ASSUMED: it is only stated, and claiming more captures copies. */
+/** Free space counted for one person at most, all their devices together, however much they were shown to keep. ASSUMED. */
 const MAX_FREE_GB = 1_000;
 
 /** What it says is still free, in GB; never nothing, for a full device can make room by dropping spares. */
@@ -61,21 +62,28 @@ export function pickSpread(
   candidates: readonly StorageProvider[],
   count: number,
   random: () => number = Math.random,
-  { domainOf, used = [], near = [], gotOf = () => 0 }: {
+  { domainOf, used = [], near = [], gotOf = () => 0, shownOf }: {
     domainOf?: (pub: string) => string | undefined; used?: Iterable<string>; near?: ReadonlyArray<{ countryCode?: string }>;
     /** Bytes its person got to keep lately (intakes.ts). */
     gotOf?: (pub: string) => number;
+    /** Bytes its person was shown to keep for others (intakes.ts): an offer is believed in steps from there (`believedBytes`). Without it, as stated. */
+    shownOf?: (pub: string) => number;
   } = {},
 ): StorageProvider[] {
   // Two keys on one device add no redundancy.
   const usedDomains = new Set<string>(used);
-  const personOf = (p: StorageProvider) => domainOf?.(p.pub) ?? p.pub, offers = new Map<string, number>(), got = new Map<string, number>();
+  const personOf = (p: StorageProvider) => domainOf?.(p.pub) ?? p.pub, people = new Map<string, { stated: number; got: number; shown: number }>();
   for (const p of candidates) {
-    offers.set(personOf(p), (offers.get(personOf(p)) ?? 0) + freeGB(p));
-    got.set(personOf(p), Math.max(got.get(personOf(p)) ?? 0, gotOf(p.pub)));
+    const o = people.get(personOf(p)) ?? { stated: 0, got: 0, shown: 0 };
+    people.set(personOf(p), { stated: o.stated + freeGB(p), got: Math.max(o.got, gotOf(p.pub)), shown: Math.max(o.shown, shownOf?.(p.pub) ?? 0) });
   }
-  const loadOf = (p: StorageProvider) => Math.floor(got.get(personOf(p))! / 1024 ** 3 / Math.min(MAX_FREE_GB, offers.get(personOf(p))!) / LOAD_STEP);
-  const weightOf = (p: StorageProvider) => freeGB(p) * Math.min(1, MAX_FREE_GB / offers.get(personOf(p))!) * Math.max(0.1, p.score);
+  /**
+   * Of a person: what they state is free, as far as it is believed. What they say they keep is not taken from that: most of it may be their own, or one owner's, and is never
+   * shown; what they got lately is. Past what is believed a thousandth counts, or one that may have room would be drawn no oftener than one that says it is full.
+   */
+  const roomOf = new Map([...people].map(([who, o]) => [who, Math.max(0.01, Math.min(MAX_FREE_GB, o.stated) / 1_000, Math.min(MAX_FREE_GB, o.stated, shownOf ? (believedBytes(o.shown) - Math.max(o.got, o.shown)) / 1024 ** 3 : Infinity))]));
+  const loadOf = (p: StorageProvider) => Math.floor(people.get(personOf(p))!.got / 1024 ** 3 / roomOf.get(personOf(p))! / LOAD_STEP);
+  const weightOf = (p: StorageProvider) => freeGB(p) * (roomOf.get(personOf(p))! / people.get(personOf(p))!.stated) * Math.max(0.1, p.score);
   const domainsOf = (p: StorageProvider) => [declaredDomain(p), domainOf?.(p.pub) ?? p.pub];
   const placed = near.map(p => p.countryCode), selected: StorageProvider[] = [];
   while (selected.length < count) {

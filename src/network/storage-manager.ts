@@ -1620,10 +1620,10 @@ export class StorageManager extends EventEmitter {
       + (addressed.length > reachable.length ? `; ${addressed.length - reachable.length} paused` : ''));
     if (candidates.length > 0) {
       console.log(`[StorageManager] selectProviders candidates:`, candidates.map(p =>
-        `${p.pub.slice(0, 12)}… cap=${p.capacityGB}GB score=${p.score.toFixed(3)} country=${p.countryCode ?? '?'}`));
+        `${p.pub.slice(0, 12)}… cap=${p.capacityGB}GB shown=${(this.intakes.shown(p.pub) / 1024 ** 3).toFixed(1)}GB score=${p.score.toFixed(3)} country=${p.countryCode ?? '?'}`));
     }
 
-    const gotOf = (pub: string) => this.intakes.of(pub);
+    const gotOf = (pub: string) => this.intakes.of(pub), shownOf = (pub: string) => this.intakes.shown(pub);
     const picked: StorageProvider[] = [], take = (p: StorageProvider) => {
       picked.push(p); near.push(p); used.add(domainOf(p.pub)!); used.add(declaredDomain(p));
     };
@@ -1631,10 +1631,10 @@ export class StorageManager extends EventEmitter {
       const p = candidates.find(c => c.pub === pub);
       if (picked.length < count && p && !after.has(pub) && !used.has(domainOf(pub)!) && !used.has(declaredDomain(p))) take(p);
     }
-    const rest = pickSpread(candidates.filter(p => !after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near, gotOf });
+    const rest = pickSpread(candidates.filter(p => !after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near, gotOf, shownOf });
     rest.forEach(take);
     if (picked.length >= count || after.size === 0) return picked;
-    return [...picked, ...pickSpread(candidates.filter(p => after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near, gotOf })];
+    return [...picked, ...pickSpread(candidates.filter(p => after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near, gotOf, shownOf })];
   }
 
   /** These were just asked to keep a file: they are behind the others now. Its pieces are all one size but the last. */

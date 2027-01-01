@@ -5,6 +5,9 @@
  * Of the referees' counts the LEAST: one that adds to a count, or is told more than another, sends nobody to the back alone. It can still leave out whom it
  * likes and have them picked first, as the holders that hide what they got do (sim/placement.ts); even spread and free space bound both.
  *
+ * How much each person was SHOWN to keep, for how far an offer is believed: the one in the MIDDLE of what the referees say. Neither one that boasts for a friend nor one
+ * that hides what an honest device keeps changes it alone (of two, the lower).
+ *
  * And who is to get nothing new, for not passing its checks while it was there: only as ALL referees say, or one of them could shut people out.
  */
 import { gotPayload, intakeAfter, intakeAt, type GotAnswer, type Intake } from '../../engine/content/intake';
@@ -14,6 +17,8 @@ import { verify } from '../../engine/core/keys';
 /** A referee may say anything; more than this (a petabyte) would only take longer to be forgotten. */
 const MAX_BYTES = 1024 ** 5;
 const CLOCK_MS = 10 * 60_000;
+/** How long what one was shown to keep is believed after a referee last said it: a relay may be away for a weekend. ASSUMED. */
+const KEPT_MS = 3 * STORAGE_EPOCH_MS;
 
 export interface IntakesDeps { network: () => string; referees: () => ReadonlySet<string> }
 
@@ -23,19 +28,24 @@ export class Intakes {
   private readonly counted = new Map<string, Map<string, Intake>>();
   /** Referee → the accounts it said are to get nothing new, and when. */
   private readonly out = new Map<string, Map<string, number>>();
+  /** Referee → account → what it said its person was shown to keep, and when. */
+  private readonly kept = new Map<string, Map<string, { bytes: number; at: number }>>();
   constructor(private readonly deps: IntakesDeps) {}
 
   /** One relay's answer about the accounts it was `asked` for. */
   heard(raw: unknown, asked: readonly string[], now = Date.now()): void {
     const a = raw as GotAnswer | null | undefined;
     if (!a || typeof a !== 'object' || typeof a.by !== 'string' || !this.deps.referees().has(a.by) || !(Math.abs(now - a.ts) <= CLOCK_MS)) return;
-    if (!Array.isArray(a.of) || a.of.length > asked.length || !Array.isArray(a.out) || typeof a.sig !== 'string') return;
-    try { if (!verify(a.sig, gotPayload(this.deps.network(), asked, a.ts, a.of, a.out), a.by)) return; } catch { return; }
-    const said = new Map(a.of.filter(x => Array.isArray(x) && typeof x[1] === 'number' && x[1] > 0));
+    if (!Array.isArray(a.of) || a.of.length > asked.length || !Array.isArray(a.out) || !Array.isArray(a.kept) || a.kept.length > asked.length || typeof a.sig !== 'string') return;
+    try { if (!verify(a.sig, gotPayload(this.deps.network(), asked, a.ts, a.of, a.out, a.kept), a.by)) return; } catch { return; }
+    const counts = (xs: GotAnswer['of']) => new Map(xs.filter(x => Array.isArray(x) && typeof x[1] === 'number' && x[1] > 0));
+    const said = counts(a.of), shown = counts(a.kept), kept = this.kept.get(a.by) ?? new Map<string, { bytes: number; at: number }>();
+    this.kept.set(a.by, kept);
     const out = this.out.get(a.by) ?? new Map<string, number>();
     this.out.set(a.by, out);
     for (const pub of asked) {
       if (a.out.includes(pub)) out.set(pub, now); else out.delete(pub);
+      if (shown.has(pub)) kept.set(pub, { bytes: Math.min(shown.get(pub)!, MAX_BYTES), at: now }); else kept.delete(pub);
       const m = this.counted.get(pub) ?? new Map<string, Intake>();
       this.counted.set(pub, m.set(a.by, { bytes: Math.min(said.get(pub) ?? 0, MAX_BYTES), at: now }));
     }
@@ -53,6 +63,12 @@ export class Intakes {
     return Math.max(intakeAt(this.given.get(pub), now), counts.length > 0 ? Math.min(...counts) : 0);
   }
 
+  /** Bytes its person was shown to keep for others. A referee that said nothing for {@link KEPT_MS} counts as one that knows of none. */
+  shown(pub: string, now = Date.now()): number {
+    const all = [...this.deps.referees()].map(r => { const k = this.kept.get(r)?.get(pub); return k && now - k.at < KEPT_MS ? k.bytes : 0; }).sort((a, b) => a - b);
+    return all[(all.length - 1) >> 1] ?? 0;
+  }
+
   /** A day old at most: a relay that has nothing to say any more says nothing. */
   isOut(pub: string, now = Date.now()): boolean {
     const referees = [...this.deps.referees()];
@@ -63,5 +79,6 @@ export class Intakes {
     for (const [pub, i] of this.given) if (intakeAt(i, now) === 0 || !isKnown(pub)) this.given.delete(pub);
     for (const [pub, m] of this.counted) if (!isKnown(pub) || [...m.values()].every(i => intakeAt(i, now) === 0)) this.counted.delete(pub);
     for (const m of this.out.values()) for (const [pub, at] of m) if (!isKnown(pub) || now - at >= STORAGE_EPOCH_MS) m.delete(pub);
+    for (const m of this.kept.values()) for (const [pub, k] of m) if (!isKnown(pub) || now - k.at >= KEPT_MS) m.delete(pub);
   }
 }

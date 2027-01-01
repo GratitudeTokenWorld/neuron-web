@@ -8,7 +8,8 @@ import { anchorBefore } from '../src/engine/core/checkpoint.js';
 import { lockOn } from '../src/engine/core/storage-lock.js';
 import { heardOn, humansOn, isRevoked, numberOf, personsOf, refereesOf } from './attendance.js';
 import { cosignerLedger } from './checkpoints.js';
-import type { Archive, Closing } from './day-pay.js';
+import { fullNow, shownNow, type Archive, type Closing } from './day-pay.js';
+import type { GivesDeps } from './gives.js';
 import { dayFailed, dayPassed } from './day-checks.js';
 import { unseenLocks } from './unseen-locks.js';
 
@@ -41,6 +42,14 @@ export function storersOn(network: string, day: number): Storer[] {
   }
   return out;
 }
+
+export const givesDepsOf = (network: string): GivesDeps => ({
+  offers: function* (day) {
+    const a = archiveOf(network), heard = heardOn(network, day);
+    for (const [pub, p] of cosignerLedger(network as Network).storageProviders) { const person = p.capacityGB > 0 ? a.personOf(pub) : undefined; if (person) yield { person, bytes: p.capacityGB * GB_BYTES, heard: heard.has(pub) }; }
+  },
+  shown: () => shownNow(network, archiveOf(network)), full: () => fullNow(network),
+});
 
 export const closingOf = (network: string, me: Closing['me'], ask: Closing['ask']): Closing => ({
   ...archiveOf(network), me, ask, referees: refereesOf(network), passed: (day, holder, root) => dayPassed(network, day, holder, root, humansOn(network, day)),

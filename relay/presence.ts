@@ -302,7 +302,7 @@ export function handlePresenceGet(req: IncomingMessage, res: ServerResponse, got
     res.writeHead(400, json);
     res.end(JSON.stringify({ error: `name 1–${MAX_PRESENCE_QUERY} accounts as pub=…` })); return;
   }
+  const got = gotOf(networkParam(q), pubs);   // before the head: a throw after it would leave the asker waiting
   res.writeHead(200, json);
-  const got = gotOf(networkParam(q), pubs);
   res.end(JSON.stringify({ beacons: lookupPresence(networkParam(q), pubs), ...(got ? { got } : {}) }));
 }

@@ -8,16 +8,24 @@
  */
 import { hashHex, utf8ToBytes } from '../core/hash.js';
 import { STORAGE_EPOCH_MS } from './provider-ledger.js';
+import { GB_BYTES } from './storage-price.js';
 
 export interface Intake { bytes: number; at: number }
 
 /**
  * What a referee says the people behind the accounts it was asked about got lately; who is not in it got nothing. `out`: those of them who are to get nothing new,
- * for one of their devices was there and did not pass on {@link MISSED_DAYS} of the last thirty days, whatever the reason. Signed: anybody may run a relay, and one that adds to it sends whom it likes to the back.
+ * for one of their devices was there and did not pass on {@link MISSED_DAYS} of the last thirty days, whatever the reason. `kept`: what the person was lately SHOWN to keep for
+ * others, in bytes (relay/day-pay.ts → shownIn); who is not in it, nothing. Signed: anybody may run a relay, and one that adds to it sends whom it likes to the back.
  */
-export interface GotAnswer { by: string; ts: number; of: Array<[string, number]>; out: string[]; sig: string }
-export const gotPayload = (network: string, asked: readonly string[], ts: number, of: ReadonlyArray<readonly [string, number]>, out: readonly string[]): string =>
-  `got-lately-v2|${network}|${ts}|${hashHex(utf8ToBytes(JSON.stringify([asked, of, out])))}`;
+export interface GotAnswer { by: string; ts: number; of: Array<[string, number]>; out: string[]; kept: Array<[string, number]>; sig: string }
+export const gotPayload = (network: string, asked: readonly string[], ts: number, of: ReadonlyArray<readonly [string, number]>, out: readonly string[], kept: ReadonlyArray<readonly [string, number]>): string =>
+  `got-lately-v3|${network}|${ts}|${hashHex(utf8ToBytes(JSON.stringify([asked, of, out, kept])))}`;
+/**
+ * An offer of space is only a word, and free space cannot be proven from afar. So where new files go, a person is believed to have room for this much (GB) at first, and then
+ * so many times what they were shown to keep besides (D36.4). DERIVED in sim/space-steps.ts: with twice, a server of 1 TB waits over half a year; with nine times, liars take too much.
+ */
+export const BELIEVED_GB = 12.5, BELIEVED_TIMES = 4;
+export const believedBytes = (shown: number): number => BELIEVED_GB * GB_BYTES + BELIEVED_TIMES * Math.max(0, shown);
 /**
  * A device that knows what it lacks hangs up instead of answering wrong, and nobody can prove that: so it is not its pay for other days that it loses, but new
  * files, as one shown to have lied does (DECISIONS 2026-12-29). ASSUMED: seven, as for proven failures.

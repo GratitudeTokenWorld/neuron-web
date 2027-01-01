@@ -47,6 +47,10 @@ export const MAX_CHANGES_A_DAY = 6_000;
 const STATE_AFTER_MS = STORAGE_EPOCH_MS / 24;
 /** A shelf of free files is forgotten after this many days; the next one takes its place long before. */
 const FREE_KEPT_DAYS = 30;
+/** A passed check of a paid shelf says for so many days what its person keeps (D36.4). Free ones are drawn one day in seven, each day anew: in two weeks one holder in eight has no such day, in 30 days one in a hundred. */
+const SHOWN_DAYS = 14, SHOWN_FREE_DAYS = FREE_KEPT_DAYS;
+/** Of one person's files, at one other person, how much counts as shown: a few friends could else make a boast true with lines for each other. */
+const SHOWN_OF_ONE = FREE_TIER_BYTES;
 /** Statements shown in one answer. */
 const SHOWN_AT_ONCE = 10;
 /** A period some referee never closed is given up after this many more, or nobody could collect a later one. What it would have paid is lost. */
@@ -54,12 +58,14 @@ const GIVEN_UP_AFTER = 3;
 
 interface Version { number: number; filesRoot: Hex; bytes: number; /** The day another took its place. */ gone?: number }
 /** Days on which a holder's lines were the same, so they are kept once. */
-interface Run { lines: HeldLine[]; days: Map<number, { shelf: DayShelf; salt: string }>; /** Its name on disk: the first of its days. */ id: number; /** The last of them; the days themselves go with their period. */ last: number }
+interface Run { lines: HeldLine[]; days: Map<number, { shelf: DayShelf; salt: string }>; /** Its name on disk: the first of its days. */ id: number; /** The last of them; the days themselves go with their period. */ last: number; /** The last of them on which it passed its check. */ passed?: number }
 interface OpenMonth { sums: Month; days: Set<number>; devices: Devices }
 /** The days a device was there and did not pass, of the last {@link MISSED_OF_DAYS}. */
 interface Missed { person: Hex; days: number[] }
-/** `kept`: what of it is other people's. `passed`: of a day that was counted. Nothing rests on it yet: it is to show what people who offer space really keep. */
-export interface FreeShelf { shelf: DayShelf; lines: number; kept: number; passed?: boolean }
+/** Bytes of each other person's files. */
+type Owned = Array<[person: Hex, bytes: number]>;
+/** `kept`: what of it is other people's, `of` whose. `passed`: of a day that was counted. `shown`: the last one that passed, which may be an earlier one (shownIn). */
+export interface FreeShelf { shelf: DayShelf; lines: number; kept: number; of: Owned; passed?: boolean; shown?: { day: number; of: Owned } }
 interface Net {
   lines: Map<Hex, Map<string, Version[]>>;        // owner → `holder part` → newest first
   owners: Map<Hex, Set<Hex>>;                     // holder → who has a line for it; made from `lines`, for every device asks for its own each hour
@@ -82,6 +88,10 @@ interface Net {
   got: Map<Hex, Intake>;
   /** Holder → the last shelf of files nobody pays it for, once a week (FreeShelf). */
   free: Map<Hex, FreeShelf>;
+  /** Person → what they were shown to keep, as of a day; made when it is asked for (shownIn). */
+  proven?: { day: number; of: Map<Hex, number> };
+  /** The last day whose passes are written down (notePassed). */
+  noted?: number;
   missed: Map<Hex, Missed>;                       // device →
   /** How full the network was on the newest day all referees stated, in hundredths, and the day this relay learned that it is too full for more. */
   full?: { day: number; full?: number; since?: number };
@@ -102,7 +112,7 @@ function put(network: string, table: Table, key: string | number, value: unknown
 /** Resolves once all of it is on disk; rejects when it could not be written, and then this memory is ahead of the disk: the next step reads that back. */
 const saved = (): Promise<void> => written;
 const putLine = (network: string, owner: Hex, key: string, v: Version[] | undefined): void => put(network, 'lines', `${owner} ${key}`, v);
-const putRun = (network: string, holder: Hex, r: Run, gone = false): void => put(network, 'shelves', `${holder} ${r.id}`, gone ? undefined : { lines: r.lines, days: [...r.days], last: r.last });
+const putRun = (network: string, holder: Hex, r: Run, gone = false): void => put(network, 'shelves', `${holder} ${r.id}`, gone ? undefined : { lines: r.lines, days: [...r.days], last: r.last, passed: r.passed });
 const putStatement = (network: string, s: DayStatement): void => put(network, 'statements', `${s.day} ${s.referee}`, statementToWire(s));
 const putMonth = (network: string, p: number, m: OpenMonth): void => put(network, 'months', p, [[...m.days], [...m.sums].map(([who, s]) => [who, String(s.gross), String(s.spent), String(s.back)]), [...m.devices].map(([d, x]) => [d, x.person, String(x.earned), x.failed])]);
 const putClosed = (network: string, p: number, c: { rows: Rows; sigs: Map<Hex, Hex> }): void => put(network, 'closed', p, [rowsToWire(c.rows), [...c.sigs]]);
@@ -241,12 +251,49 @@ function outOf(n: Net | undefined, pubs: readonly Hex[], a: Archive, today: numb
   return out.size === 0 ? [] : pubs.filter(p => { const person = a.personOf(p); return person !== undefined && out.has(person); });
 }
 
+const ownedBy = (lines: readonly HeldLine[], me: Hex | undefined): Owned => {
+  const of = new Map<Hex, number>();
+  for (const l of lines) if (l.person !== me) of.set(l.person, (of.get(l.person) ?? 0) + l.bytes);
+  return [...of];
+};
+/**
+ * What each person was shown to keep for others: the shelves their devices passed the check over in the last {@link SHOWN_DAYS}, paid and free, as far as the owner's lines still
+ * stand, or one gigabyte could be shown by one friend after another; at most {@link SHOWN_OF_ONE} of one owner's person. Free space cannot be proven, so this is how far an offer of it is believed (intake.ts → believedBytes).
+ */
+function shownIn(n: Net, a: Pick<Archive, 'personOf' | 'humanOf'>, today: number): ReadonlyMap<Hex, number> {
+  if (n.proven?.day === today) return n.proven.of;
+  /** Holder, or a holder's person → whose files → bytes. */
+  type Kept = Map<Hex, Map<Hex, number>>;
+  const shown: Kept = new Map(), stands: Kept = new Map(), all: Kept = new Map(), since = today - SHOWN_DAYS;
+  const add = (to: Kept, key: Hex, who: Hex, bytes: number): void => { const m = to.get(key) ?? new Map<Hex, number>(); to.set(key, m); m.set(who, (m.get(who) ?? 0) + bytes); };
+  for (const [holder, runs] of n.shelves) {
+    const run = runs.reduce<Run | undefined>((b, r) => ((r.passed ?? -1) >= since && (r.passed ?? -1) > (b?.passed ?? -1) ? r : b), undefined);
+    for (const [who, bytes] of run ? ownedBy(run.lines, undefined) : []) add(shown, holder, who, bytes);
+  }
+  for (const [holder, f] of n.free) if (f.shown && f.shown.day >= today - SHOWN_FREE_DAYS) for (const [who, bytes] of f.shown.of) add(shown, holder, who, bytes);
+  for (const [owner, m] of n.lines) {
+    const who = a.humanOf(owner);
+    for (const [key, [v]] of who ? m : []) { const holder = key.split(' ')[0]!; if (shown.has(holder)) add(stands, holder, who!, v!.bytes); }
+  }
+  for (const [holder, of] of shown) {
+    const person = a.personOf(holder);
+    for (const [who, bytes] of person ? of : []) if (who !== person) add(all, person!, who, Math.min(bytes, stands.get(holder)?.get(who) ?? 0));
+  }
+  n.proven = { day: today, of: new Map([...all].map(([p, m]) => [p, [...m.values()].reduce((s, b) => s + Math.min(b, SHOWN_OF_ONE), 0)])) };
+  return n.proven.of;
+}
+
+/** For who only counts (gives.ts): {@link shownIn}, and how full the network was on the newest day all referees stated, 0 to 1. */
+export const shownNow = (network: string, a: Archive, now = Date.now()): ReadonlyMap<Hex, number> => shownIn(netOf(network), a, dayOf(now));
+export const fullNow = (network: string): number | undefined => { const full = nets.get(network)?.full?.full; return full === undefined ? undefined : full / 100; };
+
 /** The same, signed by a referee. One that has counted nothing at all (just wiped) says nothing: it would say that nobody got anything. */
 export function gotAnswer(network: string, pubs: readonly Hex[], a: Archive, referees: readonly Hex[], me: { pub: Hex; priv: Hex }, now = Date.now()): GotAnswer | undefined {
   const n = nets.get(network);
-  if (!(n?.got.size || n?.missed.size) || !referees.includes(me.pub)) return undefined;
-  const of = intakesOf(network, pubs, a, now), out = outOf(n, pubs, a, dayOf(now));
-  return { by: me.pub, ts: now, of, out, sig: sign(gotPayload(network, pubs, now, of, out), me.priv) };
+  if (!(n?.got.size || n?.missed.size || n?.shelves.size || n?.free.size) || !referees.includes(me.pub)) return undefined;
+  const of = intakesOf(network, pubs, a, now), out = outOf(n, pubs, a, dayOf(now)), shown = shownIn(n, a, dayOf(now));
+  const kept = pubs.flatMap((pub): Array<[Hex, number]> => { const person = a.personOf(pub), bytes = person ? shown.get(person) ?? 0 : 0; return bytes > 0 ? [[pub, bytes]] : []; });
+  return { by: me.pub, ts: now, of, out, kept, sig: sign(gotPayload(network, pubs, now, of, out, kept), me.priv) };
 }
 
 /** Bytes on the lines others have for this device, the free gigabyte's included: they take room, too. */
@@ -291,7 +338,7 @@ export function acceptShelf(network: string, raw: unknown, a: Archive, now = Dat
   }
   if (!isShelfOf(post, lines)) return 'other-root';
   if (free) {
-    const me = a.personOf(holder), f = { shelf, lines: lines.length, kept: lines.reduce((s, l) => s + (l.person === me ? 0 : l.bytes), 0) };
+    const of = ownedBy(lines, a.personOf(holder)), shown = n.free.get(holder)?.shown, f: FreeShelf = { shelf, lines: lines.length, kept: of.reduce((s, [, b]) => s + b, 0), of, ...(shown ? { shown } : {}) };
     n.free.set(holder, f);
     put(network, 'free', holder, f);
     return 'stored';
@@ -321,9 +368,10 @@ export const shelfOn = (network: string, holder: Hex, day: number, free = false)
 export const freeShelvesOn = (network: string, day: number): Array<[Hex, FreeShelf]> => [...nets.get(network)?.free ?? []].filter(([, f]) => f.shelf.day === day);
 /** Once its day is counted. */
 export function noteFree(network: string, holder: Hex, passed: boolean): void {
-  const f = nets.get(network)?.free.get(holder);
-  if (!f) return;
+  const n = nets.get(network), f = n?.free.get(holder);
+  if (!n || !f) return;
   f.passed = passed;
+  if (passed) { f.shown = { day: f.shelf.day, of: f.of }; n.proven = undefined; }
   put(network, 'free', holder, f);
 }
 
@@ -346,6 +394,23 @@ export interface Closing extends Archive {
 }
 
 const busy = new Set<string>();
+/**
+ * Who passed on the day that is over, for {@link shownIn}: from this relay's own checks, before it hears from any other. A relay that keeps silent stops every statement,
+ * and would else have every honest holder doubted after two weeks.
+ */
+function notePassed(network: string, n: Net, t: Closing, now: number, today: number): void {
+  const day = today - 1;
+  if (n.noted === day || now - today * STORAGE_EPOCH_MS < STATE_AFTER_MS) return;
+  n.noted = day;
+  for (const holder of n.shelves.keys()) {
+    const r = runOn(n, holder, day);
+    if (!r || (r.passed ?? -1) >= day || !t.passed(day, holder, r.days.get(day)!.shelf.root.hash)) continue;
+    r.passed = day;
+    putRun(network, holder, r);
+  }
+  n.proven = undefined;
+}
+
 /** Every minute; each step once a day or a period. */
 export async function dayPayTick(network: string, t: Closing): Promise<void> {
   if (busy.has(network) || !t.referees.includes(t.me.pub)) return;
@@ -369,6 +434,7 @@ async function step(network: string, t: Closing): Promise<void> {
   const wiped = (): boolean => nets.get(network) !== n;
   if (n.first === undefined) { n.first = period; put(network, 'first', '-', period); }
   if (n.since === undefined) { n.since = now; put(network, 'since', '-', now); }
+  notePassed(network, n, t, now, today);
   const open = (): number => { let p = Math.max(n.first!, period - GIVEN_UP_AFTER + 1); while (p < period && isFinal(n.closed.get(p), referees)) p++; return p; };
 
   // A disk that lost closed periods has them back from the others, or nobody with pay in one could write a checkpoint until it expires.
@@ -504,11 +570,11 @@ function sweep(network: string, n: Net, t: Closing, period: number, today: numbe
   for (const p of n.months.keys()) if (over(p)) { n.months.delete(p); put(network, 'months', p, undefined); }
   for (const [p, c] of n.closed) if (p < period - COLLECT_PERIODS || (p <= period - GIVEN_UP_AFTER && !isFinal(c, t.referees))) { n.closed.delete(p); put(network, 'closed', p, undefined); }
   for (const [holder, runs] of n.shelves) {
-    // The last one stays for what is new on the next (noteGot).
+    // The last one stays for what is new on the next (noteGot), and one that passed lately for what its person was shown to keep (shownIn).
     const last = lastRun(n, holder)!, left = runs.filter(r => {
       const had = r.days.size;
       for (const d of r.days.keys()) if (over(payPeriodOf(d))) r.days.delete(d);
-      const stays = r.days.size > 0 || (r === last && r.last >= today - PERIOD_DAYS);
+      const stays = r.days.size > 0 || (r === last && r.last >= today - PERIOD_DAYS) || (r.passed ?? -1) >= today - SHOWN_DAYS;
       if (!stays || r.days.size < had) putRun(network, holder, r, !stays);
       return stays;
     });
@@ -640,7 +706,7 @@ export async function loadDayPay(): Promise<void> {
   for (const [n, , first] of rows<number>('first')) n.first = first;
   for (const [n, , since] of rows<number>('since')) n.since = since;
   for (const [n, [owner, holder, part], v] of rows<Version[]>('lines')) n.lines.set(owner!, (n.lines.get(owner!) ?? new Map<string, Version[]>()).set(`${holder} ${part}`, v));
-  for (const [n, [holder, id], r] of rows<{ lines: HeldLine[]; days: Array<[number, { shelf: DayShelf; salt: string }]>; last: number }>('shelves')) {
+  for (const [n, [holder, id], r] of rows<{ lines: HeldLine[]; days: Array<[number, { shelf: DayShelf; salt: string }]>; last: number; passed?: number }>('shelves')) {
     n.shelves.set(holder!, [...n.shelves.get(holder!) ?? [], { ...r, days: new Map(r.days), id: Number(id) }]);
   }
   for (const [n, [day], s] of rows<{ referee: Hex; storers: Array<{ fee: string }> }>('statements')) {

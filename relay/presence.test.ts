@@ -178,6 +178,12 @@ describe('POST/GET /presence — what a client sees', () => {
     expect((await post({ nope: 1 })).status).toBe(400);
   });
 
+  it('a count that throws leaves the answer unsent, so the server can still say that it failed', () => {
+    const r = res();
+    expect(() => handlePresenceGet(req(undefined, `/presence?network=testnet&pub=${alice.pub}`), r as unknown as ServerResponse, () => { throw new Error('x'); })).toThrow('x');
+    expect(r.headersSent).toBe(false);
+  });
+
   it('a GET must name 1–MAX_PRESENCE_QUERY accounts', () => {
     expect(get('/presence?network=testnet').status).toBe(400);
     const many = Array.from({ length: MAX_PRESENCE_QUERY + 1 }, (_, i) => `pub=p${i}`).join('&');

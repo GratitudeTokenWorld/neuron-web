@@ -114,6 +114,33 @@ describe('pickSpread', () => {
     expect(tally(sizes, 1, { near, ...got({ phone: 10, server: 10 }) }).server!).toBeGreaterThan(290);
   });
 
+  it('an offer is believed in steps: 12.5 GB, and four times what was shown to be kept', () => {
+    const shown = (g: Record<string, number>) => ({ shownOf: (pub: string) => (g[pub] ?? 0) * GB });
+    const boast = at('boast', 'Europe/Paris', { capacityGB: 10_000 }), small = at('small', 'Europe/Paris', { capacityGB: 12.5 });
+    const even = tally([boast, small], 1, shown({}));
+    expect(Math.min(even.boast!, even.small!)).toBeGreaterThan(110);
+    // What it was shown to keep opens the next step, and 1 GB shown is no terabyte.
+    const proven = at('proven', 'Europe/Paris', { capacityGB: 1_000, lastActualStoredBytes: 100 * GB });
+    expect(tally([proven, small], 1, shown({ proven: 100 })).proven!).toBeGreaterThan(280);
+    expect(tally([at('one', 'Europe/Paris', { capacityGB: 10_000 }), proven], 1, shown({ one: 1, proven: 100 })).proven!).toBeGreaterThan(270);
+    // It says it keeps nothing, and was shown to keep 12.5 GB of a believed 62.5: those are used.
+    expect(tally([at('hides', 'Europe/Paris', { capacityGB: 62.5 }), at('b', 'Europe/Paris', { capacityGB: 50, lastActualStoredBytes: 0 })], 1, shown({ hides: 12.5, b: 50 })).hides!).toBeGreaterThan(110);
+    // Its own files, and one owner's past the first gigabyte, are never shown: they do not fill the first step.
+    const own = tally([at('own', 'Europe/Paris', { capacityGB: 1_000, lastActualStoredBytes: 60 * GB }), small], 1, shown({}));
+    expect(Math.min(own.own!, own.small!)).toBeGreaterThan(110);
+    // It got its first step and nothing was shown yet: behind the others, but before one that is full, and taken when there is nobody else.
+    const waits = at('waits', 'Europe/Paris', { capacityGB: 1_000, lastActualStoredBytes: 12.5 * GB }), o = { ...shown({}), ...got({ waits: 13 }) };
+    expect(tally([waits, small], 1, o).small!).toBeGreaterThan(290);
+    expect(tally([waits, at('full', 'Europe/Paris', { capacityGB: 12.5, lastActualStoredBytes: 12.5 * GB })], 1, { ...o, ...got({ waits: 13, full: 13 }) }).waits!).toBeGreaterThan(280);
+    expect(pickSpread([waits, small], 2, prng(1), o)).toHaveLength(2);
+  });
+
+  it('many devices of one person are one first step', () => {
+    const many = Array.from({ length: 20 }, (_, i) => at(`m${i}`, 'Europe/Paris', { capacityGB: 500 })), n = tally([...many, at('other', 'Europe/Paris', { capacityGB: 12.5 })], 1,
+      { domainOf: pub => (pub === 'other' ? pub : 'one person'), shownOf: () => 0 });
+    expect(n.other!).toBeGreaterThan(110);
+  });
+
   it('distance comes first: whoever got nothing does not take a copy next to another', () => {
     const fleet = [at('paris', 'Europe/Paris'), at('tokyo', 'Asia/Tokyo')];
     expect(tally(fleet, 1, { near: [{ countryCode: 'Europe/London' }], ...got({ tokyo: 9 }) })).toEqual({ paris: 0, tokyo: 300 });

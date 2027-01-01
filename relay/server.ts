@@ -74,7 +74,8 @@ import { loadUnseen, saveUnseen, sweepUnseen } from './unseen-locks.js';
 import { loadUbiPot, saveUbiPot } from './ubi-pot.js';
 import { dayChecksTick, loadDayChecks, saveDayChecks } from './day-checks.js';
 import { closeDayPay, dayPayTick, loadDayPay, setOwnKey } from './day-pay.js';
-import { closingOf } from './day-pay-archive.js';
+import { closingOf, givesDepsOf } from './day-pay-archive.js';
+import { givesTick, loadGives, saveGives } from './gives.js';
 import { loadOwnChecks, saveOwnChecks } from './own-checks.js';
 import { loadPresenceHistory, presenceHistoryTick, savePresenceHistory } from './presence-history.js';
 import { attendanceTick, heardOn, loadAttendance, isRevoked, noteHeard, personsOf, refereesOf, saveAttendance } from './attendance.js';
@@ -142,7 +143,7 @@ async function main() {
   await loadRecoveryShares();
   // The engine archive first: the directory admits a record only for an account whose open it holds (S40 (c)).
   // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
-  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUnseen(); await loadUbiPot(); await loadAttendance(); await loadPresenceHistory(); await loadDayChecks(); await loadDayPay(); await loadOwnChecks(); }
+  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUnseen(); await loadUbiPot(); await loadAttendance(); await loadPresenceHistory(); await loadGives(); await loadDayChecks(); await loadDayPay(); await loadOwnChecks(); }
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); await loadHolderLists(); }
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
@@ -159,6 +160,7 @@ async function main() {
           .catch(e => console.error(`[Day] ${network}: this step failed, tried again in a minute:`, e));
         presenceHistoryTick(network, { heardOn: day => heardOn(network, day), personOf: pub => personsOf(network, pub)[0] }).then(said => { if (said) console.log(said); })
           .catch(e => console.error(`[Presence] ${network}: when devices are on is not persisted:`, e));
+        givesTick(network, givesDepsOf(network)).then(said => { if (said) console.log(said); }).catch(e => console.error(`[Gives] ${network}: what people give is not persisted:`, e));
         dayChecksTick(network).catch(e => console.error('[Relay] the drawn checks are not persisted:', e));
         dayPayTick(network, closingOf(network, attester, askPeers)).catch(e => console.error(`[Pay] ${network}: this step failed, tried again in a minute:`, e));
       }
@@ -238,6 +240,7 @@ async function main() {
     httpServer.close();
     await saveAttendance().catch(() => {});
     await savePresenceHistory().catch(() => {});
+    await saveGives().catch(() => {});
     await saveDayChecks().catch(() => {});
     closeDayPay();
     await saveOwnChecks().catch(() => {});
