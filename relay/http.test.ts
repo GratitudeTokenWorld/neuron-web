@@ -3,7 +3,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createServer } from 'http';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
-import { listenOrExit } from './http.js';
+import { readFileSync } from 'node:fs';
+import { createRelayHttpServer, listenOrExit } from './http.js';
 
 const servers: Server[] = [];
 const make = () => { const s = createServer(); servers.push(s); return s; };
@@ -37,5 +38,24 @@ describe('listenOrExit — an HTTP bind failure is fatal and says why', () => {
     await new Promise<void>(r => listenOrExit(s, 0, r, exit));
     expect(s.listening).toBe(true);
     expect(exit).not.toHaveBeenCalled();
+  });
+});
+
+describe('a browser may post to every relay, not only the one its page came from', () => {
+  // From the code: a new route that is left off the list is caught here, where an app sees only "failed to fetch".
+  const routes = [...readFileSync(new URL('./http.ts', import.meta.url), 'utf8').matchAll(/req\.method === 'POST' && req\.url(?:\?\.startsWith\(| === )'(\/[a-z-]+)'/g)].map(m => m[1]!)
+    .filter(r => r !== '/log-reload');   // the page's own relay only
+  it('asks first, and each route says yes', async () => {
+    const s = createRelayHttpServer({} as Parameters<typeof createRelayHttpServer>[0]);
+    servers.push(s);
+    await new Promise<void>(r => s.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(s.address() as AddressInfo).port}`, no: string[] = [];
+    expect(routes).toEqual(expect.arrayContaining(['/vote', '/link', '/label', '/own-', '/recovery-share']));
+    for (const r of routes) {
+      const pre = await fetch(`${base}${r}`, { method: 'OPTIONS' });
+      await pre.arrayBuffer();
+      if (pre.status !== 204 || !/Content-Type/.test(pre.headers.get('access-control-allow-headers') ?? '')) no.push(r);
+    }
+    expect(no).toEqual([]);
   });
 });

@@ -3289,7 +3289,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | R8 | **Failure-domain inference has residual gaps.** Correlated downtime is evidence and not proof — equally consistent with one datacentre, one ISP, or one bad afternoon. It needs time to accumulate, so a fleet of fresh identities is indistinguishable from a fleet of fresh honest nodes until they have failed a few times. And an attacker able to DoS two honest holders simultaneously can make them *look* correlated and steer placement away from both: a sustained attack that degrades placement without stealing anything — a poor trade for them, but a real capability. | recorded, not solved | `engine/content/failure-domain.ts` |
 | R9 | **The opportunistic cache hit rate has never been measured**, and every replication policy depends on caches absorbing 84–95% of reads on hot content. Holder serving capacity is assumed too, and Principle 1 guarantees a long low tail of small devices. **Both must be measured before the curve is tuned further.** | **open** — unmeasured. As wired it is close to nil at scale: a reader cannot find another reader (S63), and a file's known holders fill all 8 places | §8.3, `sim/demand-replication.ts` |
 | R10 | **A settlement whose burn exceeded its mint was refused, and the burn was never charged**; an account that never registered as a provider never burned (`sim/storage-burn.ts`: 10 years of a 50 GB uploader collected 0%). | **GONE 2026-12-29** with the settle block and pay per read (HISTORY.md §5.2) | `ledger/engine/block-rules.test.ts` (a block of that type is refused) |
-| R11 | **Moderation is undecided** (§14.4). | **decided 2027-01-01**: labels by people, filters by readers (D37), being built | §14.4 |
+| R11 | **Moderation** (§14.4). | **decided and built 2027-01-01**: labels by people, filters by readers (D37); not run on live relays yet | §14.4 |
 | R12 | **Multi-device custody's open question** — a pseudonymous device-group tag — awaits Lucian's call (§14.3). | **open** — decision; research of 2027-01-01 advises closing it, PROPOSALS D38 | §14.3 |
 | R13 | **Browser-to-browser custody failed for the session after one lost negotiation, and owners forgot holders they had just observed.** Gossip reorders one sender's WebRTC signals (concurrent validation, IHAVE/IWANT), so a candidate overtook its description and was dropped; with both sides' candidates lost ICE never started, and smoke keeps a failed `RTCPeerConnection` until a reload, so every later push, pull, probe and custody proof between that pair timed out. Every block push had also failed on its body type. And discovery replaced its provider set with each 20-record salted page, so past 20 registrations an admitted holder fell out of the page, read as not live, and repair dropped it. MEASURED in T9 traces (2026-12-20), the causes of T9's 2/4–3/4 runs since D8 | **FIXED 2026-12-20** — signals carry a sender sequence and are handed on in it (gap wait `SIGNAL_GAP_MS`, held signals capped); a peer whose dials open no channel across two dial windows has its connection dropped and renegotiated; pushes send a `Uint8Array`, and block writes are serialised per path; discovery keeps a provider whose lease is live until it lapses; a read's custody stage joins the mesh fetches still in flight instead of abandoning them at the 1.5 s mesh deadline, which a fresh dial (1.6–2.7 s MEASURED) overran (SCREENING.md §22). **Residual:** a lost signal still costs that dial; `SIGNAL_GAP_MS` is ASSUMED; `MAX_PUSH_BYTES`' "measured" limit was this bug and is unmeasured. *A provider first seen in no page was never selected* — the relay's ring held every browser that ever registered (89 on the local dev relay, 64 of them without an archived open), so a fresh provider missed most 20-slot pages: **FIXED 2026-12-20**, pages list only providers with an archived open and a beacon heard within `DISCOVERY_LISTED_MS`, and the presence sweep is the ring's remover (§8.4; regression test `routes-archive.test.ts` → "a fresh provider is on its FIRST page…", fails on the old ring) | `src/network/smoke/hubs.ts`, `src/network/smoke/dial-health.ts`, `SmokeStore.peerFetch`, `src/network/smoke/path-writes.ts`, `ProviderLedger.setDiscovered`, `fetchInStages` |
 
@@ -3462,11 +3462,41 @@ requests.
 
 ### 14.4 Moderation
 
-**Moderation is undecided, and is a protocol question as much as a policy
-one.** Principle 1 is about access to the technology, so it does not by itself
-settle what the network does about abusive *content*. Nothing here has been
-chosen, and choosing badly is irreversible in a system with no required party
-to appeal to.
+**People label, readers filter, nobody removes** (D37, DECISIONS 2027-01-01;
+why: `docs/research/2027-01-01/labels.md`). A person signs that an account or a
+public file shows one of five things: pornography, graphic violence, spam, scam,
+fake (`engine/core/label.ts`). Never on a chain. The relays (`relay/labels.ts`)
+tell one another every 10 minutes and count once a day, each person once whatever
+device they used. The app takes the middle of their signed numbers, of two the
+lower; with one answer it says "not known". It shows how many people say so,
+never who, and that no label does not mean safe. Strangers' numbers blur or hide
+nothing unless the reader sets it (`ui/labels.ts`; kept on the device only); what
+a publisher says of itself is blurred from the start.
+
+- **Who and what**: a signer needs an attested open known to the relay. An account
+  must be known there; a file needs a live record and a standing holder list,
+  which the app gives relays for public files only. So a public file can be
+  labelled only once somebody holds it. The app refuses a file it cannot show to
+  be public before any relay hears its address. A list proves no more than its
+  signer's word: who announces another's private file as their own and gives a list
+  for it has relays take labels on it. No app shows or asks for those. Asking a
+  list of every publisher would be worse: a second one without a list could then
+  stop all labels on a file.
+- **Bounds**: of a person 100 live (the newest stay) and 20 new a day; 200,000 a
+  network, whoever has most loses first. **Removers**: 180 days unless said again,
+  the signer's device revoked, a wipe. Withdrawing the file removes none: it only
+  has no number until somebody publishes it again, or its publisher could drop
+  them all over midnight.
+- **Limits**: a real crowd can lie, and nothing here tells it from one that does
+  not: hence "N people call this a scam", and how many of them came in the last
+  seven days. Whoever runs a relay sees who said what. Fewer than five is all a
+  relay says of one to four. 20 a day holds at each relay a person sends to, 100
+  at all of them. Anybody may announce a file somebody else published, so "says so
+  itself" needs all who publish it, and a second publisher can lift the blur. Who
+  labelled a file and then publishes it alone is seen as having labelled it. Two
+  relays that lie together decide the number.
+- **Not built**: lists by people one trusts; refusing a file on one's own disk (it
+  would change what a holder's checked shelf has).
 
 ### 14.5 Other specified-but-unbuilt items
 

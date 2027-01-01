@@ -15,6 +15,7 @@ import type { NetworkType } from '../core/dag-ledger';
 import { approveDevice, awaitDevice, type DeviceCode, type DeviceRequest, joinAccount, newDeviceCode, refuseDevice, whoseCode } from '../app/device-link';
 import { addDevice, approveServer, revokeDevice } from '../app/devices';
 import { encodeBackupKey } from '../app/backup-key';
+import { Labels, type LabelSubject, loadFilter, type OwnLabel, saveFilter } from '../app/labels';
 import type { KV } from '../app/device-seal';
 import { NeuronError } from '../app/errors';
 import {
@@ -26,14 +27,16 @@ import { changeFace, changePin } from '../app/security';
 import { type Log, Session } from '../app/session';
 import { type NewAccount, signUp } from '../app/signup';
 import type { EndedVote, HowCounted, OpenVote, VoteOverview, VoteQuestion, WaitingProposal } from '../app/votes';
+import { actionFor, FEW, type Action, type Label, type LabelFilter, LABELS, MAX_HIDDEN } from '../engine/core/label';
 import { type JoinRequest, joinFingerprint, parseJoinRequest } from '../engine/core/join-request';
 import { LOGIN_FOR_MS, type LoginProof, signLogin } from '../connect/protocol';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { NeuronNode } from '../network/node';
+import { signerFor } from '../app/wallet';
 import { NeuronChainAPI } from './neuronchain-api';
 
-export { FaceCheckError };
-export type { DeviceCode, DeviceRequest, LoginProof, CameraRun, FaceFailure, JudgedCapture, JudgedRebind, JudgedRecovery, KV, Log, NewAccount, Person, PinAnswer, PinState, Refused, Step, EndedVote, HowCounted, OpenVote, VoteOverview, VoteQuestion, WaitingProposal };
+export { FaceCheckError, LABELS, MAX_HIDDEN, actionFor as labelAction, FEW as LABELS_FEW };
+export type { Action as LabelAction, Label, LabelFilter, LabelSubject, OwnLabel, DeviceCode, DeviceRequest, LoginProof, CameraRun, FaceFailure, JudgedCapture, JudgedRebind, JudgedRecovery, KV, Log, NewAccount, Person, PinAnswer, PinState, Refused, Step, EndedVote, HowCounted, OpenVote, VoteOverview, VoteQuestion, WaitingProposal };
 
 export interface OwnAccount { pub: string; username: string; createdAt: number; /** A device of another account of the same person. */ isDevice: boolean }
 /** What a server asks for. `code` is on its screen too: approve only if they are the same. */
@@ -50,11 +53,15 @@ export class WalletAPI {
   /** Everything an account does once it is here. */
   readonly api: NeuronChainAPI;
   private readonly session: Session;
+  private readonly labels: Labels;
+  private readonly settings: KV;
 
   constructor(network: NetworkType | NeuronNode = 'testnet', { store = localStorage, log = () => {} }: WalletOptions = {}) {
     const node = typeof network === 'string' ? new NeuronNode(network) : network;
     this.api = new NeuronChainAPI(node);
     this.session = new Session(node, store, log);
+    this.labels = new Labels(node);
+    this.settings = store;
   }
 
   // ── This device ───────────────────────────────────────────────────────────
@@ -174,4 +181,21 @@ export class WalletAPI {
   proposeVersion(pub: string, q: { name: string; text: string; release: string }): Promise<string> { return this.session.votes.propose(pub, q); }
   /** Stands behind a proposal: one at a time. If it fails, the next one must wait 60 days, and twice as long each time. */
   backProposal(pub: string, id: string): Promise<void> { return this.session.votes.back(pub, id); }
+
+  // ── Labels ────────────────────────────────────────────────────────────────
+
+  /**
+   * Says that an account or a public file shows something: pornography, violence, spam, scam or fake; with `on` false, takes it back. It counts from the next day and ends after 180 days
+   * unless it is said again. One person counts once, whichever device they use. Names are not public, but who runs a relay can see them.
+   */
+  label(pub: string, subject: LabelSubject, label: Label, on = true): Promise<void> { return this.labels.say(signerFor(this.session.wallet.get(pub)), subject, label, on); }
+  /** What this account's person has said and not taken back, from any of their devices, and when each ends. */
+  myLabels(pub: string): Promise<OwnLabel[]> { return this.labels.mine(signerFor(this.session.wallet.get(pub))); }
+  /**
+   * What this person wants blurred or hidden, kept on this device: for each label from how many people on, what a publisher says of itself, and accounts hidden whatever anybody says. Until it is changed
+   * only the publisher's own word blurs. `labelAction` of this package says what it means for an account or file.
+   */
+  labelFilter(): LabelFilter { return loadFilter(this.settings); }
+  /** Changes it. What cannot be read in it is as it was at the beginning. */
+  setLabelFilter(f: LabelFilter): void { saveFilter(this.settings, f); }
 }

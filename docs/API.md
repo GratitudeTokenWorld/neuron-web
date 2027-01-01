@@ -441,6 +441,16 @@ countFiles(): Promise<number | null>
 
 How many files the relays hold records of: the most any one of them says. Null: none answered.
 
+## Labels
+
+### getLabels
+
+```ts
+getLabels(subjects: readonly LabelSubject[]): Promise<(LabelCount[] | null)[]>
+```
+
+What people say of accounts (`{ account: publicKey }`) and public files (`{ file: cid }`), as the relays counted it this day, in the order asked. Each entry has the `label` (pornography, violence, spam, scam or fake), `people` (1 stands for fewer than five, for the relays say no more), `lately` (how many of them in the last seven days, told the same way) and `self` (the account, or who published the file, says so). It is what people say, not a fact, and no label does not mean safe. Null: too few relays answered. Of a file, `checkFile` must have shown that it is public.
+
 ## Offering storage
 
 ### getDeviceSpace
@@ -1089,6 +1099,40 @@ backProposal(pub: string, id: string): Promise<void>
 ```
 
 Stands behind a proposal: one at a time. If it fails, the next one must wait 60 days, and twice as long each time.
+
+## Labels
+
+### label
+
+```ts
+label(pub: string, subject: LabelSubject, label: Label, on = true): Promise<void>
+```
+
+Says that an account or a public file shows something: pornography, violence, spam, scam or fake; with `on` false, takes it back. It counts from the next day and ends after 180 days unless it is said again. One person counts once, whichever device they use. Names are not public, but who runs a relay can see them.
+
+### myLabels
+
+```ts
+myLabels(pub: string): Promise<OwnLabel[]>
+```
+
+What this account's person has said and not taken back, from any of their devices, and when each ends.
+
+### labelFilter
+
+```ts
+labelFilter(): LabelFilter
+```
+
+What this person wants blurred or hidden, kept on this device: for each label from how many people on, what a publisher says of itself, and accounts hidden whatever anybody says. Until it is changed only the publisher's own word blurs. `labelAction` of this package says what it means for an account or file.
+
+### setLabelFilter
+
+```ts
+setLabelFilter(f: LabelFilter): void
+```
+
+Changes it. What cannot be read in it is as it was at the beginning.
 
 ## Its types
 

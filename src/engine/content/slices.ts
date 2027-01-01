@@ -100,7 +100,7 @@ function stream(seed: string, n: number): Uint8Array {
 }
 
 /** The same for every block of a question, and a question has up to 500: the last one's are kept. */
-let last = { nonce: '', by: new Uint8Array(0) };
+let last: { nonce: string; by: Uint8Array } = { nonce: '', by: new Uint8Array(0) };
 function weights(nonce: string, n: number): Uint8Array {
   if (last.nonce !== nonce || last.by.length < n) last = { nonce, by: stream(`slice-word-v1|${nonce}`, n) };
   return last.by;

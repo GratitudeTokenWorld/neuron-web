@@ -31,6 +31,7 @@ import { wirePublishForm, wireStoreContent } from './ui/storage-publish';
 import { wireStorageProvider } from './ui/storage-provider';
 import { wireStreamGlobals } from './ui/streams';
 import { wireRetrieve } from './ui/retrieve';
+import { wireLabels } from './ui/labels';
 import { showVisit } from './ui/visit-bar';
 import { wireVotes } from './ui/votes';
 
@@ -87,6 +88,7 @@ wireStreamGlobals();
 wireRetrieve();
 wireClearLibrary();
 wireVotes();
+wireLabels();
 showVisit();
 // Brought back by the browser's Back: its lock and its channel are gone.
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });

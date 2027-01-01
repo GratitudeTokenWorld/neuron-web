@@ -65,7 +65,7 @@ DECISIONS.md under the date given.
 | D34 | Generic on-screen text during a face check, sign-up or recovery — built | DECISIONS 2026-12-24 (later) |
 | D35 | An API for everything the UI does, for other people's apps; the ten answers — C1 and C15 built, the rest in order | DECISIONS 2026-12-29 (night); [UI-ACTIONS-AND-API.md](UI-ACTIONS-AND-API.md) |
 | D36 | How the network gets more space: all five ways, in order; being built | DECISIONS 2027-01-01; [more-space.md](research/2027-01-01/more-space.md) |
-| D37 | Labels for moderation: five of them, counts hide nothing by themselves — being built ([labels.md](research/2027-01-01/labels.md)) | DECISIONS 2027-01-01 |
+| D37 | Labels for moderation: five of them, counts hide nothing by themselves — built 2027-01-01, not yet on live relays ([labels.md](research/2027-01-01/labels.md)) | DECISIONS 2027-01-01 |
 | D38 | Several devices: private files stay on the device that stored them, with a warning — built; the rest not taken up ([multi-device.md](research/2027-01-01/multi-device.md)) | DECISIONS 2027-01-01 |
 | S68 | The link between accounts on one device lapses after one lease unless proven again — built | DECISIONS 2026-12-24 (later); ARCHITECTURE §13 S68 |
 

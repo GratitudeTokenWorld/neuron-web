@@ -605,6 +605,15 @@
     .vote-head { font-size: 13px; font-weight: 600; margin: 12px 0 8px; }
     .vote-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; }
 
+    .label-says { margin: 0 0 10px; padding-left: 20px; font-size: 13px; }
+    .label-card summary, #labelsCard summary { cursor: pointer; font-size: 13px; margin-top: 8px; }
+    .label-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 13px; }
+    .label-row > span:first-child { flex: 1 1 160px; overflow-wrap: anywhere; }
+    .label-row select { width: auto; }
+    .label-row input { width: 90px; }
+    .label-cover { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; }
+    .label-blur { filter: blur(24px); max-height: 320px; overflow: hidden; user-select: none; }
+
     /* Camera modal */
     .camera-modal {
       display: none;
@@ -1514,6 +1523,17 @@
           <div class="form-group"><label class="form-label" for="proposeText">What changes</label><textarea class="form-textarea" id="proposeText" rows="4" maxlength="2000"></textarea></div>
           <div class="form-group"><label class="form-label" for="proposeRelease">Git commit or SHA-256 of the version</label><input type="text" class="form-input" id="proposeRelease" maxlength="64" spellcheck="false" autocomplete="off" /></div>
           <div class="btn-group"><button class="btn btn-outline" id="btnPropose">Propose it</button></div>
+        </details>
+      </div>
+
+      <div class="card" id="labelsCard">
+        <div class="card-title">Labels and your filter</div>
+        <p class="vote-text">People can say what an account or a public file shows. You see how many say so. That blurs or hides nothing unless you choose it here; only what somebody says of their own account or file is blurred from the start. Your filter stays on this device.</p>
+        <div id="labelFilter"></div>
+        <details><summary>Accounts you hid</summary><div id="labelHidden" style="margin-top:8px;"></div></details>
+        <details id="labelMineBox"><summary>What you said</summary>
+          <div class="form-group" style="margin-top:8px;"><label class="form-label" for="labelAccount">Account</label><select class="form-select" id="labelAccount"></select></div>
+          <div id="labelMine"></div>
         </details>
       </div>
 
@@ -2481,6 +2501,13 @@ stop();</pre>
 <tr><td class="mono">countFiles(): Promise&lt;number | null&gt;</td><td>How many files the relays hold records of: the most any one of them says. Null: none answered.</td></tr>
 </tbody>
 </table>
+<h4>Labels</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">getLabels(subjects: readonly LabelSubject[]): Promise&lt;(LabelCount[] | null)[]&gt;</td><td>What people say of accounts (<code>{ account: publicKey }</code>) and public files (<code>{ file: cid }</code>), as the relays counted it this day, in the order asked. Each entry has the <code>label</code> (pornography, violence, spam, scam or fake), <code>people</code> (1 stands for fewer than five, for the relays say no more), <code>lately</code> (how many of them in the last seven days, told the same way) and <code>self</code> (the account, or who published the file, says so). It is what people say, not a fact, and no label does not mean safe. Null: too few relays answered. Of a file, <code>checkFile</code> must have shown that it is public.</td></tr>
+</tbody>
+</table>
 <h4>Offering storage</h4>
 <table class="help-table">
 <thead><tr><th>Method</th><th>Description</th></tr></thead>
@@ -2795,6 +2822,16 @@ interface PublishEstimate {
 <tr><td class="mono">howCounted(pub: string, id: string): Promise&lt;HowCounted&gt;</td><td>How an account was counted in a vote that is over, as the relay that counted it proves; for 30 days after the end. Nobody else is told.</td></tr>
 <tr><td class="mono">proposeVersion(pub: string, q: { name: string; text: string; release: string }): Promise&lt;string&gt;</td><td>Proposes a version to everybody. <code>release</code>: its git commit or SHA-256. It is voted on once enough people back it. Returns its id.</td></tr>
 <tr><td class="mono">backProposal(pub: string, id: string): Promise&lt;void&gt;</td><td>Stands behind a proposal: one at a time. If it fails, the next one must wait 60 days, and twice as long each time.</td></tr>
+</tbody>
+</table>
+<h4>Labels</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">label(pub: string, subject: LabelSubject, label: Label, on = true): Promise&lt;void&gt;</td><td>Says that an account or a public file shows something: pornography, violence, spam, scam or fake; with <code>on</code> false, takes it back. It counts from the next day and ends after 180 days unless it is said again. One person counts once, whichever device they use. Names are not public, but who runs a relay can see them.</td></tr>
+<tr><td class="mono">myLabels(pub: string): Promise&lt;OwnLabel[]&gt;</td><td>What this account's person has said and not taken back, from any of their devices, and when each ends.</td></tr>
+<tr><td class="mono">labelFilter(): LabelFilter</td><td>What this person wants blurred or hidden, kept on this device: for each label from how many people on, what a publisher says of itself, and accounts hidden whatever anybody says. Until it is changed only the publisher's own word blurs. <code>labelAction</code> of this package says what it means for an account or file.</td></tr>
+<tr><td class="mono">setLabelFilter(f: LabelFilter): void</td><td>Changes it. What cannot be read in it is as it was at the beginning.</td></tr>
 </tbody>
 </table>
 <pre class="help-pre">interface OwnAccount { pub: string; username: string; createdAt: number; /** A device of another account of the same person. */ isDevice: boolean }

@@ -37,11 +37,12 @@ import { untilRelaysKnow } from '../app/devices';
 import { NeuronError, refusal, ERRORS, type ErrorCode } from '../app/errors';
 import { askToKeep, readDeviceSpace, type DeviceSpace } from '../app/device-space';
 import { Files, type OwnFile, type PublishedFile, type PublishEstimate, type PublishOptions, type Visibility } from '../app/files';
+import { type LabelCount, Labels, type LabelSubject } from '../app/labels';
 import { Payments } from '../app/payments';
 import { ApiEventSource, type ApiEvents } from './events';
 
 export { formatUNIT, parseUNIT, parseUnitAmount, NeuronError, ERRORS };
-export type { ApiEvents, Block, DeviceSpace, ErrorCode, FileRecord, KeyPair, NetworkType, NodeStats, OwnFile, PublishedFile, PublishEstimate, PublishOptions, SpaceNow, StorageProvider, Visibility };
+export type { ApiEvents, Block, DeviceSpace, ErrorCode, FileRecord, KeyPair, LabelCount, LabelSubject, NetworkType, NodeStats, OwnFile, PublishedFile, PublishEstimate, PublishOptions, SpaceNow, StorageProvider, Visibility };
 
 export interface AccountView {
   pub: string;
@@ -151,6 +152,7 @@ export class NeuronChainAPI {
   private readonly node: NeuronNode;
   private readonly files: Files;
   private readonly payments: Payments;
+  private readonly labels: Labels;
   private readonly events: ApiEventSource;
 
   /**
@@ -166,6 +168,7 @@ export class NeuronChainAPI {
     }
     this.files = new Files(this.node);
     this.payments = new Payments(this.node);
+    this.labels = new Labels(this.node);
     this.events = new ApiEventSource(this.node);
   }
 
@@ -386,6 +389,15 @@ export class NeuronChainAPI {
     const { archiveTotals } = await this.node.lookupFiles({ limit: 1 });
     return archiveTotals.length ? Math.max(...archiveTotals) : null;
   }
+
+  // ── Labels ────────────────────────────────────────────────────────────────
+
+  /**
+   * What people say of accounts (`{ account: publicKey }`) and public files (`{ file: cid }`), as the relays counted it this day, in the order asked. Each entry has the `label` (pornography,
+   * violence, spam, scam or fake), `people` (1 stands for fewer than five, for the relays say no more), `lately` (how many of them in the last seven days, told the same way) and `self` (the account, or who
+   * published the file, says so). It is what people say, not a fact, and no label does not mean safe. Null: too few relays answered. Of a file, {@link checkFile} must have shown that it is public.
+   */
+  getLabels(subjects: readonly LabelSubject[]): Promise<(LabelCount[] | null)[]> { return this.labels.of(subjects); }
 
   // ── Offering storage ──────────────────────────────────────────────────────
 

@@ -128,6 +128,8 @@ export default defineConfig(({ command }) => {
       '/outcome': { target: 'http://localhost:9092' },
       '/link': { target: 'http://localhost:9092' },
       '/vote': { target: 'http://localhost:9092' },
+      '/label': { target: 'http://localhost:9092' },
+      '/my-labels': { target: 'http://localhost:9092' },
       '/open-log': { target: 'http://localhost:9092' },
       '/token': { target: 'http://localhost:9092' },
       '/block': { target: 'http://localhost:9092' },

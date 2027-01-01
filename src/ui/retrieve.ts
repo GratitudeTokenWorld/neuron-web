@@ -6,6 +6,7 @@
 import { loadContentLibrary } from './content-library';
 import { $, escHtml, toast } from './dom';
 import { fmtBytes } from './format';
+import { labelFrame } from './labels';
 import { downloadFilename, manifestView, streamCardHtml } from './retrieve-view';
 import type { FileCheck, FileContent } from '../api/neuronchain-api';
 import { api, appState, isRunning } from './state';
@@ -19,7 +20,7 @@ export function wireRetrieve(): void {
     const acc = appState.localAccounts.find(a => a.pub === pub);
     if (!isRunning()) { toast('Node not started', 'error'); return; }
 
-    const resultEl = $('#retrieveResult');
+    let resultEl = $('#retrieveResult');
     resultEl.style.display = 'block';
     resultEl.innerHTML = `<span class="spinner"></span> Checking…`;
 
@@ -40,6 +41,13 @@ export function wireRetrieve(): void {
         ? `<span style="color:var(--warning)">No holder answered. Re-placing it on the network now — try again shortly.</span>`
         : `<span style="color:var(--danger)">Content not found. Ensure the uploader's node is online.</span>`;
       return;
+    }
+
+    // ── What people say of it, before any of it is fetched or shown ─────────
+    if (about.visibility === 'public') {
+      const { body, ready } = labelFrame(resultEl, { file: cid }, !!api.getMyFile(cid));
+      await ready;
+      resultEl = body;
     }
 
     // ── Step 2a: large file — show placeholder with download / play ──────────

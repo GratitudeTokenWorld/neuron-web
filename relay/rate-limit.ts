@@ -73,6 +73,10 @@ export const ipOpenLogLog = new Map<string, WindowEntry>();         // per PRESE
 export const VOTE_IP_MAX = 60, VOTES_IP_MAX = 60;
 export const ipVoteLog = new Map<string, WindowEntry>();            // per PRESENCE_IP_WINDOW_MS
 export const ipVotesLog = new Map<string, WindowEntry>();           // per PRESENCE_IP_WINDOW_MS
+/** `POST /label`; and `GET /labels` and `GET /my-labels` together. */
+export const LABEL_IP_MAX = 60, LABELS_IP_MAX = 60;
+export const ipLabelLog = new Map<string, WindowEntry>();           // per PRESENCE_IP_WINDOW_MS
+export const ipLabelsLog = new Map<string, WindowEntry>();          // per PRESENCE_IP_WINDOW_MS
 /** Notes while a device is added (link.ts): each side writes one, and asks every two seconds, maybe from one home. */
 export const LINK_POST_IP_MAX = 20, LINK_GET_IP_MAX = 150;
 export const ipLinkPostLog = new Map<string, WindowEntry>();        // per PRESENCE_IP_WINDOW_MS
@@ -110,6 +114,8 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipOpenLogLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipVoteLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipVotesLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipLabelLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipLabelsLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipLinkPostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipLinkGetLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipHolderListPostLog, PRESENCE_IP_WINDOW_MS)

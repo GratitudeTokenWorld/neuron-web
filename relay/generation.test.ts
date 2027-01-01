@@ -15,6 +15,7 @@ import { loadUnseen, saveUnseen } from './unseen-locks.js';
 import { loadUbiPot, saveUbiPot } from './ubi-pot.js';
 import { loadAttendance, saveAttendance } from './attendance.js';
 import { loadDayChecks, saveDayChecks } from './day-checks.js';
+import { loadLabels, saveLabels } from './labels.js';
 import { loadOwnChecks, saveOwnChecks } from './own-checks.js';
 import { closeDayPay, loadDayPay } from './day-pay.js';
 import { probeResultStore } from './calibration.js';
@@ -92,6 +93,7 @@ describe('a testnet reset leaves the other network whole (S62)', () => {
       [config.UNSEEN_LOCKS_FILE, n => [`${n}:${hash}`, 1, [['5', 5, 5]]], loadUnseen, saveUnseen],
       [config.UBI_POT_FILE, n => [n, new PotTable(D21_DEFAULTS).toJSON()], loadUbiPot, saveUbiPot],
       [config.ATTENDANCE_FILE, n => [n, [[1, { list: {} }]]], loadAttendance, saveAttendance],
+      [config.LABELS_FILE, n => [n, { rows: [], fresh: { day: 1, n: [] } }], loadLabels, saveLabels],
       [config.DAY_CHECKS_FILE, n => [`${n} 1`, false, [], [], []], loadDayChecks, saveDayChecks],
       [config.OWN_CHECKS_FILE, n => [`${n} 1 ${hash}`, { due: 1 }], loadOwnChecks, saveOwnChecks],
     ];

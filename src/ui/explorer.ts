@@ -8,8 +8,9 @@ import { VERIFICATION_MINT_AMOUNT, formatUNIT } from '../core/dag-block';
 import { type AnyBlock, type ExplorerBlock, blockAccount, blockAmount, storageCapacityText } from './blocks';
 import { $, copyBtn, cpBtn, escHtml, fmtTime, trunc } from './dom';
 import { finiteNum } from './format';
+import { labelFrame } from './labels';
 import { resolveName, senderDisplay } from './names';
-import { api, isRunning } from './state';
+import { api, appState, isRunning } from './state';
 
 /** The account detail card's HTML: identity, balance (or "—" when we hold none of the chain), NFTs, storage, history. */
 export function accountDetailHtml(pub: string): string {
@@ -105,7 +106,7 @@ export function accountDetailHtml(pub: string): string {
 
 function showAccountDetail(pub: string) {
   const detail = $('#explorerDetail');
-  detail.innerHTML = accountDetailHtml(pub);
+  labelFrame(detail, { account: pub }, appState.localAccounts.some(a => a.pub === pub)).body.innerHTML = accountDetailHtml(pub);
 
   // Switch to explorer tab and scroll to detail
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));

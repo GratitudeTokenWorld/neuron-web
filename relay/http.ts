@@ -30,6 +30,8 @@ import { handleOpenLog } from './open-log.js';
 import { handleLinkGet, handleLinkPost } from './link.js';
 import { handleVote, handleVotes, handleVoteSync } from './votes.js';
 import { voteDepsOf } from './vote-archive.js';
+import { handleLabel, handleLabels, handleLabelSync, handleMyLabels } from './labels.js';
+import { labelDepsOf } from './label-archive.js';
 import { handleDayPay, handleLines, handleMyPay, handleShelf, handleShelfDay, gotAnswer } from './day-pay.js';
 import { archiveOf } from './day-pay-archive.js';
 import { handleOwnCheck } from './own-checks.js';
@@ -107,12 +109,14 @@ function handleLogReload(req: IncomingMessage, res: ServerResponse) {
   });
 }
 
+/** What apps post to EVERY relay: one left out is blocked by the browser at all but the page's own, and nothing else shows it (votes and device links, until 2027-01-01). A test compares it with the routes. */
+const POSTED_ACROSS = ['/recovery-share', '/keyblob', '/presence', '/calibration', '/own-'], POSTED_EXACTLY = new Set(['/holders', '/check-result', '/lines', '/shelf', '/checkpoint', '/recall', '/sub-cut', '/vote', '/link', '/label']);
+const isPostedAcross = (url: string): boolean => POSTED_EXACTLY.has(url) || POSTED_ACROSS.some(p => url.startsWith(p));
+
 export function createRelayHttpServer(ctx: RelayHttpContext) {
   return createServer(async (req, res) => {
-    // CORS preflight for the JSON-POST endpoints (recovery-share, keyblob, …;
-    // the judge's are its own). GET endpoints stay preflight-free by using query params only.
-    if (req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')
-      || req.url?.startsWith('/presence') || req.url?.startsWith('/calibration') || req.url === '/holders' || req.url === '/check-result' || req.url === '/lines' || req.url?.startsWith('/own-') || req.url === '/shelf' || req.url === '/checkpoint' || req.url === '/recall' || req.url === '/sub-cut') {
+    // CORS preflight for the JSON-POST endpoints; the judge's are its own. GET endpoints stay preflight-free by using query params only.
+    if (isPostedAcross(req.url ?? '')) {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       // Must include x-network, or the cross-origin preflight to a SECOND relay
@@ -141,6 +145,10 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.method === 'POST' && req.url === '/vote') await handleVote(req, res, voteDepsOf(ctx.attester));
       else if (req.method === 'GET' && req.url?.startsWith('/votes?')) handleVotes(req, res, voteDepsOf(ctx.attester));
       else if (req.method === 'GET' && req.url?.startsWith('/vote-sync?')) handleVoteSync(req, res, isPeerRelay(req), voteDepsOf(ctx.attester));
+      else if (req.method === 'POST' && req.url === '/label') await handleLabel(req, res, labelDepsOf(ctx.attester));
+      else if (req.method === 'GET' && req.url?.startsWith('/labels?')) handleLabels(req, res, labelDepsOf(ctx.attester));
+      else if (req.method === 'GET' && req.url?.startsWith('/my-labels?')) handleMyLabels(req, res, labelDepsOf(ctx.attester));
+      else if (req.method === 'GET' && req.url?.startsWith('/label-sync?')) handleLabelSync(req, res, isPeerRelay(req));
       else if (req.url?.startsWith('/token?')) handleToken(req, res);
       else if (req.url?.startsWith('/pending-sends?')) handlePendingSends(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/claims?')) handleClaims(req, res);
