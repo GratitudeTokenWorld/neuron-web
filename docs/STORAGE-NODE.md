@@ -118,6 +118,8 @@ supported yet.
   account freeze it for good. A backup older than the last block refuses to start for this reason. Two that run at once
   find each other within about half an hour: one of them stops with exit code 78 and says so, the other goes on. Delete
   the data directory of the one that stopped. For a second server, run `init` on an empty directory and pair it.
+- **The disk fills up to about 11 GB before any file comes.** The node writes test data into `blocksDir/filler`, so that others can check that your
+  space is really there. It takes half of one core for about an hour, once. Files come first, and the folder makes room for them by itself. You may delete it; it is made again.
 - **Lowering `offerGB`** works down to what the node holds for files. Below that it refuses to start, because it would
   delete copies that people count on. To give those copies up, let the server leave.
 - **A damaged or missing block** takes its file off the list of what you hold; the file's other blocks stay as spares and

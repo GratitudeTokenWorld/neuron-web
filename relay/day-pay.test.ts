@@ -12,6 +12,7 @@ import { myPayPayload, shelfLines, signLines, type HeldLine, type Storer } from 
 import { gotPayload } from '../src/engine/content/intake.js';
 import { COLLECT_PERIODS, PERIOD_DAYS } from '../src/engine/content/escrow.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
+import { FILLER_BYTES, FILLER_MOST, fillerShelf } from '../src/engine/content/filler.js';
 import { shelfRootOf } from '../src/engine/content/shelf-root.js';
 import type { Archive, Closing } from './day-pay.js';
 import { PayRelays } from '../src/network/storage/pay-relays.js';
@@ -554,6 +555,8 @@ describe('what a relay tells anybody about who got files', () => {
     expect(shownTo(D - 1)).toEqual([]);                               // signed for, not checked yet
     await tick(after(D));
     expect(shownTo(D)).toEqual([[h1.pub, 1.5 * G]]);
+    // For what one gives, one customer's paid files count in full; free ones of one person never do.
+    expect([...relays[0].mod.shownNow(N, rich, after(D))]).toEqual([[h1.pub, 3.5 * G]]);
     // One person's two devices: the same owner counts once, and what is their own not at all.
     const one = { ...archive, personOf: (p: Hex) => (p === h2.pub ? h1.pub : p) };
     for (const r of relays) r.passed = () => true;
@@ -614,7 +617,7 @@ describe('a device asks for its lines and pay', () => {
 
 describe('a holder\'s shelf of files nobody pays for', () => {
   const unpaid = (o: Partial<Archive> = {}) => ({ ...archive, reservedOf: () => 0, paysOn: () => false, freeDay: () => true, ...o });
-  const freeShelf = (h: Key, day: number, held: HeldLine[]) => { const p = shelf(h, day, held), { sig: _, ...s } = p.shelf; return { ...p, shelf: signDayShelf({ ...s, free: true }, x => sign(x, h.priv)) }; };
+  const freeShelf = (h: Key, day: number, held: HeldLine[]) => { const p = shelf(h, day, held), { sig: _, ...s } = p.shelf; return { ...p, shelf: signDayShelf({ ...s, kind: 'free' }, x => sign(x, h.priv)) }; };
 
   it('is taken on its drawn day only, of lines nobody pays for only, beside the paid one; it pays nothing', async () => {
     const r = relays[0], now = D * DAY + 1000, mixed = unpaid({ paysOn: o => o === owner.pub });
@@ -625,7 +628,7 @@ describe('a holder\'s shelf of files nobody pays for', () => {
     expect([take(good, unpaid({ freeDay: () => false })), take(good, unpaid({ freeDay: () => undefined }))]).toEqual(['not-now', 'not-now']);
     expect([take(freeShelf(h1, D, held)), take(freeShelf(h1, D, paid)), take(shelf(h1, D, free))]).toEqual(['unknown-line', 'unknown-line', 'unknown-line']);
     expect([take(good), take(good), take(freeShelf(h1, D, free)), take(shelf(h1, D, paid))]).toEqual(['stored', 'known', 'second', 'stored']);
-    expect([r.mod.shelfOn(N, h1.pub, D)?.root.bytes, r.mod.shelfOn(N, h1.pub, D, true)?.root.bytes]).toEqual([100, 30]);
+    expect([r.mod.shelfOn(N, h1.pub, D)?.root.bytes, r.mod.shelfOn(N, h1.pub, D, 'free')?.root.bytes]).toEqual([100, 30]);
     r.mod.noteFree(N, h1.pub, true);
     r.mod = await restart(r);
     expect(r.mod.freeShelvesOn(N, D)).toMatchObject([[h1.pub, { kept: 30, lines: 1, passed: true }]]);
@@ -666,5 +669,23 @@ describe('a holder\'s shelf of files nobody pays for', () => {
     expect(shown(D + 1)).toEqual([[h1.pub, 10]]);
     expect(r.mod.acceptLines(N, give([[h1, 0]], at + 2 * DAY), a, at + 2 * DAY)).toBe('stored');
     expect(shown(D + 2)).toEqual([]);
+  });
+});
+
+describe('a holder\'s shelf of empty space', () => {
+  const filler = (h: Key, day: number, n: number) => ({ shelf: signDayShelf({ network: N, day, holder: h.pub, root: fillerShelf(h.pub, Array.from({ length: n }, (_, i) => hashHex(utf8ToBytes(`${i}`)))).root, kind: 'filler' }, x => sign(x, h.priv)), salt: 'ab'.repeat(16), lines: [] as never[] });
+
+  it('is taken once a day, of whole blocks and no more than is asked of anybody; yesterday\'s is still there to be counted, also after a restart', async () => {
+    const r = relays[0], take = (p: unknown, day = D, a: Archive = archive) => r.mod.acceptShelf(N, p, a, day * DAY + 1000), on = (day: number) => r.mod.fillerShelvesOn(N, day).map(([h, s]) => [h, s.root.bytes / FILLER_BYTES]);
+    const odd = (() => { const p = filler(h1, D, 2), { sig: _, ...s } = p.shelf; return { ...p, shelf: signDayShelf({ ...s, root: { ...s.root, bytes: s.root.bytes - 1 } }, x => sign(x, h1.priv)) }; })();
+    expect([take(odd), take(filler(h1, D, FILLER_MOST + 1)), take({ ...filler(h1, D, 2), lines: [[owner.pub, 'aa'.repeat(4), 1]] }), take(filler(h1, D, 2), D, { ...archive, personOf: () => undefined })]).toEqual(['malformed', 'malformed', 'malformed', 'not-a-person']);
+    expect([take(filler(h1, D, 2)), take(filler(h1, D, 2)), take(filler(h1, D, 3))]).toEqual(['stored', 'known', 'second']);
+    expect(take(filler(h1, D + 1, 3), D + 1)).toBe('stored');
+    r.mod.noteFiller(N, h1.pub, D);
+    r.mod = await restart(r);
+    expect([on(D), on(D + 1)]).toEqual([[[h1.pub, 2]], [[h1.pub, 3]]]);
+    expect(r.mod.emptyShown(N, archive, D).shown.get(h1.pub)).toBe(2 * FILLER_BYTES);
+    await tick(after(D + 40));
+    expect([on(D), on(D + 1)]).toEqual([[], []]);
   });
 });

@@ -28,7 +28,7 @@ export class Wallet {
   private loading: Promise<void> | undefined;
   private saving: Promise<void> = Promise.resolve();
 
-  constructor(private readonly node: Pick<NeuronNode, 'ledger' | 'localKeys' | 'addLocalKey'>, private readonly store: KV) {}
+  constructor(private readonly node: Pick<NeuronNode, 'ledger' | 'localKeys' | 'addLocalKey'> & { storage?: Pick<NeuronNode['storage'], 'forgetFiller'> }, private readonly store: KV) {}
 
   find(pub: string): WalletAccount | undefined { return this.accounts.find(a => a.pub === pub); }
 
@@ -88,6 +88,7 @@ export class Wallet {
     this.accounts = this.accounts.filter(a => a.pub !== pub);
     this.node.localKeys.delete(pub);
     await this.save();
+    await this.node.storage?.forgetFiller();
   }
 
   /** Every key on this device, for good. Waits for a save under way: it would bring them back. */
@@ -97,5 +98,6 @@ export class Wallet {
     await this.saving;
     this.store.removeItem(WALLET_KEY);
     this.store.removeItem(UNREADABLE_KEY);
+    await this.node.storage?.forgetFiller();
   }
 }

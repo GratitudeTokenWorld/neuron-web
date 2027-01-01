@@ -69,21 +69,21 @@ describe('a walk on the wire', () => {
 
 describe('the shelf of files nobody pays for', () => {
   const holder = generateKeyPair(), referee = generateKeyPair(), checker = generateKeyPair(), root = { hash: 'ab'.repeat(32), people: 2, bytes: 5_000 };
-  const made = (free?: true) => signDayShelf({ network: 'testnet', day: 7, holder: holder.pub, root, ...(free ? { free } : {}) }, p => sign(p, holder.priv));
+  const made = (kind?: 'free' | 'filler') => signDayShelf({ network: 'testnet', day: 7, holder: holder.pub, root, ...(kind ? { kind } : {}) }, p => sign(p, holder.priv));
 
   it('cannot pass for the paid one, nor the paid one for it: a seat, a shelf, its number, a result', () => {
-    const paid = made(), free = made(true), parse = (s: unknown) => parseDayShelf(s, 'testnet', 7, holder.pub);
+    const paid = made(), free = made('free'), parse = (s: unknown) => parseDayShelf(s, 'testnet', 7, holder.pub);
     expect([parse(paid), parse(free)]).toEqual([paid, free]);
-    expect([parse({ ...free, free: undefined }), parse({ ...paid, free: true }), parse({ ...free, free: 'yes' })]).toEqual([null, null, null]);
+    expect([parse({ ...free, kind: undefined }), parse({ ...paid, kind: 'free' }), parse({ ...free, kind: 'yes' }), parse({ ...free, kind: 'filler' })]).toEqual([null, null, null, null]);
     expect(numberOfWalk(free, checker.pub, giveNumber(paid, checker.priv))).toBeNull();
 
-    const seat = signSeat({ network: 'testnet', day: 7, holder: holder.pub, checker: checker.pub, person: checker.pub, free: true }, referee), known = new Set([referee.pub]);
+    const seat = signSeat({ network: 'testnet', day: 7, holder: holder.pub, checker: checker.pub, person: checker.pub, kind: 'free' }, referee), known = new Set([referee.pub]);
     expect(parseSeat(seat, 'testnet', known)).toEqual(seat);
-    expect(parseSeat({ ...seat, free: undefined }, 'testnet', known)).toBeNull();
+    expect(parseSeat({ ...seat, kind: undefined }, 'testnet', known)).toBeNull();
 
-    const result = signResult({ network: 'testnet', day: 7, holder: holder.pub, checker: checker.pub, verdict: 'pass', shelf: root.hash, ms: 1, bytes: 5, why: '', free: true }, p => sign(p, checker.priv));
+    const result = signResult({ network: 'testnet', day: 7, holder: holder.pub, checker: checker.pub, verdict: 'pass', shelf: root.hash, ms: 1, bytes: 5, why: '', kind: 'free' }, p => sign(p, checker.priv));
     expect(parseResult(result, 'testnet')).toEqual(result);
-    expect(parseResult({ ...result, free: undefined }, 'testnet')).toBeNull();
-    expect(ownAskPayload('testnet', referee.pub, holder.pub, 1, true)).not.toBe(ownAskPayload('testnet', referee.pub, holder.pub, 1));
+    expect(parseResult({ ...result, kind: undefined }, 'testnet')).toBeNull();
+    expect(ownAskPayload('testnet', referee.pub, holder.pub, 1, 'free')).not.toBe(ownAskPayload('testnet', referee.pub, holder.pub, 1));
   });
 });

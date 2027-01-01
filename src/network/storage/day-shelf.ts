@@ -7,30 +7,19 @@
  */
 
 import { bytesToHex, randomBytes } from '@noble/hashes/utils';
-import { hexToBytes } from '../../engine/core/hash';
 import { dayOf } from '../../engine/content/checker-draw';
-import { encodeWalk, numberOfWalk, parseSeat, signAnswer, signDayShelf, type DayShelf, type Seat } from '../../engine/content/day-check';
+import { signDayShelf, type DayShelf } from '../../engine/content/day-check';
 import { lineOnShelf, MAX_SHELF_LINES, onShelf, type HeldLine, type ShelfPost } from '../../engine/content/day-pay';
 import { Shelf, type ShelfBlock } from '../../engine/content/shelf-root';
 import type { SmokeStore } from '../smoke-store';
-import type { Walk } from '../smoke/timed';
-import { verifyStorageMsg } from '../storage-signing';
 import type { LineBook } from './line-book';
 import type { PieceNotes } from './piece-notes';
-import { SHELF_CLOCK_MS } from './shelf-gate';
+import { noteTold, SignedShelf, type SignedShelfDeps } from './signed-shelf';
 
-export interface DayAsk { seat: Seat; to: string; ts: number; sig: string }
-export const dayAskPayload = (q: Omit<DayAsk, 'sig'>): string => `day-ask-v1|${q.seat.sig}|${q.to}|${q.ts}`;
-
-export interface DayShelfDeps {
+export interface DayShelfDeps extends SignedShelfDeps {
   store: Pick<SmokeStore, 'isStarted' | 'listCached' | 'notes' | 'besideChecks' | 'getSmokeHostname' | 'dropGoing'>;
   pieces: Pick<PieceNotes, 'round' | 'path'>;
   book: Pick<LineBook, 'blocksFor' | 'named' | 'forget'>;
-  network: () => string;
-  /** The provider account served from this device. */
-  me: () => string | undefined;
-  sign: (payload: string, me: string) => string;
-  referees: () => ReadonlySet<string>;
   /** The lines this account has at each referee; undefined when one did not answer. */
   lines: (me: string) => Promise<HeldLine[][] | undefined>;
   /** The files here that are on a line all relays show alike, paid for or free, and those on one that only some show. */
@@ -61,22 +50,23 @@ export function relaysDiffer(answers: ReadonlyArray<readonly HeldLine[]>, alike:
   return missing.size >= DIFFER_LEAST && missing.size * DIFFER_OF > all.size;
 }
 
-export class DayShelfKeeper {
-  private today?: { kept: Kept; shelf: Shelf; blocks: Set<string>; /** Relays that have it, or never will. */ told: Set<string> };
-  /** Whom today's shelf was walked for: each person and each relay once, or one could have it walked and proved all day. */
-  private readonly answered = new Set<string>();
+export class DayShelfKeeper extends SignedShelf {
+  private today?: { kept: Kept; blocks: Set<string>; told: Set<string> };
+  /** Person → bytes of theirs on the shelf laid last: a relay counts nothing else as shown (relay/day-pay.ts → shownIn). */
+  private of = new Map<string, number>();
   /** The day whose signed shelf cannot be laid out again. */
   private lost?: number;
   /** The last day this was asked for on; before the first time nobody knows whether a shelf was signed. */
   private looked?: number;
   private running = false;
-  constructor(private readonly deps: DayShelfDeps) {}
+  constructor(private readonly deps: DayShelfDeps) { super(deps, deps.freeDay ? 'free' : undefined); }
+  protected path(cid: string, index: number): Promise<string[]> { return this.deps.pieces.path(cid, index); }
   private get free(): boolean { return this.deps.freeDay !== undefined; }
   /** Its name on disk. */
   private get note(): string { return this.free ? 'free' : 'current'; }
 
-  /** The shelf signed for this day, if there is one. */
-  signedOn(day: number): DayShelf | undefined { return this.today?.kept.day === day ? this.today.kept.signed : undefined; }
+  /** What is kept here for others and was on a shelf: at most `ofOne` for each person. */
+  shownBytes(ofOne: number): number { return [...this.of.values()].reduce((n, b) => n + Math.min(b, ofOne), 0); }
 
   /** May this block still be asked for today? Also while that is not known, just after the start. */
   has(cid: string, now = Date.now()): boolean {
@@ -116,20 +106,22 @@ export class DayShelfKeeper {
     if (!raw || raw.byteLength === 0) return;
     let kept: Kept;
     try { kept = JSON.parse(new TextDecoder().decode(raw)) as Kept; } catch { return; }
-    if (kept.day !== day || kept.me !== me || kept.network !== this.deps.network()) return;
+    if (kept.me !== me || kept.network !== this.deps.network()) return;
+    if (kept.day !== day) { if (this.of.size === 0) this.count(kept.lines.map(l => l.line)); return; }   // the free one is laid once a week, and counts until the next
     const lines: Array<{ line: HeldLine; blocks: ShelfBlock[] }> = [];
     for (const l of kept.lines) {
       const blocks = await this.deps.book.named(l.line.owner, l.blocks);
       if (!blocks) { this.lost = day; return; }
       lines.push({ line: l.line, blocks });
     }
+    this.count(lines.map(l => l.line));
     const shelf = await this.build(lines, me, kept.network, kept.salt).catch(() => undefined);
-    if (shelf?.root.hash === kept.signed?.root?.hash && shelf) this.use(kept, shelf); else this.lost = day;
+    if (shelf?.root.hash === kept.signed?.root?.hash && shelf) this.put(kept, shelf); else this.lost = day;
   }
 
-  private use(kept: Kept, shelf: Shelf): void {
-    this.today = { kept, shelf, blocks: new Set(kept.lines.flatMap(l => l.blocks)), told: new Set() };
-    this.answered.clear();
+  private put(kept: Kept, shelf: Shelf): void {
+    this.today = { kept, blocks: new Set(kept.lines.flatMap(l => l.blocks)), told: new Set() };
+    this.use(kept.day, kept.me, kept.signed, shelf);
   }
 
   private async lay(day: number, me: string): Promise<void> {
@@ -141,21 +133,27 @@ export class DayShelfKeeper {
     const listed = new Set<string>();
     let unlike = 0, more = 0;
     for (const line of all.sort((a, b) => b.bytes - a.bytes)) {
-      const here = await book.blocksFor(line);
-      if (!here) { unlike++; continue; }
-      for (const f of here.files) listed.add(f);
+      const got = await book.blocksFor(line);
+      if (!got) { unlike++; continue; }
+      for (const f of got.files) listed.add(f);
       if (line.free && !this.free) continue;
-      if (lines.length < MAX_SHELF_LINES) lines.push({ line, blocks: here.blocks }); else more++;
+      if (lines.length < MAX_SHELF_LINES) lines.push({ line, blocks: got.blocks }); else more++;
     }
+    this.count(lines.map(l => l.line));
     if (!this.free) await this.noteListed(shown, all, listed, day);
     if (unlike + more > 0) console.log(`[StorageManager] ${unlike} line(s) are not what is here, ${more} too many: not on today's shelf${this.free ? ' of free files' : ''}`);
     if (lines.length === 0) return;
     const shelf = await this.build(lines, me, network, salt);
-    const signed = signDayShelf({ network, day, holder: me, root: shelf.root, ...(this.free ? { free: true as const } : {}) }, p => this.deps.sign(p, me));
+    const signed = signDayShelf({ network, day, holder: me, root: shelf.root, ...(this.free ? { kind: 'free' as const } : {}) }, p => this.deps.sign(p, me));
     const kept: Kept = { day, me, network, salt, lines: lines.map(l => ({ line: l.line, blocks: l.blocks.map(b => b.cid) })), signed };
     await store.notes.write('day-shelf', this.note, new TextEncoder().encode(JSON.stringify(kept)));
-    this.use(kept, shelf);
+    this.put(kept, shelf);
     console.log(`[StorageManager] Shelf of ${this.free ? 'free files, ' : ''}day ${day} signed: ${(shelf.root.bytes / 1_048_576).toFixed(1)} MB for ${shelf.root.people} people, ${lines.length} line(s)`);
+  }
+
+  private count(lines: readonly HeldLine[]): void {
+    this.of = new Map();
+    for (const l of lines) this.of.set(l.person, (this.of.get(l.person) ?? 0) + l.bytes);
   }
 
   /** Which files here are on somebody's line, and which only some relays show (room.ts). */
@@ -176,41 +174,6 @@ export class DayShelfKeeper {
     const t = this.today;
     if (!t || t.kept.day !== day) return;
     const lines = t.kept.lines.map(({ line }): [string, string, number] => [line.owner, line.part, line.number]).sort((a, b) => (`${a[0]}.${a[1]}` < `${b[0]}.${b[1]}` ? -1 : 1));
-    for (const [relay, answer] of await this.deps.post({ shelf: t.kept.signed, salt: t.kept.salt, lines })) {
-      if (answer === undefined || t.told.has(relay)) continue;
-      if (answer === 'stored' || answer === 'known') t.told.add(relay);
-      else console.warn(`[StorageManager] ${relay} did not take the shelf of day ${day}: ${answer}`);
-    }
-  }
-
-  // ── Somebody walks it ─────────────────────────────────────────────────────
-
-  /** Once for each `who`. Undefined: no such shelf, a number that is none, or a piece that cannot be read. */
-  private async walkFor(who: string, checker: string, pi: string, read: Parameters<Walk>[1], late: () => boolean): ReturnType<Walk> {
-    const today = this.today, me = today?.kept.me;
-    if (!today || !me) return undefined;
-    const { shelf, kept: { signed } } = today, number = numberOfWalk(signed, checker, pi);
-    if (!number || this.answered.has(who)) return undefined;
-    this.answered.add(who);
-    const walked = await shelf.walk(number, read, late);
-    if (!walked) return undefined;
-    const answer = hexToBytes(walked.hash + signAnswer(signed, number, walked.hash, p => this.deps.sign(p, me)));
-    return { answer, heavy: true, proof: async () => encodeWalk(await shelf.prove(walked.read, (cid, i) => this.deps.pieces.path(cid, i))) };
-  }
-
-  /** For a relay that checks by itself (own-check.ts). */
-  walkForRelay(day: number, relay: string, pi: string, read: Parameters<Walk>[1], late: () => boolean): ReturnType<Walk> {
-    if (!this.signedOn(day) || !this.deps.referees().has(relay)) return Promise.resolve(undefined);
-    return this.walkFor(`relay ${relay}`, relay, pi, read, late);
-  }
-
-  /** Whom it is walked for, and how; undefined: not drawn, not for this device, or no shelf today. */
-  async admit(raw: unknown, now = Date.now()): Promise<{ who: string; tell: DayShelf; walk: Walk } | undefined> {
-    const q = raw as DayAsk | null, me = this.deps.me(), today = this.today;
-    const seat = parseSeat(q?.seat, this.deps.network(), this.deps.referees());
-    if (!q || !seat || !me || (seat.free === true) !== this.free || seat.holder !== me || seat.day !== dayOf(now) || this.answered.has(seat.person) || !today || today.kept.day !== seat.day || today.kept.me !== me) return undefined;
-    if (typeof q.ts !== 'number' || Math.abs(now - q.ts) > SHELF_CLOCK_MS || q.to !== await this.deps.store.getSmokeHostname()) return undefined;
-    if (!verifyStorageMsg(q.sig, dayAskPayload({ seat, to: q.to, ts: q.ts }), seat.checker)) return undefined;
-    return { who: this.free ? `${seat.person} free` : seat.person, tell: today.kept.signed, walk: (pi, read, late) => this.walkFor(seat.person, seat.checker, pi, read, late) };
+    noteTold(day, t.told, await this.deps.post({ shelf: t.kept.signed, salt: t.kept.salt, lines }));
   }
 }

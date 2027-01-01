@@ -342,8 +342,8 @@ describe('NeuronChainAPI — what the screens needed beside it (C3, C11, C12)', 
     expect(api.getStorageOffer('p')).toBeNull();
     node.ledger.storageProviders.set('p', p as never);
     vi.spyOn(node.ledger, 'isProviderLive').mockReturnValue(true);
-    Object.assign(node.storage, { registeredOnAnotherDevice: () => true, leavingAs: () => false, getReceipts: () => [], growth: new OfferGrowth(memory()) });
-    expect(api.getStorageOffer('p')).toEqual({ ...p, live: true, measured: false, onThisDevice: false, leaving: false, growToGB: null });
+    Object.assign(node.storage, { registeredOnAnotherDevice: () => true, leavingAs: () => false, getReceipts: () => [], filledGB: () => null, growth: new OfferGrowth(memory()) });
+    expect(api.getStorageOffer('p')).toEqual({ ...p, live: true, measured: false, onThisDevice: false, leaving: false, growToGB: null, filledGB: null });
     expect(api.listStorageProviders()).toMatchObject([{ pub: 'p', live: true, measured: false }]);
     p.capacityGB = 0;
     expect(api.getStorageOffer('p')).toBeNull();
@@ -353,7 +353,7 @@ describe('NeuronChainAPI — what the screens needed beside it (C3, C11, C12)', 
     let left = '';
     const { api, node } = withNode(), p = { pub: 'p', capacityGB: 5, score: 1 }, keys = { pub: 'p', priv: '1'.repeat(64) };
     Object.assign(node, { localKeys: new Map([['p', keys]]) });
-    Object.assign(node.storage, { registeredOnAnotherDevice: () => false, getReceipts: () => [], leaveAs: (pub: string, on: boolean) => { left = on ? pub : ''; }, leavingAs: (pub: string) => left === pub, growth: new OfferGrowth(memory()) });
+    Object.assign(node.storage, { registeredOnAnotherDevice: () => false, getReceipts: () => [], leaveAs: (pub: string, on: boolean) => { left = on ? pub : ''; }, leavingAs: (pub: string) => left === pub, filledGB: () => null, growth: new OfferGrowth(memory()) });
     expect(() => api.leaveStorage('p')).toThrow();                       // it offers nothing
     node.ledger.storageProviders.set('p', p as never);
     api.leaveStorage('p');
@@ -370,7 +370,7 @@ describe('NeuronChainAPI — what the screens needed beside it (C3, C11, C12)', 
   it('an offer may grow by itself up to a limit; saying only that writes no block, and without it the limit is gone', async () => {
     const { api, node } = withNode(), p = { pub: 'p', capacityGB: 15, score: 1 }, keys = { pub: 'p', priv: '1'.repeat(64) }, offered: number[] = [];
     Object.assign(node, { localKeys: new Map([['p', keys]]), registerStorage: async (_: string, gb: number) => { offered.push(gb); p.capacityGB = gb; return { success: true }; }, deregisterStorage: async () => ({ success: true }) });
-    Object.assign(node.storage, { registeredOnAnotherDevice: () => false, getReceipts: () => [], leavingAs: () => false, growth: new OfferGrowth(memory()) });
+    Object.assign(node.storage, { registeredOnAnotherDevice: () => false, getReceipts: () => [], leavingAs: () => false, filledGB: () => null, growth: new OfferGrowth(memory()) });
     node.ledger.storageProviders.set('p', p as never);
     const limit = () => api.getStorageOffer('p')?.growToGB;
     await api.serveStorage({ account: 'p', capacityGB: 15, growToGB: 50 });

@@ -204,6 +204,17 @@ describe('SmokeStore — a browser with no more room', () => {
       expect(store.onDiskFull).toHaveBeenCalledTimes(full);
     }
   });
+
+  it('filler gives way to a file, and only when the disk is full', async () => {
+    for (const [error, asked] of [[new DOMException('The quota has been exceeded.', 'QuotaExceededError'), 1], [new Error('the file is locked'), 0]] as const) {
+      const { store } = storeOverMemoryFs();
+      let full = true;
+      Object.assign(store as unknown as Record<string, unknown>, { writes: { write: async (p: string) => { if (p.startsWith('/blocks/') && full) throw error; } } });
+      store.giveWay = vi.fn(async () => { full = false; return true; });
+      await (asked ? store.store(new Uint8Array(9)) : expect(store.store(new Uint8Array(9))).rejects.toBe(error));
+      expect(store.giveWay).toHaveBeenCalledTimes(asked);
+    }
+  });
 });
 
 describe('SmokeStore.sendStorageMessage — to the party, on the signalling channel (D8)', () => {
@@ -548,8 +559,11 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
       await store.deleteHeld(cid);
       expect(blocks.delete).toHaveBeenCalledWith(cid);
       expect([held.has(cid), files.has(`/cached/${cid}`)]).toEqual([false, false]);
+      const filler = { list: async () => ['a', 'b'], drop: vi.fn(async () => {}) };
+      Object.assign(store, { filler });
       await store.clearAllContent();
       expect(blocks.clear).toHaveBeenCalledTimes(1);
+      expect(filler.drop.mock.calls).toEqual([['a'], ['b']]);
     } finally { await store.stop(); vi.unstubAllGlobals(); }
   });
 

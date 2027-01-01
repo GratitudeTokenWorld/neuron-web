@@ -762,6 +762,8 @@ interface StorageOffer extends Provider {
   leaving: boolean;
   /** How large it may grow by itself, in GB. Null: it stays as it is. Known to the device that serves. */
   growToGB: number | null;
+  /** GB of it that are empty and filled, to show others that the space is there; it goes when files need the room. Null: not this device's, or it cannot be filled. */
+  filledGB: number | null;
 }
 
 interface StorageClock {

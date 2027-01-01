@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { givesEnough } from '../content/gives';
-import { closedGroup, runSteps, type StepsReading, type StepsSetting } from './space-steps';
+import { closedGroup, givesEnough, runSteps, type StepsReading, type StepsSetting } from './space-steps';
 import { rng } from './placement';
 
 /** The tables of docs/research/2027-01-01/offered-space.md §5: these settings, seeds 1, 2 and 3. */

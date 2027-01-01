@@ -64,6 +64,7 @@ import type { GossipSubAdapter } from '../smoke-store';
 import type { TrackedCid } from './types';
 import { type ShelfCheckDeps } from './shelf-checks';
 import type { DayShelfKeeper } from './day-shelf';
+import type { FillerKeeper } from './filler-keeper';
 import type { DayChecker } from './day-checks';
 import type { OwnCheck } from './own-check';
 import type { OwnerLines } from './owner-lines';
@@ -76,7 +77,7 @@ afterEach(() => { for (const s of stops.splice(0)) s(); net.servers.clear(); net
 
 export type Inner = {
   files: { index: Map<string, FileIndexRecord> }; holderLists: { publishDue(): Promise<number> }; watch: { round(): Promise<number> };
-  intakes: { given: Map<string, { bytes: number }> }; dayShelf: DayShelfKeeper; freeShelf: DayShelfKeeper; dayChecker: DayChecker; ownerLines: OwnerLines; ownCheck: OwnCheck; freeCheck: OwnCheck; shelfCheckDeps: ShelfCheckDeps; timedCheckDeps: TimedCheckDeps; trackedCids: Map<string, TrackedCid>; standIn: { deps: { graceMs?: number } }; lastPresenceAsk: number; presence: { accept(raw: unknown): boolean }; retryUnconfirmedDistributions(): Promise<void>;
+  intakes: { given: Map<string, { bytes: number }> }; dayShelf: DayShelfKeeper; freeShelf: DayShelfKeeper; dayChecker: DayChecker; ownerLines: OwnerLines; ownCheck: OwnCheck; freeCheck: OwnCheck; filler: FillerKeeper; fillerCheck: OwnCheck; shelfCheckDeps: ShelfCheckDeps; timedCheckDeps: TimedCheckDeps; trackedCids: Map<string, TrackedCid>; standIn: { deps: { graceMs?: number } }; lastPresenceAsk: number; presence: { accept(raw: unknown): boolean }; retryUnconfirmedDistributions(): Promise<void>;
 };
 
 export type World = Awaited<ReturnType<typeof world>>;

@@ -10,7 +10,8 @@
  */
 import { sha512 } from '@noble/hashes/sha2';
 import { utf8ToBytes, type Hex } from '../core/hash.js';
-import { piecesRoot, Shelf, walkError, type ShelfBlock, type ShelfRoot, type WalkStep } from './shelf-root.js';
+import { STORAGE_EPOCH_MS } from './provider-ledger.js';
+import { blockOnShelf, piecesRoot, Shelf, walkError, type BlockProof, type ShelfBlock, type ShelfRoot, type WalkStep } from './shelf-root.js';
 
 export const FILLER_BYTES = 8 * 1024 ** 2;
 /** What one person gives for the free gigabyte, in blocks; nobody needs to show more (gives.ts). */
@@ -20,6 +21,11 @@ export const FILLER_MOST = 1_600;
  * 0.15 to 0.25 s, for a check of 100 places and 2.5 s. More passes do more against saved points than more rounds (DERIVED).
  */
 export const FILLER_PASSES = 48;
+/**
+ * When it is checked must not be the holder's choice, or one disk would show the space of several people one after the other. So a shelf that comes, or is asked about, with less than three hours of
+ * its day left is not checked, and who does not come for the number within 72 minutes of the moment drawn has missed the day. What is left: on alternate days, some three accounts a disk (space-check.md).
+ */
+export const fillerLatestMs = (): number => STORAGE_EPOCH_MS / 8, fillerWithinMs = (): number => STORAGE_EPOCH_MS / 20;
 const WORDS = FILLER_BYTES / 4, CELLS = WORDS / 16, DOUBLE_ROUNDS = 4;
 
 /** One pass over `b`, on from the state `s`, 16 words: ChaCha's turning over, 8 rounds. */
@@ -84,17 +90,28 @@ export function fillerBlocks(root: ShelfRoot): number | null {
  */
 export function fillerWalkError(holder: Hex, root: ShelfRoot, nonce: string, hash: Hex, steps: readonly WalkStep[]): string | null {
   if (fillerBlocks(root) === null) return 'not a shelf of filler';
-  return walkError(root, nonce, hash, steps, (s, blockAt) => {
-    if (s.person !== PERSON || s.owner.split('.')[0] !== holder || s.size !== FILLER_BYTES) return 'not filler';
-    return s.block.split('.')[0] === fillerName(blockAt / FILLER_BYTES) ? null : 'filler in the wrong place';
-  });
+  return walkError(root, nonce, hash, steps, (s, at) => notFiller(holder, s, at));
+}
+function notFiller(holder: Hex, s: BlockProof, at: number): string | null {
+  if (s.person !== PERSON || s.owner.split('.')[0] !== holder || s.size !== FILLER_BYTES) return 'not filler';
+  return s.block.split('.')[0] === fillerName(at / FILLER_BYTES) ? null : 'filler in the wrong place';
 }
 
 /**
  * Is the filler what it must be? One of the blocks walked over, drawn now that the holder can take nothing back, is made again and compared whole. One is enough: a holder's roots are the same
- * every day, so a wrong one among ten is found within days, and it is proven for good. Only after {@link fillerWalkError}, or anybody could have the checker make blocks for nothing.
+ * every day, so a wrong one among ten is found within days. Only after {@link fillerWalkError}, or anybody could have the checker make blocks for nothing.
+ *
+ * What comes back proves the lie to whoever has the shelf the holder signed: nobody need believe the checker ({@link isFillerLie}).
  */
-export async function fillerLie(network: string, holder: Hex, steps: readonly WalkStep[], random: () => number, rest: () => Promise<void>, passes = FILLER_PASSES): Promise<string | null> {
-  const [name, pieces] = steps[Math.floor(random() * steps.length)]!.block.split('.') as [string, Hex], index = Number(name.slice(PERSON.length));
-  return piecesRoot(await fillerBlock(network, holder, index, rest, passes)) === pieces ? null : `filler ${index} is not what it must be`;
+export async function fillerLie(network: string, holder: Hex, root: ShelfRoot, steps: readonly WalkStep[], random: () => number, rest: () => Promise<void>, passes = FILLER_PASSES): Promise<BlockProof | null> {
+  const { piece: _, path: __, ...proof } = steps[Math.floor(random() * steps.length)]!;
+  return await isFillerLie(network, holder, root, proof, rest, passes) ? proof : null;
+}
+
+/** Costs the making of a block when the proof is one of a block on this shelf, and next to nothing when it is not. */
+export async function isFillerLie(network: string, holder: Hex, root: ShelfRoot, proof: BlockProof, rest: () => Promise<void>, passes = FILLER_PASSES): Promise<boolean> {
+  const on = fillerBlocks(root) === null ? null : blockOnShelf(root, proof);
+  if (!on) return false;
+  // A leaf that is no filler, or stands where another should, is as much of a lie as wrong bytes.
+  return notFiller(holder, proof, on.at) !== null || piecesRoot(await fillerBlock(network, holder, on.at / FILLER_BYTES, rest, passes)) !== on.pieces;
 }

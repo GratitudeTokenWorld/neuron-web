@@ -10,9 +10,10 @@ import { bakedBootstrapAddrs, peerIdFromMultiaddr } from '../network/p2p/relay-i
 import { joinFingerprint } from '../engine/core/join-request';
 import type { ServedBlocks } from './block-store-served';
 import { RecordDir } from './file-records-dir';
+import { FillerDir } from './program-filler';
 import { onQuorum, publishQuorum } from './headless-relay-heads';
 import { ConfigError, EXIT_CONFIG, deviceLabel, type ProgramConfig } from './program-config';
-import { claimStoreAccount, freeBytes, openStore, prepareStoreDirs, type OpenStore } from './program-dirs';
+import { claimStoreAccount, fillerTight, freeBytes, openStore, prepareStoreDirs, type OpenStore } from './program-dirs';
 import { accountFigures, describeAccount, type AccountOptions, type Pause } from './program-account';
 import { watchPause } from './program-pause';
 import { keepSharedKey, type SharedKey } from './program-group';
@@ -90,7 +91,10 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
   try {
     const records = await RecordDir.open(join(cfg.dataDir, 'records'));
     const served = store.blocks;
-    server = await startServerNode({ ...nodeOptions(cfg, io), contentStore: () => new SmokeStore({ blocks: served, records }) });
+    // With an account behind the disk the offer is the account's, which this disk cannot show.
+    const dir = new FillerDir(cfg.blocksDir, () => fillerTight(cfg.blocksDir)), filler = store.account ? undefined : dir;
+    if (!filler) await dir.clear();
+    server = await startServerNode({ ...nodeOptions(cfg, io), contentStore: () => new SmokeStore({ blocks: served, records, filler }) });
     if (!joined(server)) throw new ConfigError('this device has not joined an account: run join first');
     const s = server;
     s.setLeaving(cfg.leaving);

@@ -253,25 +253,43 @@ export function walkError(root: ShelfRoot, nonce: string, hash: Hex, steps: read
   return bytesToHex(h) === hash ? null : 'the steps do not lead to the answer';
 }
 
-function stepError(root: ShelfRoot, i: number, h: Uint8Array, s: WalkStep, rule?: StepRule): string | null {
-  if (!s?.owners || !s.other || !Array.isArray(s.path)) return 'malformed';
+/** A step without what was read: that its block is on the shelf. */
+export type BlockProof = Omit<WalkStep, 'piece' | 'path'>;
+type Range = { offset: number };
+/** Where on the shelf a proof's person, line and block are; `one`: the people were drawn each equally often. */
+function placed(root: ShelfRoot, one: boolean, s: BlockProof): string | { total: number; used: Range; weight: number; line: Range; block: Range; pieces: Hex } {
+  if (!s?.owners || !s.other) return 'malformed';
   const lines = words(s.owner, 3), file = words(s.block, 2);
   if (!NAME.test(s.person) || !lines || !file || !HASH.test(s.owners.hash) || !HASH.test(s.other.hash)) return 'malformed';
-  if (!Number.isSafeInteger(s.owners.sum) || s.owners.sum <= 0 || !(s.piece instanceof Uint8Array)) return 'malformed';
+  if (!Number.isSafeInteger(s.owners.sum) || s.owners.sum <= 0) return 'malformed';
   if (s.size > MAX_BLOCK) return 'a block larger than there are';
 
-  const one = byPerson(i), leaf = { cid: `${s.person}.${s.owners.hash}.${s.owners.sum}`, sizeBytes: one ? 1 : s.owners.sum };
+  const leaf = { cid: `${s.person}.${s.owners.hash}.${s.owners.sum}`, sizeBytes: one ? 1 : s.owners.sum };
   const total = one ? root.people : root.bytes, used = sumRoot(leaf, s.peopleProof);
   if (!used || used.sum !== total || s.other.sum !== (one ? root.bytes : root.people)) return 'a person that is not on the shelf';
   if (rootHash(one ? used : s.other, one ? s.other : used) !== root.hash) return 'a person that is not on the shelf';
-  let p = draw(h, 0, total);
-  if (p < used.offset || p >= used.offset + leaf.sizeBytes) return 'not the person drawn';
-  p = one ? draw(h, 8, s.owners.sum) : p - used.offset;
-
   const line = verifySumProof({ root: s.owners.hash, total: s.owners.sum, leaf: { cid: s.owner, sizeBytes: s.lineBytes }, proof: s.ownerProof });
-  if (!line || p < line.offset || p >= line.offset + s.lineBytes) return 'not the line drawn';
-  p -= line.offset;
+  if (!line) return 'a line that is not on the shelf';
   const block = verifySumProof({ root: lines[2]!, total: s.lineBytes, leaf: { cid: s.block, sizeBytes: s.size }, proof: s.blockProof });
-  if (!block || p < block.offset || p >= block.offset + s.size) return 'not the block drawn';
-  return pieceError(file[1]!, s.size, Math.floor((p - block.offset) / PIECE), s.piece, s.path) ?? rule?.(s, block.offset) ?? null;
+  return block ? { total, used, weight: leaf.sizeBytes, line, block, pieces: file[1]! } : 'a block that is not on the shelf';
+}
+
+/** Where in its line the block of this proof begins, and the root over its pieces; null: it is not on this shelf. */
+export function blockOnShelf(root: ShelfRoot, s: BlockProof): { at: number; pieces: Hex } | null {
+  for (const one of [true, false]) { const p = placed(root, one, s); if (typeof p !== 'string') return { at: p.block.offset, pieces: p.pieces }; }
+  return null;
+}
+
+function stepError(root: ShelfRoot, i: number, h: Uint8Array, s: WalkStep, rule?: StepRule): string | null {
+  const one = byPerson(i), at = placed(root, one, s);
+  if (typeof at === 'string') return at;
+  if (!Array.isArray(s.path) || !(s.piece instanceof Uint8Array)) return 'malformed';
+  const { total, used, weight, line, block, pieces } = at;
+  let p = draw(h, 0, total);
+  if (p < used.offset || p >= used.offset + weight) return 'not the person drawn';
+  p = one ? draw(h, 8, s.owners.sum) : p - used.offset;
+  if (p < line.offset || p >= line.offset + s.lineBytes) return 'not the line drawn';
+  p -= line.offset;
+  if (p < block.offset || p >= block.offset + s.size) return 'not the block drawn';
+  return pieceError(pieces, s.size, Math.floor((p - block.offset) / PIECE), s.piece, s.path) ?? rule?.(s, block.offset) ?? null;
 }

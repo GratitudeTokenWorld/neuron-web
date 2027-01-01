@@ -66,6 +66,14 @@ describe('the accounts kept on a device', () => {
     expect(JSON.stringify(node.ledger.accounts.get(a.pub))).not.toContain(a.keys.priv);
   });
 
+  it('the last one to go takes the filler with it that showed its space', async () => {
+    const calls: string[] = [], node = Object.assign(testNode(), { storage: { forgetFiller: async () => { calls.push(`${node.localKeys.size} left`); } } }), w = new Wallet(node as never, memoryStore()), a = await account('ana');
+    await w.add(a);
+    await w.remove(a.pub);
+    await w.clear();
+    expect(calls).toEqual(['0 left', '0 left']);
+  });
+
   it('clearing waits for a save under way, which would bring the keys back', async () => {
     const store = memoryStore(), node = testNode(), w = new Wallet(node, store);
     const adding = w.add(await account('ana'));

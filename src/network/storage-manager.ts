@@ -36,6 +36,7 @@ import { deviceGroupKey, getDeviceId, getRegionHint } from './node/device';
 // Timing comes from the engine ONLY — a fixed-value copy elsewhere would ignore
 // the `fast` dev profile, and two clocks for one thing has bitten three times.
 import { STORAGE_TICK_MS, MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
+import { FREE_TIER_BYTES } from '../engine/content/storage-price';
 import {
   REDUNDANCY_TARGET, MAX_REPLICA_TARGET, MIN_REPLICAS, RELEASE_AT, mayReleasePublisherCopy,
   CustodySignals, planRepair, planRejoin, pollIntervalMs, liveHolders,
@@ -69,6 +70,8 @@ import { mayAskShelf, mayAskTimed } from './storage/shelf-gate';
 import { shelfPayload, type ShelfQuestion } from './smoke/shelf';
 import { timedPayload } from './smoke/timed';
 import { DayShelfKeeper } from './storage/day-shelf';
+import { FILL_AFTER_MS, FillerKeeper, fillerRoom } from './storage/filler-keeper';
+import { stopFillerWorker } from './storage/filler-maker';
 import { DayChecker } from './storage/day-checks';
 import { LineBook } from './storage/line-book';
 import { nextOffer, OfferGrowth } from './storage/offer-growth';
@@ -268,6 +271,11 @@ export class StorageManager extends EventEmitter {
   private readonly dayChecker: DayChecker;
   private readonly ownCheck: OwnCheck;
   private readonly freeCheck: OwnCheck;
+  /** Undefined: no place for filler on this device. */
+  private readonly filler?: FillerKeeper;
+  private readonly fillerCheck?: OwnCheck;
+  private fillTimer: ReturnType<typeof setTimeout> | null = null;
+  private relieveInterval: ReturnType<typeof setInterval> | null = null;
   private readonly ownerLines: OwnerLines;
   private readonly room: Room;
   private readonly ownPieces: OwnPieces;
@@ -496,14 +504,22 @@ export class StorageManager extends EventEmitter {
     });
     store.onServed = cid => this.room.read(cid);
     store.isOwnBlock = cid => this.ownCids.has(cid);
-    store.onDiskFull = () => {
-      const pub = this.servingPub();
-      if (pub) this.growth.set(pub, undefined);
-      void this.room.diskFull().then(() => this.emit('storage:providers-updated')).catch(() => {});
-    };
+    if (store.filler) {
+      this.filler = new FillerKeeper({
+        ...drawn, files: store.filler, post: laid.post,
+        room: async () => {
+          if (this.localKeys.size === 0 || !this.servesAll()) return undefined;
+          const offered = (this.ledger.storageProviders.get(this.servingPub() ?? '')?.capacityGB ?? 0) * 1024 ** 3;
+          return offered === 0 || this.goesSoon() ? { aim: 0, most: 0 } : fillerRoom(offered, await store.storageUsedBytes(), this.dayShelf.shownBytes(Infinity) + this.freeShelf.shownBytes(FREE_TIER_BYTES));
+        },
+      });
+      this.fillerCheck = new OwnCheck({ ...drawn, shelf: this.filler, relays: this.payRelays, kind: 'filler' });
+      store.giveWay = () => this.filler!.giveWay();
+    }
+    store.onDiskFull = () => void this.noRoom();
     store.onTodaysShelf = cid => this.dayShelf.has(cid) || this.freeShelf.has(cid);
     this.ownCheck = new OwnCheck({ ...drawn, shelf: this.dayShelf, relays: this.payRelays });
-    this.freeCheck = new OwnCheck({ ...drawn, shelf: this.freeShelf, relays: this.payRelays, free: true });
+    this.freeCheck = new OwnCheck({ ...drawn, shelf: this.freeShelf, relays: this.payRelays, kind: 'free' });
     this.ownPieces = new OwnPieces(store, (owner, cid, from) => this.readOwnBlocks(owner, cid, from));
     this.ownerLines = new OwnerLines({
       store, network: drawn.network, sign: drawn.sign,
@@ -1091,7 +1107,7 @@ export class StorageManager extends EventEmitter {
       outdated: (asker, list) => { void this.lists.handOver(asker, list); },
     });
     this.store.mayAskTimed = async (q) => mayAskTimed(q, { address: await this.store.getSmokeHostname(), claims: cid => this.store.readClaims(cid) });
-    this.store.onDayAsk = async raw => await this.dayShelf.admit(raw) ?? this.freeShelf.admit(raw);
+    this.store.onDayAsk = async raw => await this.dayShelf.admit(raw) ?? await this.freeShelf.admit(raw) ?? this.filler?.admit(raw);
     this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
     this.store.onCustodyLost = (files) => { void this.dropLostCustody(files); };
     // Every app read reports here (PROPOSALS D10).
@@ -1141,6 +1157,8 @@ export class StorageManager extends EventEmitter {
     this.scheduleNextSpotCheck();
     this.scheduleNextShelfCheck(true);
     this.scheduleNextWatch();
+    this.scheduleNextFill(FILL_AFTER_MS);
+    if (this.store.filler?.tight) this.relieveInterval = setInterval(() => { void this.filler!.relieve().catch(err => console.warn('[StorageManager] filler did not give way:', err)); }, 10_000);
 
     // Sweep observations and re-emit so time-based figures stay current.
     // Re-post presence on the same cadence: a relay holds beacons in memory, so
@@ -1148,7 +1166,7 @@ export class StorageManager extends EventEmitter {
     this.statsRefreshInterval = setInterval(() => {
       this.sweepObservations(Date.now());
       void this.repostPresence();
-      void this.ownCheck.round().then(() => this.freeCheck.round()).catch(err => console.warn('[StorageManager] today\'s check by a relay stopped:', err));
+      void this.ownCheck.round().then(() => this.freeCheck.round()).then(() => this.fillerCheck?.round()).catch(err => console.warn('[StorageManager] today\'s check by a relay stopped:', err));
       this.emit('storage:providers-updated');
     }, statsRefreshMs());
 
@@ -1167,6 +1185,9 @@ export class StorageManager extends EventEmitter {
     if (this.shelfTimer) { clearTimeout(this.shelfTimer); this.shelfTimer = null; }
     if (this.linesTimer) { clearTimeout(this.linesTimer); this.linesTimer = null; }
     if (this.watchTimer) { clearTimeout(this.watchTimer); this.watchTimer = null; }
+    if (this.fillTimer) { clearTimeout(this.fillTimer); this.fillTimer = null; }
+    if (this.relieveInterval) { clearInterval(this.relieveInterval); this.relieveInterval = null; }
+    stopFillerWorker();
     if (this.repairTimer) { clearTimeout(this.repairTimer); this.repairTimer = null; }
     if (this.statsRefreshInterval) { clearInterval(this.statsRefreshInterval); this.statsRefreshInterval = null; }
     if (this.reannounceInterval) { clearInterval(this.reannounceInterval); this.reannounceInterval = null; }
@@ -1455,11 +1476,35 @@ export class StorageManager extends EventEmitter {
           if (this.started) runTimedChecks(this.timedCheckDeps).catch(err => console.warn('[StorageManager] a timed check stopped:', err));
           if (this.started) {
             // What stops it as a holder must not stop it as a checker: others wait for that.
-            this.giveLines().then(() => this.dayShelf.round()).then(() => this.freeShelf.round()).catch(err => console.warn('[StorageManager] the shelf of the day is not laid:', err))
+            this.giveLines().then(() => this.dayShelf.round()).then(() => this.freeShelf.round()).then(() => this.filler?.round()).catch(err => console.warn('[StorageManager] the shelf of the day is not laid:', err))
               .then(() => this.dayChecker.round()).catch(err => console.warn('[StorageManager] a drawn check stopped:', err));
           }
         });
     }, pollIntervalMs(base, 1));
+  }
+
+  /** Empty space is filled a little at a time, and looked after every ten minutes. */
+  private scheduleNextFill(ms: number): void {
+    if (!this.started || !this.filler) return;
+    this.fillTimer = setTimeout(() => {
+      this.filler!.fill()
+        .catch(err => { console.warn('[StorageManager] empty space is not filled:', err); return false; })
+        .then(more => this.scheduleNextFill(more ? 1_000 : FILL_AFTER_MS));
+    }, ms);
+  }
+
+  /** Of the space this account offers here, what is filled to show that it is there; null: none can be. */
+  filledGB(pub: string): number | null { return this.filler && this.servingPub() === pub ? this.filler.bytes() / GB_BYTES : null; }
+
+  /** The last account went from this device: its filler shows nobody's space. */
+  async forgetFiller(): Promise<void> { if (this.localKeys.size === 0) await this.filler?.forget().catch(err => console.warn('[StorageManager] filler is not cleared:', err)); }
+
+  /** The browser refused a write. While there is filler that is not the end: it gives way, and the file is sent again. */
+  private async noRoom(): Promise<void> {
+    if (await this.filler?.giveWay().catch(() => false)) return;
+    const pub = this.servingPub();
+    if (pub) this.growth.set(pub, undefined);
+    await this.room.diskFull().then(() => this.emit('storage:providers-updated')).catch(() => {});
   }
 
   /** Hourly, like the owner's own check it stands in for. */

@@ -8,7 +8,7 @@ import { anchorBefore } from '../src/engine/core/checkpoint.js';
 import { lockOn } from '../src/engine/core/storage-lock.js';
 import { heardOn, humansOn, isRevoked, numberOf, personsOf, refereesOf } from './attendance.js';
 import { cosignerLedger } from './checkpoints.js';
-import { fullNow, shownNow, type Archive, type Closing } from './day-pay.js';
+import { emptyShown, fullNow, shownNow, type Archive, type Closing } from './day-pay.js';
 import type { GivesDeps } from './gives.js';
 import { dayFailed, dayPassed } from './day-checks.js';
 import { unseenLocks } from './unseen-locks.js';
@@ -48,7 +48,12 @@ export const givesDepsOf = (network: string): GivesDeps => ({
     const a = archiveOf(network), heard = heardOn(network, day);
     for (const [pub, p] of cosignerLedger(network as Network).storageProviders) { const person = p.capacityGB > 0 ? a.personOf(pub) : undefined; if (person) yield { person, bytes: p.capacityGB * GB_BYTES, heard: heard.has(pub) }; }
   },
-  shown: () => shownNow(network, archiveOf(network)), full: () => fullNow(network),
+  shown: (day) => {
+    const a = archiveOf(network), { shown: empty, lied } = emptyShown(network, a, day), shown = new Map(shownNow(network, a));
+    for (const [person, bytes] of empty) shown.set(person, (shown.get(person) ?? 0) + bytes);
+    return { shown, lied };
+  },
+  full: () => fullNow(network),
 });
 
 export const closingOf = (network: string, me: Closing['me'], ask: Closing['ask']): Closing => ({

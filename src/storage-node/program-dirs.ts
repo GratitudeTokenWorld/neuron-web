@@ -8,6 +8,7 @@ import { TieredBackend, type RemoteStore, type TierState } from '../storage/tier
 import { ServedBlocks } from './block-store-served.js';
 import type { RangedBackend } from './block-store.js';
 import { lockDataDir } from './data-dir.js';
+import { FillerDir } from './program-filler.js';
 import { syncDir } from './journal.js';
 import { accountStartError, claimAccount, describeAccount, openAccount, pauseOf, type Account, type AccountOptions, type Pause } from './program-account.js';
 import { ConfigError } from './program-config.js';
@@ -221,7 +222,7 @@ export async function openBlocks(o: OpenBlocksOptions): Promise<ServedBlocks> {
   }
   try {
     const leased = await leasedBytes(blocks);
-    const bad = o.tier ? belowLeased(o.offerGB, leased) : offerError(o.offerGB, { free, held: await disk.bytesUsed(), leased }, o.blocksDir);
+    const bad = o.tier ? belowLeased(o.offerGB, leased) : offerError(o.offerGB, { free, held: await disk.bytesUsed() + await new FillerDir(o.blocksDir).bytes(), leased }, o.blocksDir);
     if (bad) throw new ConfigError(bad);
     await blocks.keeper.setLimit(Math.floor(o.offerGB * GB_BYTES));
     return blocks;
@@ -236,6 +237,9 @@ export async function openBlocks(o: OpenBlocksOptions): Promise<ServedBlocks> {
 export function diskPaused(free: number | undefined, paused: boolean): boolean {
   return free === undefined ? paused : free < KEEP_FREE_BYTES;
 }
+
+/** Filler gives way, 128 MB at a time and looked at every ten seconds, while the disk still has twice what pauses the node: so it pauses for filler only when something else fills the disk faster. */
+export const fillerTight = (dir: string, free = freeBytes(dir)): boolean => free !== undefined && free < 2 * KEEP_FREE_BYTES;
 
 /** Re-measures the disk under `dir` every `everyMs` and pauses or resumes `store`; returns the stop. */
 export function watchDisk(store: { paused: boolean }, dir: string, log: (m: string) => void,

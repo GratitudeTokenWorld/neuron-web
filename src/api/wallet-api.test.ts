@@ -256,7 +256,7 @@ describe('leaving', () => {
     await d.wipe();
     expect(d.listAccounts()).toEqual([]);
     expect(d.node.localKeys.size).toBe(0);
-    expect(d.node.calls).toEqual(['storage', 'files']);
+    expect(d.node.calls).toEqual(['storage', 'files', 'filler']);
     expect([...d.store.all.keys()].filter(k => /wallet|signup/.test(k))).toEqual([]);
     await expect(d.pinState(me.pub)).rejects.toMatchObject({ code: 'UNKNOWN_ACCOUNT' });
   });

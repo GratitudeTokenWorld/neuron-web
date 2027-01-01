@@ -1635,7 +1635,7 @@
       <div class="card">
         <div class="card-title">Serve Storage - Earn UNIT</div>
         <p style="color:var(--text-dim);font-size:13px;margin-bottom:16px;">
-          Give disk space to the network and keep other people's files on it. You are paid for every day a file is kept and a check finds it there. Space you offer but that nobody uses earns nothing.
+          Give disk space to the network and keep other people's files on it. You are paid for every day a file is kept and a check finds it there. Space you offer but that nobody uses earns nothing. Some of it, 11 GB at most, is filled with test data, so that others can check it is really there; files always come first.
         </p>
 
         <!-- Earning formula -->
@@ -1664,6 +1664,7 @@
               <tbody id="myProviderStatsRow"></tbody>
             </table>
           </div>
+          <p id="filledStorageStatus" style="font-size:12px;color:var(--text-dim);margin:8px 0 0;"></p>
         </div>
 
         <!-- Registration form (shown when not serving) -->
@@ -2699,6 +2700,8 @@ interface StorageOffer extends Provider {
   leaving: boolean;
   /** How large it may grow by itself, in GB. Null: it stays as it is. Known to the device that serves. */
   growToGB: number | null;
+  /** GB of it that are empty and filled, to show others that the space is there; it goes when files need the room. Null: not this device's, or it cannot be filled. */
+  filledGB: number | null;
 }
 
 interface StorageClock {

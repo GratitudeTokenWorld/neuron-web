@@ -8,8 +8,13 @@ import { mySeatsPayload, parseResult, signSeat, type CheckResult } from '../src/
 import { DAY_SLOTS, dayOf } from '../src/engine/content/checker-draw';
 import { verify } from '../src/engine/core/keys';
 import { TEST_ATTESTERS } from '../src/engine/core/test-identity';
-import type { DayCheckDeps } from '../src/network/storage/day-checks';
-import { dayAskPayload, linesOfAll, relaysDiffer, type DayShelfDeps } from '../src/network/storage/day-shelf';
+import { isFillerLie } from '../src/engine/content/filler';
+import { pieceGroups, rootOfGroups, type BlockProof } from '../src/engine/content/shelf-root';
+import type { DayCheckDeps, ToldResult } from '../src/network/storage/day-checks';
+import type { FillerKeeperDeps } from '../src/network/storage/filler-keeper';
+import { makeFiller } from '../src/network/storage/filler-maker';
+import { linesOfAll, relaysDiffer, type DayShelfDeps } from '../src/network/storage/day-shelf';
+import { dayAskPayload } from '../src/network/storage/signed-shelf';
 import type { SignedPresence } from '../src/engine/content/presence';
 import type { HeldLine } from '../src/engine/content/day-pay';
 import { lineAskPayload, type LineAsk } from '../src/network/storage/line-book';
@@ -546,7 +551,7 @@ describe('a drawn person checks holders, between complete devices', () => {
 
 describe('files nobody pays for', () => {
   it('are on a shelf of their own once a week, and each relay walks it; on other days there is none', async () => {
-    const was = { ...archive }, w = await stored(), [h] = w.held as [World['owner']], day = () => dayOf(Date.now()), on = (r: Relay) => r.pay.shelfOn(N, h.pub, day(), true);
+    const was = { ...archive }, w = await stored(), [h] = w.held as [World['owner']], day = () => dayOf(Date.now()), on = (r: Relay) => r.pay.shelfOn(N, h.pub, day(), 'free');
     try {
       let free: boolean | undefined;
       Object.assign(archive, { paysOn: () => false, freeDay: () => free });
@@ -563,14 +568,16 @@ describe('files nobody pays for', () => {
       free = true;
       await round();
       const signed = h.inner.freeShelf.signedOn(day())!;
-      expect(signed).toMatchObject({ free: true, root: { people: 1, bytes: w.bytes } });
+      expect(signed).toMatchObject({ kind: 'free', root: { people: 1, bytes: w.bytes } });
       for (const r of w.relays) expect(on(r)?.root).toEqual(signed.root);
       // A restart lays the same one again.
       const again = await w.restart(h), today = day();
       await again.inner.freeShelf.round();
       expect(again.inner.freeShelf.signedOn(today)).toEqual(signed);
+      expect(again.inner.freeShelf.shownBytes(Infinity)).toBe(h.inner.freeShelf.shownBytes(Infinity));
+      expect(h.inner.dayShelf.shownBytes(Infinity)).toBe(0);                   // free files are not counted before they are shown
       for (let i = 0; i < DAY_SLOTS - 3; i++) { await again.inner.freeCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
-      for (const r of w.relays) expect([r.own.ownPassed(N, today, h.pub, true), r.own.ownPassed(N, today, h.pub)]).toEqual([signed.root.hash, undefined]);
+      for (const r of w.relays) expect([r.own.ownPassed(N, today, h.pub, 'free'), r.own.ownPassed(N, today, h.pub)]).toEqual([signed.root.hash, undefined]);
     } finally { Object.assign(archive, was); delete (archive as { freeDay?: unknown }).freeDay; }
   }, 120_000);
 
@@ -579,12 +586,59 @@ describe('files nobody pays for', () => {
     try {
       Object.assign(archive, { paysOn: () => false, freeDay: () => true });
       await h.inner.dayShelf.round(); await h.inner.freeShelf.round();
-      const told: CheckResult[] = [], deps = (c.inner.dayChecker as unknown as { deps: DayCheckDeps }).deps, seat = (free?: true) => signSeat({ network: N, day, holder: h.pub, checker: c.pub, person: c.pub, ...(free ? { free } : {}) }, TEST_ATTESTERS[0]!);
-      Object.assign(deps, { seats: async () => [[seat(), seat(true)]], report: async (r: CheckResult) => { told.push(r); return true; }, random: () => 0 });
+      const told: CheckResult[] = [], deps = (c.inner.dayChecker as unknown as { deps: DayCheckDeps }).deps, seat = (kind?: 'free') => signSeat({ network: N, day, holder: h.pub, checker: c.pub, person: c.pub, ...(kind ? { kind } : {}) }, TEST_ATTESTERS[0]!);
+      Object.assign(deps, { seats: async () => [[seat(), seat('free')]], report: async (r: CheckResult) => { told.push(r); return true; }, random: () => 0 });
       await c.inner.dayChecker.round();
       vi.setSystemTime(Date.now() + 1);
       await c.inner.dayChecker.round();
-      expect(told.map(r => parseResult(r, N))).toMatchObject([{ verdict: 'pass', free: true, shelf: h.inner.freeShelf.signedOn(day)!.root.hash }]);       // there is no paid one to walk
+      expect(told.map(r => parseResult(r, N))).toMatchObject([{ verdict: 'pass', kind: 'free', shelf: h.inner.freeShelf.signedOn(day)!.root.hash }]);       // there is no paid one to walk
     } finally { Object.assign(archive, was); delete (archive as { freeDay?: unknown }).freeDay; }
+  }, 120_000);
+});
+
+describe('empty space', () => {
+  it('a device fills it, each relay and a drawn person walk it, and filler that is none is told with its proof', async () => {
+    const w = await stored(), [h, c] = w.held as [World['owner'], World['owner']], day = dayOf(Date.now()), blocks = new Map<string, Uint8Array>(), keeper = h.inner.filler;
+    Object.assign((keeper as unknown as { deps: FillerKeeperDeps }).deps, {
+      room: async () => ({ aim: 2, most: 2 }), make: makeFiller,
+      files: { list: async () => [...blocks.keys()], read: async (n: string, a: number, b: number) => blocks.get(n)?.slice(a, b) ?? null, write: async (n: string, b: Uint8Array) => { blocks.set(n, b); }, drop: async (n: string) => { blocks.delete(n); } },
+    });
+    await keeper.fill();
+    await keeper.round();
+    const signed = keeper.signedOn(day)!;
+    expect(signed).toMatchObject({ kind: 'filler', root: { people: 1, bytes: 16 * 1024 ** 2 } });
+    for (const r of w.relays) expect(r.pay.shelfOn(N, h.pub, day, 'filler')?.root).toEqual(signed.root);
+    for (let i = 0; i < DAY_SLOTS - 3; i++) { await h.inner.fillerCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
+    for (const r of w.relays) expect([r.own.ownPassed(N, day, h.pub, 'filler'), r.own.ownPassed(N, day, h.pub)]).toEqual([signed.root.hash, undefined]);
+
+    // The next day its blocks are others', which cost nothing to make.
+    w.midnight();
+    const today = dayOf(Date.now()), { have } = keeper as unknown as { have: Map<number, string> };
+    for (const [name, b] of blocks) {
+      const other = b.slice().reverse();
+      blocks.set(name, other);
+      have.set(Number(name.slice(-6)), rootOfGroups(pieceGroups(other)));
+      await h.store.notes.write('filler', name, pieceGroups(other));
+    }
+    await keeper.round();
+    const told: ToldResult[] = [], deps = (c.inner.dayChecker as unknown as { deps: DayCheckDeps }).deps;
+    const seat = signSeat({ network: N, day: today, holder: h.pub, checker: c.pub, person: c.pub, kind: 'filler' }, TEST_ATTESTERS[0]!);
+    Object.assign(deps, { seats: async () => [[seat]], report: async (r: ToldResult) => { told.push(r); return true; }, random: () => 0 });
+    const again = deps.memory.get('neuronchain_day_checks'), ask = deps.store.askWalk;
+    // Hung up on: the holder heard the knock, so there is no second try that day.
+    deps.store.askWalk = async () => { throw new Error('hung up'); };
+    await c.inner.dayChecker.round();
+    vi.setSystemTime(Date.now() + 1);
+    await c.inner.dayChecker.round();
+    deps.store.askWalk = ask;
+    await c.inner.dayChecker.round();
+    expect(told).toEqual([]);
+    deps.memory.set('neuronchain_day_checks', again ?? 'null');
+    await c.inner.dayChecker.round();
+    vi.setSystemTime(Date.now() + 1);
+    await c.inner.dayChecker.round();
+    const proof = told[0]?.lie;
+    expect(parseResult(told[0], N)).toMatchObject({ kind: 'filler', verdict: 'fail', shelf: keeper.signedOn(today)!.root.hash });
+    expect(await isFillerLie(N, h.pub, keeper.signedOn(today)!.root, JSON.parse(JSON.stringify(proof)) as BlockProof, async () => {})).toBe(true);
   }, 120_000);
 });

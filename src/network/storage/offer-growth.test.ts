@@ -52,6 +52,6 @@ describe('on a device', () => {
     sm.setPaused(undefined);
     expect(await sm.outgrown()).toBeDefined();
     d!.store.onDiskFull!();
-    expect([await sm.outgrown(), sm.growth.limitOf(d!.pub)]).toEqual([undefined, undefined]);
+    await vi.waitFor(async () => { expect([await sm.outgrown(), sm.growth.limitOf(d!.pub)]).toEqual([undefined, undefined]); });   // filler is asked to give way first
   }, 60_000);
 });

@@ -35,6 +35,8 @@ import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './s
 import { piecesRootOf } from './smoke/pieces';
 import { ReadCache } from './smoke/read-cache';
 import { LINE_BODY_MAX } from './storage/line-book';
+import type { FillerFiles } from './storage/filler-files';
+import { OpfsFiller } from './storage/filler-opfs';
 import { localShelfWord, shelfAnswerer, SHELF_WAIT_MS, SHELF_WORD, shelfWords, type ShelfQuestion } from './smoke/shelf';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils';
 import { MAX_WALK_BYTES } from '../engine/content/day-check';
@@ -54,6 +56,8 @@ export interface SmokeStoreOptions {
   blocks?: LocalBlocks;
   /** The record files; default the browser's IndexedDB. Given, `blocks` must be too. */
   records?: RecordFs;
+  /** Where filler goes (storage/filler-files.ts). Left out with `blocks` given: nowhere. */
+  filler?: FillerFiles;
 }
 export { STREAM_CHUNK_SIZE };
 export { stunServersFromBootstrap, setTurnCredentialBases } from './smoke/ice';
@@ -137,7 +141,7 @@ function observe(fn: () => void): void {
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
-const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces', 'unlisted', 'reads'] as const;
+const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces', 'unlisted', 'reads', 'filler'] as const;
 type NoteDir = typeof NOTE_DIRS[number];
 
 /** What a holder answered in a timed check (smoke/timed.ts), not judged yet. */
@@ -204,6 +208,8 @@ export class SmokeStore {
 
   /** Every block's bytes: the browser's two stores, or a server's disk. */
   private readonly blocks: LocalBlocks;
+  /** Undefined: this node has no place for filler. */
+  readonly filler?: FillerFiles;
 
   /** Set by StorageManager: files this node lost custody of on its own (a server's eviction or lost disk). */
   get onCustodyLost(): ((files: string[]) => void) | undefined { return this.lostListener; }
@@ -224,6 +230,8 @@ export class SmokeStore {
   isOwnBlock?: (cid: string) => boolean;
   /** The browser refused a write because there is no more room for this app. A server has its own limit (`blocks`). */
   onDiskFull?: () => void;
+  /** Set by StorageManager: the disk is full and a file needs room. True: some filler went (storage/filler-keeper.ts). */
+  giveWay?: () => Promise<boolean>;
   /** What is here only because it was opened (smoke/read-cache.ts). A server's disk orders its own spares. */
   private readonly reads = new ReadCache({
     notes: { list: d => this.notes.list(d), read: (d, c) => this.notes.read(d, c), write: (d, c, b) => this.notes.write(d, c, b), drop: (d, c) => this.notes.drop(d, c) },
@@ -238,7 +246,7 @@ export class SmokeStore {
     try { await this.blocks.write(cid, data, place, own); } catch (e) {
       if (!this.keepsReads || e instanceof BlockRefusedError) throw e;
       let why = e;
-      if (await this.reads.free(data.byteLength)) try { await this.blocks.write(cid, data, place, own); return; } catch (again) { why = again; }
+      if ((isDiskFull(e) && await this.giveWay?.()) || await this.reads.free(data.byteLength)) try { await this.blocks.write(cid, data, place, own); return; } catch (again) { why = again; }
       if (isDiskFull(why)) this.onDiskFull?.();
       throw why;
     }
@@ -252,6 +260,7 @@ export class SmokeStore {
     if (o.records && !o.blocks) throw new Error('SmokeStore: records given without blocks');
     this.hubUrl = o.hubUrl ?? SmokeStore.defaultHubUrl();
     this.records = o.records;
+    this.filler = o.filler ?? (o.blocks ? undefined : new OpfsFiller());
     this.blocks = o.blocks ?? new BrowserBlocks({
       fs: () => this.fs as FileSystem.FileSystem, opfs: () => this.opfs, write: (p, d) => this.writes.write(p, d),
     });
@@ -1566,6 +1575,7 @@ export class SmokeStore {
         for (const name of names) await this.fs.delete(`${dir}/${name}`).catch(() => {});
       } catch { /* dir may not exist */ }
     }
+    for (const name of await this.filler?.list() ?? []) await this.filler!.drop(name);
     await this.blocks.clear();
     this.reads.reset();
   }

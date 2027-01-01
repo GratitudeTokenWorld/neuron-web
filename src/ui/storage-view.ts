@@ -43,6 +43,9 @@ export function deviceSpaceText(s: { kept: boolean | null; fullAtGB: number | nu
 }
 
 /** Beside an offer: may it grow by itself? */
+/** Nothing while none is filled. */
+export const filledText = (filledGB: number | null): string =>
+  (filledGB ? `${filledGB.toFixed(1)} GB of your empty space is filled with test data, so that others can check it is really there. It makes room by itself when files come.` : '');
 export const growthText = (growToGB: number | null): string =>
   (growToGB === null ? 'This offer stays as large as it is. Give a second number to let it grow when it is nearly full.' : `When this offer is nearly full it grows by itself, up to ${growToGB} GB.`);
 

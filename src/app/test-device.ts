@@ -27,7 +27,7 @@ export function testNode(relays = testRelays()) {
       clearAll: vi.fn(async (_operator?: unknown) => false),
     },
     store: { isStarted: () => running, clearAllContent: async () => { calls.push('files'); } },
-    storage: { resetState: () => { calls.push('storage'); }, reclaimLapsedLeases: async () => {}, pruneForeignFileIndex: async () => {} },
+    storage: { resetState: () => { calls.push('storage'); }, forgetFiller: async () => { calls.push('filler'); }, reclaimLapsedLeases: async () => {}, pruneForeignFileIndex: async () => {} },
     start: async () => { running = true; }, stop: async () => { running = false; },
     addLocalKey: (pub: string, k: unknown) => { localKeys.set(pub, k); },
     submitBlock: vi.fn(async (b: Parameters<typeof ledger.addBlock>[0]) => ledger.addBlock(b)),

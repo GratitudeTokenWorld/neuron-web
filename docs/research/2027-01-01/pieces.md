@@ -1,6 +1,7 @@
 # Pieces in place of ten whole copies: a design
 
-> **Status 2027-01-01: a design, nothing built.** It works out D36 (5) ([more-space.md](more-space.md)). Numbers: [`erasure_bench.mts`](erasure_bench.mts) (about half a minute).
+> **Status 2027-01-01, evening:** wanted (DECISIONS), without a month of measuring first. Built: the code itself (`engine/content/slices.ts`; a piece of this text is a *slice* there) and a simulation of a whole
+> network (§9), which replaces points 3 and 4 of the recommendation and all of §6 as the condition. It works out D36 (5) ([more-space.md](more-space.md)). Numbers: [`erasure_bench.mts`](erasure_bench.mts) (about half a minute).
 > MEASURED = run on this laptop or in an earlier test here. DERIVED = calculated. ASSUMED = not known. How much of the time real devices are there is ASSUMED everywhere.
 
 ## Recommendation
@@ -246,3 +247,23 @@ Reed-Solomon in plain TypeScript, 64 MB in parts of 8 MB, one thread, this lapto
 3. Manifest, holders with numbers, reading from ten. 4. Checks, watch, stand-ins. 5. Price and free space: **the reset**. 6. New files first; old ones change over later.
 
 The circle of holders (§4) and the 48 bits (§6) are worth building before all this, for they help with copies too.
+
+## 9. A whole network in a simulation (2027-01-01, evening)
+
+`engine/sim/slices-network.ts`: people of four kinds (servers, computers left on, computers used in the evening, phones), files given out and made again by the app's own numbers, 10 % of the people replaced
+each month, a fifth of them cut off for 30 hours. DERIVED; how much people are on is ASSUMED.
+
+| 400 people, 28 to 80 % on in the middle | ten copies | 10 of 50 |
+|---|---|---|
+| Room taken, for each byte of a file | 11 to 16 | 5.1 to 5.4 |
+| Half hours in which a file could not be read, also while a fifth was cut off | none | none |
+| Files lost | none | none |
+| Sent a day for repair, for each byte | 0.10 to 0.29 | 0.06 to 0.07 |
+
+- **Copies take more than ten times the room** where many are on only in the evening: who is silent for twelve hours is replaced, and comes back with what they kept.
+- **Both are safer than §1 says.** That table asks how ten or fifty people drawn once would do. In a network that replaces who is silent, files end up at those who are on, within days.
+- **Pieces need steady people, not many people.** Given only to people who were on for 60 % of the last week, they need some **80** of those. With 40, files are made again all day and the repair takes up to 24 times the file's size a day;
+  given to anybody in a network of 60, half the files could not be read during the cut.
+
+So nothing need be measured for a month. The condition is a number the relays can count every day from the signs of life they keep anyway: **how many people were on for 60 % of the last week.** From 80 on new files go out in pieces,
+below that as whole copies, and the network finds its way by itself in both directions. And repair must not read a file again when nobody can take what it would make.

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { generateKeyPair } from '../core/keys.js';
-import { FILLER_BYTES, FILLER_MOST, fillerBlock, fillerBlocks, fillerLie, fillerName, fillerShelf, fillerWalkError } from './filler.js';
+import { FILLER_BYTES, FILLER_MOST, fillerBlock, fillerBlocks, fillerLie, isFillerLie, fillerName, fillerShelf, fillerWalkError } from './filler.js';
 import { piecePath, piecesRoot, Shelf, type WalkStep } from './shelf-root.js';
 
 const rest = async (): Promise<void> => {}, NET = 'testnet', me = generateKeyPair().pub, other = generateKeyPair().pub;
@@ -36,7 +36,7 @@ describe('a shelf of filler', () => {
     const shelf = fillerShelf(me, roots), { hash, steps } = await walked(shelf, cid => blocks[indexOf(cid)]!);
     expect(fillerBlocks(shelf.root)).toBe(N);
     expect(fillerWalkError(me, shelf.root, 'n', hash, steps)).toBeNull();
-    expect(await fillerLie(NET, me, steps, () => 0.5, rest, P)).toBeNull();
+    expect(await fillerLie(NET, me, shelf.root, steps, () => 0.5, rest, P)).toBeNull();
   }, 20_000);
 
   it('bytes of the holder\'s own choice fail at once: each piece is under the signed root', async () => {
@@ -50,8 +50,14 @@ describe('a shelf of filler', () => {
     const { hash, steps } = await walked(shelf, cid => has[indexOf(cid)]!);
     expect(fillerWalkError(me, shelf.root, 'n', hash, steps)).toBeNull();
     const at = (i: number): number => steps.findIndex(s => s.block.startsWith(fillerName(i))) / steps.length + 0.001;
-    expect(await fillerLie(NET, me, steps, () => at(2), rest, P)).toMatch(/filler 2/);
-    expect(await fillerLie(NET, me, steps, () => at(1), rest, P)).toBeNull();
+    const proof = (await fillerLie(NET, me, shelf.root, steps, () => at(2), rest, P))!, sent = JSON.parse(JSON.stringify(proof)) as typeof proof;
+    expect(sent.block).toMatch(/^filler000002/);
+    expect(await fillerLie(NET, me, shelf.root, steps, () => at(1), rest, P)).toBeNull();
+    // Whoever has the signed root sees it too; of an honest shelf, or with a proof bent to look like one, nothing is shown.
+    expect(await isFillerLie(NET, me, shelf.root, sent, rest, P)).toBe(true);
+    expect(await isFillerLie(NET, me, fillerShelf(me, roots).root, sent, rest, P)).toBe(false);
+    expect(await isFillerLie(NET, me, shelf.root, { ...sent, block: `${fillerName(1)}.${piecesRoot(made)}` }, rest, P)).toBe(false);
+    for (const bad of [null, {}, { ...sent, owners: null }, { ...sent, blockProof: 5 }]) expect(await isFillerLie(NET, me, shelf.root, bad as never, rest, P)).toBe(false);
   }, 20_000);
 
   it('the same block on the shelf many times, and another holder\'s filler, are no filler', async () => {
@@ -59,6 +65,7 @@ describe('a shelf of filler', () => {
     const copies = new Shelf([{ person: 'filler', owner: me, commit: '0'.repeat(64), blocks: Array.from({ length: N }, (_, i) => ({ cid: fillerName(i * 3), size: FILLER_BYTES, pieces: roots[0]! })) }]);
     const a = await walked(copies, () => blocks[0]!);
     expect(fillerWalkError(me, copies.root, 'n', a.hash, a.steps)).toMatch(/wrong place/);
+    expect(await isFillerLie(NET, me, copies.root, a.steps.find(s => s.block.startsWith(fillerName(3)))!, rest, P)).toBe(true);
     const shelf = fillerShelf(other, roots), b = await walked(shelf, cid => blocks[indexOf(cid)]!);
     expect(fillerWalkError(me, shelf.root, 'n', b.hash, b.steps)).toMatch(/not filler/);
   }, 20_000);

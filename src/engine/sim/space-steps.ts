@@ -8,9 +8,13 @@
  * Left out, and so ASSUMED not to matter for the comparison: distance, turns (content/intake.ts), devices that are away for a while, one person's several devices.
  */
 import { fullOf } from '../content/day-pay.js';
-import { GIVES_GB, givesEnough, JUDGED_FROM, NEW_DAYS, NOTICE_DAYS, SHORT_DAYS } from '../content/gives.js';
+import { GIVES_GB, NEW_DAYS, NOTICE_DAYS, SHORT_DAYS } from '../content/gives.js';
 import { BELIEVED_GB, BELIEVED_TIMES } from '../content/intake.js';
 import { GB_BYTES } from '../content/storage-price.js';
+
+/** The rule as it was while empty space could not be shown, until 2027-01-01: judged only from this fill on, by what 12.5 GB would hold then. Now filler.ts shows it. */
+export const JUDGED_FROM = 0.8;
+export const givesEnough = (shownGB: number, full: number, part: number): boolean => shownGB >= part * full * GIVES_GB;
 
 const COPIES = 10;
 /** What a device nobody knows yet is believed to have. */

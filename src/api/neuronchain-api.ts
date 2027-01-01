@@ -127,6 +127,8 @@ export interface StorageOffer extends Provider {
   leaving: boolean;
   /** How large it may grow by itself, in GB. Null: it stays as it is. Known to the device that serves. */
   growToGB: number | null;
+  /** GB of it that are empty and filled, to show others that the space is there; it goes when files need the room. Null: not this device's, or it cannot be filled. */
+  filledGB: number | null;
 }
 export interface StorageClock {
   /** 'normal', or a faster one in development; all devices must have the same. */
@@ -448,7 +450,7 @@ export class NeuronChainAPI {
   /** What an account offers. Null: nothing, as far as this device knows. */
   getStorageOffer(account: string): StorageOffer | null {
     const { ledger, storage } = this.node, p = ledger.storageProviders.get(account);
-    return p && p.capacityGB > 0 ? { ...this.provider(p), onThisDevice: !storage.registeredOnAnotherDevice(account), leaving: storage.leavingAs(account), growToGB: storage.growth.limitOf(account) ?? null } : null;
+    return p && p.capacityGB > 0 ? { ...this.provider(p), onThisDevice: !storage.registeredOnAnotherDevice(account), leaving: storage.leavingAs(account), growToGB: storage.growth.limitOf(account) ?? null, filledGB: storage.filledGB(account) } : null;
   }
   /** Providers this device knows, best first. `live`: only those seen serving now, the ones that count as copies. */
   listStorageProviders(o: { live?: boolean; limit?: number } = {}): Provider[] {

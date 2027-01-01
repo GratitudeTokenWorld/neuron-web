@@ -83,7 +83,7 @@ export interface ShelfPost { shelf: DayShelf; salt: string; lines: Array<[owner:
 /** `holder` is taken from the post: its signature is under the root. */
 export function parseShelfPost(raw: unknown, network: string, day: number): ShelfPost | null {
   const p = raw as ShelfPost | null;
-  if (!p || typeof p.salt !== 'string' || !SALT.test(p.salt) || !Array.isArray(p.lines) || p.lines.length === 0 || p.lines.length > MAX_SHELF_LINES) return null;
+  if (!p || typeof p.salt !== 'string' || !SALT.test(p.salt) || !Array.isArray(p.lines) || (p.lines.length === 0) !== (p.shelf?.kind === 'filler') || p.lines.length > MAX_SHELF_LINES) return null;
   if (!p.lines.every(l => Array.isArray(l) && l.length === 3 && isKey(l[0]) && isPart(l[1]) && isCount(l[2])) || !rising(p.lines, l => `${l[0]}.${l[1]}`)) return null;
   if (!isKey(p.shelf?.holder)) return null;
   const shelf = parseDayShelf(p.shelf, network, day, p.shelf.holder);
