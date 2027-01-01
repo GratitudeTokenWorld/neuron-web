@@ -1,6 +1,6 @@
 # Labels for moderation: people say what they saw, everybody filters for themselves
 
-> **Status 2027-01-01: research, nothing built, nothing decided.** Asked for in DECISIONS 2026-12-20 (evening); it answers ARCHITECTURE §14.4 and R11.
+> **Status 2027-01-01: decided that evening (DECISIONS), with scam and fake added to the three labels.** Asked for in DECISIONS 2026-12-20 (evening); it answers ARCHITECTURE §14.4 and R11.
 > MEASURED = counted by somebody, source linked. ASSUMED = our guess. DERIVED = calculated from the two.
 
 ## 0. In short

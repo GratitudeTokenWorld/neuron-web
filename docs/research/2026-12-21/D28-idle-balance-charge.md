@@ -1,5 +1,7 @@
 # D28 — The idle-balance charge ("the 2M rule")
 
+> **Ended 2027-01-01: there will be no such charge** ("I want the tax system gone", DECISIONS). The model is no longer in the code; it was last at `1e5d49e`.
+>
 > **Status, 2026-12-21.** Research for Lucian. **Nothing here is decided and
 > nothing is built.** Code read at `228ec46`. No production path, consensus rule
 > or relay file was changed. Sim: `src/engine/sim/idle-charge.ts`

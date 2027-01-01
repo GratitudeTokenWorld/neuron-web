@@ -1,6 +1,6 @@
 # One person, several devices: what is missing, and how others do it
 
-> **Status 2027-01-01: research, nothing decided, nothing built.** Answers "multi-device custody: how do others do it?" (DECISIONS 2026-12-20, evening) and R12.
+> **Status 2027-01-01: decided that evening: private files stay on their device, the rest is not taken up (DECISIONS).** Answers "multi-device custody: how do others do it?" (DECISIONS 2026-12-20, evening) and R12.
 > Gaps were found by reading the code at `45706ca`; nothing was run. Every number is marked MEASURED, ASSUMED or DERIVED.
 
 **In short.** Adding and cutting off a device works. Three things do not: a device's private files open only on that device, and are lost with it; the main key cannot be changed if it is stolen; a person's devices look like separate people with separate money. Build a shared file key first, then a way to keep the main key off the phone.
