@@ -87,7 +87,7 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**Rebuilt 2027-01-01** by the checklist below (@@VERIFIED@@). The three before them were deleted that night at 03:08 by the two-hour rule,
+**Rebuilt 2027-01-01** by the checklist below (relay program and app at `bccd351`; 136 checks and `backfill-smoke` passed, served files compared, all three judge). The three before them were deleted that night at 03:08 by the two-hour rule,
 last at `907e74a`, generation 11; they held only the probes' own records, and nothing was copied. Their story, for the record:
 
 Rebuilt 2026-12-28 by the checklist below, at `2add68b`, on a fresh network at generation 10; wiped to **generation 11** on 2026-12-29 with storage pay, same boxes and keys (DECISIONS). The pair
