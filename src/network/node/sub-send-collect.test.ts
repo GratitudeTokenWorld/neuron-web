@@ -9,6 +9,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
  */
 const relay = vi.hoisted(() => ({ ledger: null as null | import('../../ledger/engine-ledger').EngineLedger, proofsAsked: 0 }));
 vi.mock('../account-resolver', () => ({
+  SENDS_NAMED_MAX: 50,
   fetchPendingSends: async (_bases: string[], pub: string) => {
     const l = relay.ledger!;
     return {

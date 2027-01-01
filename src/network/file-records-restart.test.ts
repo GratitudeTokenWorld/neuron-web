@@ -30,7 +30,7 @@ vi.mock('./account-resolver', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./account-resolver')>()),
   fetchFileRecords: async (...a: unknown[]) => h.fileRecords ? h.fileRecords()
     : (await importOriginal<typeof import('./account-resolver')>()).fetchFileRecords(...a as Parameters<typeof import('./account-resolver').fetchFileRecords>),
-  fetchProviders: async () => [], fetchPendingSends: async () => ({ headIndex: -1, sends: [] }),
+  fetchProviders: async () => [], SENDS_NAMED_MAX: 50, fetchPendingSends: async () => ({ headIndex: -1, sends: [] }),
   fetchHeadProof: async () => null, fetchMintProof: async () => null,
   fetchCheckpointStart: async () => null, fetchEarlierBlock: async () => null,
 }));

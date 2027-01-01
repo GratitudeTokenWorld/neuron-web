@@ -2909,6 +2909,11 @@ list was empty there and a lost phone could not be cut off. `/pending-sends`, as
 the account's devices; each is fetched (`/providers?pub=`) and taken only if the owner's own key signed it. A relay
 can leave one out (all are asked); it cannot add one.
 
+**A device's private files are its own** (found 2027-01-01, open). They are encrypted under the key of the account that stored them
+(`core/crypto.ts` → `deriveContentKey`), and a device's key has no recovery blob. So the person's other devices cannot open them, and
+they are lost with the device; revoking it brings back its balance and NFTs only. The app says so where a device is added and where a
+file is stored. The way out, one file key sealed to each device, awaits Lucian (PROPOSALS D38).
+
 ### 10.8 Apps and the signer (built 2026-12-29)
 
 Somebody else's app uses an account in one of two ways, and holds the person's key in neither. What each call does: [API.md](API.md); why it is so, and what is left out:
@@ -3041,16 +3046,21 @@ The measured property is the asymmetry: doubling the admission rate doubles the
 cost, multiplying the audience by 10⁶ changes it by zero.
 
 **2. The archive's pending-send index is the O(senders) structure.** The client
-is fine; the relay is not, and this is where the cost actually lands. *(Not
-built: `/pending-sends` (`findPendingSends`) has been indexed per recipient since
-2026-12-19, but its answer is every send ever addressed to the account, uncapped
-— S5.)* It needs a per-recipient cap — but **a
+is fine; the relay is not, and this is where the cost actually lands. It needs
+a per-recipient cap — but **a
 bare cap is itself the attack**: with 1,000 slots, 1,000 dust sends from one
 account evict every real pending payment. The cap must therefore carry a
 **per-sender share**, which prices eviction in *identities* rather than in
-messages: at 1,000 slots and 4 per sender, flooding costs 250 identities, and an
-identity costs a nullifier — i.e. a human. That is the one Sybil price this
+messages: an identity costs a nullifier — i.e. a human. That is the one Sybil price this
 system charges, and here it is doing real work.
+
+**Built 2027-01-01** (`findPendingSends`, `EngineRowStore.unclaimed`). Until then the answer was every send ever
+addressed to the account, asked each minute by every open app, so it only grew. Now a relay lists what the account's own
+archived chain has not claimed, at most 200 (`MAX_PENDING_SENDS`): when there are more, each *person* (a main and its
+devices) gets one turn before anybody gets a second, so a flood from one leaves everybody else's payments listed, and a
+lone sender may fill the answer. With more than 200 people waiting, each look shows others. What was claimed is asked for
+by name (`of=`, 50 a time): a recovered device holds receives whose sends it has not seen, and needs the sender to have
+the credit shown (D16). Tests: `relay/pending-sends.test.ts`.
 
 Eviction is also **recoverable rather than destructive**: the sender still holds
 the block and can re-present it through `GET /head-proof`. The index is a
@@ -3172,7 +3182,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 |---|---|---|---|
 | S2 | **The settlement burn was taken as given.** A settle block's `storedBytes` — the figure the storage burn was computed from — was accepted as the provider stated it. | **GONE 2026-12-29** with the settle block and pay per read (HISTORY.md §5.2) | `ledger/engine/block-rules.test.ts` (a block of that type is refused) |
 | S4 | **The credit bounds hold for honest readers only.** The credit window / one-paid-read-per-file rule is applied reader-side (`READ_CREDIT_IS_APPLIED_READER_SIDE`), so a colluding reader simply does not apply it. The second bound, sampled custody, is unwired: `selectChallenges` has no runtime caller and settlement never consults custody. And the distinct-reader floor (`MIN_DISTINCT_READERS` = 3) counts reader KEYS, because `distinctHumans` (`engine/core/sub-accounts.ts`) has no caller — three fresh keys pass it. | **GONE 2026-12-29** with the settle block and pay per read (HISTORY.md §5.2) | `ledger/engine/block-rules.test.ts` (a block of that type is refused) |
-| S5 | **Global topics survive, including one regression.** Presence beacons rode the GLOBAL storage/receipts topic, and clients subscribed to storage requests, `files`, `lockouts` and `peer-addrs`. **The topic half is FIXED 2026-12-19 (D8,** `3f867ab` … `d4aa3c1`, follow-ups to `1ac267b`**)**: a client subscribes at start to `generation` and `relays` only; presence is asked of relays (`GET /presence`), storage requests and receipts go point to point (§6.1). Still open: on the relay, `/pending-sends` (`findPendingSends`) is indexed per recipient since 2026-12-19 but answers every send ever addressed to the account, uncapped, and the per-sender-share cap specified in §11.1 is not built. | **open** — the relay half (`/pending-sends`) | `src/network/p2p/topics.ts`, `src/network/storage-manager.ts`, `relay/block-queries.ts` |
+| S5 | **Global topics survive, including one regression.** Presence beacons rode the GLOBAL storage/receipts topic, and clients subscribed to storage requests, `files`, `lockouts` and `peer-addrs`. **The topic half is FIXED 2026-12-19 (D8,** `3f867ab` … `d4aa3c1`, follow-ups to `1ac267b`**)**: a client subscribes at start to `generation` and `relays` only; presence is asked of relays (`GET /presence`), storage requests and receipts go point to point (§6.1). **The relay half is FIXED 2027-01-01**: `/pending-sends` lists unclaimed sends only, at most 200, each person one turn before anybody's second (§11.1). | **FIXED 2027-01-01** | `src/network/p2p/topics.ts`, `src/network/storage-manager.ts`, `relay/block-queries.ts` |
 | S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleDeliveredReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. *Whose* testimony counts was the open half: closed 2026-12-19 by D7 (S11) — a receipt is only a nomination. | `src/network/storage-manager.ts` |
 | S3 | **`STORAGE_TIMING` was unguarded**: `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. | **FIXED 2026-09-23** — honoured only under `vite serve`, like `TEST_FACE` | `vite.config.ts` |
 | S16 | **`REQUIRED_ATTESTERS` / `LOCAL_ONLY` were honoured in a build** — either lowered a built bundle's attester quorum to 1. Same class as S3. | **FIXED 2026-10-17** — `requiredAttesters()`: a build never requires fewer than 2; only the dev server may go lower | `vite.config.ts` |
@@ -3271,8 +3281,8 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | R8 | **Failure-domain inference has residual gaps.** Correlated downtime is evidence and not proof — equally consistent with one datacentre, one ISP, or one bad afternoon. It needs time to accumulate, so a fleet of fresh identities is indistinguishable from a fleet of fresh honest nodes until they have failed a few times. And an attacker able to DoS two honest holders simultaneously can make them *look* correlated and steer placement away from both: a sustained attack that degrades placement without stealing anything — a poor trade for them, but a real capability. | recorded, not solved | `engine/content/failure-domain.ts` |
 | R9 | **The opportunistic cache hit rate has never been measured**, and every replication policy depends on caches absorbing 84–95% of reads on hot content. Holder serving capacity is assumed too, and Principle 1 guarantees a long low tail of small devices. **Both must be measured before the curve is tuned further.** | **open** — unmeasured. As wired it is close to nil at scale: a reader cannot find another reader (S63), and a file's known holders fill all 8 places | §8.3, `sim/demand-replication.ts` |
 | R10 | **A settlement whose burn exceeded its mint was refused, and the burn was never charged**; an account that never registered as a provider never burned (`sim/storage-burn.ts`: 10 years of a 50 GB uploader collected 0%). | **GONE 2026-12-29** with the settle block and pay per read (HISTORY.md §5.2) | `ledger/engine/block-rules.test.ts` (a block of that type is refused) |
-| R11 | **Moderation is undecided** (§14.4). | **open** — undecided | §14.4 |
-| R12 | **Multi-device custody's open question** — a pseudonymous device-group tag — awaits Lucian's call (§14.3). | **open** — decision | §14.3 |
+| R11 | **Moderation is undecided** (§14.4). | **open** — researched 2027-01-01, PROPOSALS D37 | §14.4 |
+| R12 | **Multi-device custody's open question** — a pseudonymous device-group tag — awaits Lucian's call (§14.3). | **open** — decision; research of 2027-01-01 advises closing it, PROPOSALS D38 | §14.3 |
 | R13 | **Browser-to-browser custody failed for the session after one lost negotiation, and owners forgot holders they had just observed.** Gossip reorders one sender's WebRTC signals (concurrent validation, IHAVE/IWANT), so a candidate overtook its description and was dropped; with both sides' candidates lost ICE never started, and smoke keeps a failed `RTCPeerConnection` until a reload, so every later push, pull, probe and custody proof between that pair timed out. Every block push had also failed on its body type. And discovery replaced its provider set with each 20-record salted page, so past 20 registrations an admitted holder fell out of the page, read as not live, and repair dropped it. MEASURED in T9 traces (2026-12-20), the causes of T9's 2/4–3/4 runs since D8 | **FIXED 2026-12-20** — signals carry a sender sequence and are handed on in it (gap wait `SIGNAL_GAP_MS`, held signals capped); a peer whose dials open no channel across two dial windows has its connection dropped and renegotiated; pushes send a `Uint8Array`, and block writes are serialised per path; discovery keeps a provider whose lease is live until it lapses; a read's custody stage joins the mesh fetches still in flight instead of abandoning them at the 1.5 s mesh deadline, which a fresh dial (1.6–2.7 s MEASURED) overran (SCREENING.md §22). **Residual:** a lost signal still costs that dial; `SIGNAL_GAP_MS` is ASSUMED; `MAX_PUSH_BYTES`' "measured" limit was this bug and is unmeasured. *A provider first seen in no page was never selected* — the relay's ring held every browser that ever registered (89 on the local dev relay, 64 of them without an archived open), so a fresh provider missed most 20-slot pages: **FIXED 2026-12-20**, pages list only providers with an archived open and a beacon heard within `DISCOVERY_LISTED_MS`, and the presence sweep is the ring's remover (§8.4; regression test `routes-archive.test.ts` → "a fresh provider is on its FIRST page…", fails on the old ring) | `src/network/smoke/hubs.ts`, `src/network/smoke/dial-health.ts`, `SmokeStore.peerFetch`, `src/network/smoke/path-writes.ts`, `ProviderLedger.setDiscovered`, `fetchInStages` |
 
 ---
@@ -3454,7 +3464,6 @@ to appeal to.
 
 - **Provider-record backfill** between relays — the remaining discovery store
   that does not heal (§6.3 lists the others not backfilled).
-- **Per-sender-share cap** on the archive's pending-send index (§11.1, S5).
 - **Adaptive rate limits and gossip compression** (§6.2); **relay federation at
   runtime** (`RelayDirectory` has no caller, §6.2).
 - **A live sustained load test** at target write rates with the invariant intact

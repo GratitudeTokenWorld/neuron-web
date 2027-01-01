@@ -165,13 +165,27 @@ export function buildEarlierAnswer(store: EngineRowStore, network: string, hash:
 export interface PendingSend { sender: string; blockHash: string; shard: number; type: string }
 
 /**
- * Offline-transfer discovery: which send / nft-send blocks address `pub`, and
- * the asker's archived head (claiming on a local head behind it forks the
- * claimant's own chain into self-signed equivocation evidence).
+ * Unclaimed sends in one answer. Every open app asks each minute, so what it cannot claim is sent again each minute: 230 bytes each, 46 KB a
+ * relay at most (DERIVED). About what an app claims in that minute, one proof after the other (ASSUMED 0.3 s).
  */
-export function findPendingSends(store: EngineRowStore, network: string, pub: string) {
-  const sends: PendingSend[] = store.inbound(network, pub)
-    .map(r => ({ sender: r.accountId, blockHash: r.hash, shard: r.shard, type: r.type as string }));
+export const MAX_PENDING_SENDS = 200;
+/** Sends an asker may name (account-resolver.ts → SENDS_NAMED_MAX). */
+export const MAX_SENDS_NAMED = 50;
+
+/**
+ * Offline-transfer discovery: which send / nft-send blocks address `pub` and wait to be claimed, and
+ * the asker's archived head (claiming on a local head behind it forks the
+ * claimant's own chain into self-signed equivocation evidence). `named`: claimed ones a recovered
+ * device still needs the sender of, to have their credit shown (D16).
+ */
+export function findPendingSends(store: EngineRowStore, network: string, pub: string,
+  o: { named?: readonly string[]; closed?: (hash: string) => boolean; rootOf?: (pub: string) => string; max?: number } = {}) {
+  const rows = new Map(store.unclaimed(network, pub, o.max ?? MAX_PENDING_SENDS, o.closed, o.rootOf).map(r => [r.hash, r]));
+  for (const hash of (o.named ?? []).slice(0, MAX_SENDS_NAMED)) {
+    const r = store.byHash(network, hash);
+    if (r && (r.type === 'send' || r.type === 'nft-send') && r.recipient === pub && !o.closed?.(hash)) rows.set(hash, r);
+  }
+  const sends: PendingSend[] = [...rows.values()].map(r => ({ sender: r.accountId, blockHash: r.hash, shard: r.shard, type: r.type as string }));
   return { headIndex: store.head(network, pub), sends };
 }
 

@@ -5,7 +5,7 @@ moves to [DECISIONS.md](DECISIONS.md) and its entry here shrinks to one line.
 Code that exists is not a decision. Re-checked against the code on 2026-12-26
 at `27fe845`.
 
-Naming: D0–D36 here are proposal numbers. DECISIONS.md's own "D1–D7" are the
+Naming: D0–D38 here are proposal numbers. DECISIONS.md's own "D1–D7" are the
 drift findings of its 2026-09-22 reverse pass, a different series.
 
 ## Waiting for Lucian
@@ -24,7 +24,8 @@ drift findings of its 2026-09-22 reverse pass, a different series.
 | **Referee groups when a relay leaves** | Decided: each account's referees are a small group drawn by a fixed rule from its ID. Open: how a group changes when a relay leaves for good | — | Today the group is the whole baked set | DECISIONS 2026-12-24 (later) |
 | **Free storage per human or per account** | Built per chain, so every account and device gets 1 GB. Since 2026-12-27 the free gigabyte needs 10 GB offered | One free gigabyte per human, tied to 10 GB offered | `content/storage-charge.ts` `chargeableBytes` | ARCHITECTURE §9 |
 | **D18's addition** | The built claimant set lets an owner whose request carries its attested open displace the oldest unattested claim of a full set. This goes beyond the decision's wording | Ratify or remove | Built (`storage/claims.ts`, `84efac6`) | DECISIONS 2026-12-19 (D18) |
-| **Queued research** | Account labels for moderation (counts visible, users build their own filters); multi-device custody ("how do others do it?") | Not started | — | DECISIONS 2026-12-20 (evening), "Research queued" |
+| **D37: labels for moderation** | (a) First labels: pornography, graphic violence, spam, about content and never about people? (b) May a count by strangers hide something before the user chose a filter? (c) Are labellers' names public? (d) Do labels end? (e) May an operator or a holder refuse a file on their own machine? | (a) Yes. (b) No: only the publisher's own label blurs by default, or a crowd can silence somebody. (c) No, but the app says that relay operators can see them. (d) After 180 days unless renewed. (e) Yes, only there, never as a command to others. What the law asks of an operator needs a lawyer before the network is public | Not built; the shape of `relay/votes.ts` would carry it | [labels.md](research/2027-01-01/labels.md) |
+| **D38: one person, several devices** | (a) Should private files open on all devices of a person? Today they open only on the one that stored them, and are lost with it. (b) Should the main key leave the phone once there is a second device? (c) Is one total to see, with separate money on each device to spend, enough? (d) May everybody see which devices belong to one person, as today? (e) Should the limit of 16 count only devices in use? | (a) Yes for those added by QR code; servers and apps only when chosen. (b) Offer it, never force it, and only once the relays are permanent and run by different people. (c) Yes. (d) Yes, and R12 closes: each device's first block names its main account already. (e) Yes: 16 in use, 64 ever | Adding, listing and cutting off devices is built (ARCHITECTURE §10.7); none of this is | [multi-device.md](research/2027-01-01/multi-device.md) |
 
 ## Decided — where each now lives
 

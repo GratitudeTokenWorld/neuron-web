@@ -12,7 +12,7 @@ import { selectFileRecords, type FileRecord } from '../src/engine/content/file-i
 import { networkParam } from './http-util.js';
 import { bytesToHex } from '../src/engine/core/hash.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
-import { devicesOf, engineBlockStore } from './engine-blocks.js';
+import { archivedRootOf, devicesOf, engineBlockStore } from './engine-blocks.js';
 import {
   buildEarlierAnswer, buildStartAnswer, selectGenesisBlocks, selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends, wholeThrough,
 } from './block-queries.js';
@@ -192,18 +192,18 @@ export function handleCheckpointStart(req: IncomingMessage, res: ServerResponse)
 
 export function handlePendingSends(req: IncomingMessage, res: ServerResponse) {
   // Offline-transfer discovery: which send / nft-send blocks address `pub`.
-  // O(that account's inbound), and only a HINT — the client verifies what
-  // it then claims. Claimed sends are filtered client-side.
+  // Only a HINT — the client verifies what it then claims. `of`: claimed
+  // sends a recovered device still needs the sender of.
   const q = query(req);
   const network = networkParam(q);
   const pub = q.get('pub');
-  const found = pub ? findPendingSends(engineBlockStore, network, pub) : { headIndex: -1, sends: [] };
-  const headIndex = found.headIndex;
   // D21: recalled, pooled or settled here — never offered as claimable.
-  const sends = found.sends.filter(s => !isClosedHere(network, s.blockHash, engineBlockStore));
+  const { headIndex, sends } = pub ? findPendingSends(engineBlockStore, network, pub, {
+    named: q.getAll('of'), closed: hash => isClosedHere(network, hash, engineBlockStore), rootOf: p => archivedRootOf(network, p),
+  }) : { headIndex: -1, sends: [] };
   // Nothing addressed to an account we DO know about may mean nothing was
   // sent, or may mean we slept through it. Ask a peer which it is.
-  if (pub && sends.length === 0) requestInboundBackfill(pub, network);
+  if (pub && !engineBlockStore.hasInbound(network, pub)) requestInboundBackfill(pub, network);
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
   // `whole`: so a device whose block never arrived here sends it again (network/node/claims.ts).
   // `devices`: a device has its own key, and its owner may have added it elsewhere (network/node/own-devices.ts).

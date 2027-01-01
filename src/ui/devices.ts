@@ -37,7 +37,7 @@ function showJoinRequest(): void {
   if (!text) return;
   try {
     const r = wallet.readServerRequest(text);
-    check.innerHTML = `Name: <strong>${escHtml(r.name)}</strong><br>Code: <strong class="mono" id="joinCode">${escHtml(r.code)}</strong><br><span style="color:var(--text-dim)">Approve only if the server shows the same code.</span>`;
+    check.innerHTML = `Name: <strong>${escHtml(r.name)}</strong><br>Code: <strong class="mono" id="joinCode">${escHtml(r.code)}</strong><br><span style="color:var(--text-dim)">Approve only if the server shows the same code. If somebody sent you this request, or reads you its code, do not approve it.</span>`;
     btn.disabled = false;
   } catch (e) { check.innerHTML = `<span style="color:var(--danger)">${escHtml((e as Error).message)}</span>`; }
 }

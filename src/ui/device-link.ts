@@ -42,7 +42,7 @@ export const approveHtml = (r: DeviceRequest, account: string): string => `
 /** `own`: the person's own account here, if there is one. */
 export const joinHtml = (account: string, name: string, own?: string): string => `
   <div class="card-title">Add this device to <strong>${escHtml(account)}</strong>?</div>
-  <p class="vote-text">Only if you showed the code yourself. This device gets a balance of its own. What it earns by storing files goes to <strong>${escHtml(account)}</strong>, who can also cut it off, and then gets what it holds.</p>
+  <p class="vote-text">Only if you showed the code yourself. This device gets a balance of its own. What it earns by storing files goes to <strong>${escHtml(account)}</strong>, who can also cut it off, and then gets what it holds. Private files you store here open only here: if you lose this device, they are lost too.</p>
   ${own ? `<p class="vote-text">Your own account <strong>${escHtml(own)}</strong> stays here, apart from it.</p>` : ''}
   <div class="form-group"><label class="form-label" for="linkName">Name of this device</label><input type="text" class="form-input" id="linkName" maxlength="32" autocapitalize="none" autocomplete="off" value="${escHtml(name)}" /></div>
   <p class="vote-text" id="linkStatus" role="alert"></p>

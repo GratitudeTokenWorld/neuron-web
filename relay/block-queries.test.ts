@@ -91,12 +91,12 @@ const scan = {
     };
   },
   pending(rows: EngineRow[], network: string, pub: string) {
-    const sends = [];
+    const sends = [], claimed = new Set(rows.filter(r => r.network === network && r.accountId === pub && /^(nft-)?receive$/.test(r.type!)).map(r => r.sourceHash));
     let headIndex = -1;
     for (const r of rows) {
       if (r.network !== network) continue;
       if (r.accountId === pub && r.index > headIndex) headIndex = r.index;
-      if ((r.type === 'send' || r.type === 'nft-send') && r.recipient === pub) {
+      if ((r.type === 'send' || r.type === 'nft-send') && r.recipient === pub && !claimed.has(r.hash)) {
         sends.push({ sender: r.accountId, blockHash: r.hash, shard: r.shard, type: r.type });
       }
     }

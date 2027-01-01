@@ -97,6 +97,7 @@ vi.mock('../storage-manager', async () => {
 vi.mock('../account-resolver', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../account-resolver')>()),
   fetchProviders: async () => [],
+  SENDS_NAMED_MAX: 50,
   fetchPendingSends: async () => ({ headIndex: -1, sends: [] }),
   fetchHeadProof: async (_bases: unknown, _sender: string, hash: string) => h.proofs.get(hash) ?? null,
   fetchMintProof: async () => null,

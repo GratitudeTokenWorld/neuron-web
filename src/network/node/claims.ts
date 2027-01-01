@@ -11,14 +11,14 @@ import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { Libp2pNetwork } from '../libp2p-network';
 import { CHALLENGE_WINDOW_MS } from '../../ledger/engine-ledger';
 import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
-import { fetchPendingSends, fetchHeadProof, fetchMintProof, type PendingSendsResult } from '../account-resolver';
+import { fetchPendingSends, fetchHeadProof, fetchMintProof, SENDS_NAMED_MAX, type PendingSendsResult } from '../account-resolver';
 import { claimViaProofWith, ownHeadIsCurrent } from './proof-claim';
 import { gated, type OwnWriteGate } from './own-writes';
 
 export interface ClaimHost {
   ledger: Pick<EngineLedger,
     | 'isEquivocated' | 'createReceive' | 'createReceiveNft' | 'addBlock'
-    | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'transferSettled' | 'getAccountHead'
+    | 'unshownClaims' | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'transferSettled' | 'getAccountHead'
     | 'getAccountChain' | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'getShardOf' | 'network'>;
   net: Pick<Libp2pNetwork, 'publishEngineBlock' | 'saveEngineBlock' | 'subscribeEngineShard'>;
   /** Keyed by engine accountId; app keys (the engine signer is derived). */
@@ -39,6 +39,9 @@ export interface ClaimHost {
 
 /** Times a missing block is sent again to relays that go on saying they lack it, and most blocks at once. A relay that lies costs no more. ASSUMED. */
 const SEND_AGAIN = 3, SEND_AGAIN_BLOCKS = 256;
+
+/** Own claims not yet shown here that one look asks about (a recovered device has all it made since its checkpoint): twenty questions. ASSUMED. */
+const MAX_UNSHOWN = 1_000;
 
 export class Claims {
   /** Own accounts a relay lacks blocks of: from where, and how often they were sent for it. One entry an own account. */
@@ -147,7 +150,10 @@ export class Claims {
   async checkPendingInbound(pub: string): Promise<void> {
     const { ledger } = this.host;
     try {
-      let pending = await fetchPendingSends(this.host.bases(), pub, ledger.network);
+      const unshown = ledger.unshownClaims(pub), from = unshown.length > MAX_UNSHOWN ? Math.floor(Math.random() * (unshown.length - MAX_UNSHOWN)) : 0;
+      const pages = Array.from({ length: Math.max(1, Math.ceil(Math.min(unshown.length, MAX_UNSHOWN) / SENDS_NAMED_MAX)) },
+        (_, i) => unshown.slice(from + i * SENDS_NAMED_MAX, from + (i + 1) * SENDS_NAMED_MAX));
+      let pending = await fetchPendingSends(this.host.bases(), pub, ledger.network, undefined, undefined, pages[0]);
       this.sendWhatRelaysLack(pub, pending.whole);
       if (pending.devices) this.host.learnDevices?.(pub, pending.devices);
       // A server counts a head only from enough relays (ownChainIsCurrent): asked once here, for every send below.
@@ -164,7 +170,11 @@ export class Claims {
         this.host.resync(pub);
         return;
       }
-      for (const h of pending.sends) {
+      const sends = new Map(pending.sends.map(h => [h.blockHash, h]));
+      for (const page of pages.slice(1)) {
+        for (const h of (await fetchPendingSends(this.host.bases(), pub, ledger.network, undefined, undefined, page)).sends) sends.set(h.blockHash, h);
+      }
+      for (const h of sends.values()) {
         // Claimed or on offer ⇒ nothing for a proof to add. A send we merely
         // HOLD may spend credit still pending here (D16): its proof releases it.
         if (ledger.transferSettled(h.blockHash)) continue;

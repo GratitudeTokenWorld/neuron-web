@@ -236,11 +236,15 @@ export interface PendingSendsResult {
   devices?: string[];
 }
 
+/** relay/block-queries.ts → MAX_SENDS_NAMED. */
+export const SENDS_NAMED_MAX = 50;
+
 /**
  * Offline-transfer discovery (GET /pending-sends): which send/nft-send blocks
  * are addressed to `pub`, so an offline or freshly recovered recipient learns
  * what to claim. O(own inbound), union across relays. A HINT only — each send
- * is then proven via `/head-proof`, so a lying relay wastes a request at worst.
+ * is then proven via `/head-proof`, so a lying relay wastes a request at worst. Relays list what is
+ * unclaimed, at most 200; `named` (at most SENDS_NAMED_MAX): claimed ones this device still has to have shown.
  */
 export async function fetchPendingSends(
   bases: readonly string[],
@@ -248,10 +252,12 @@ export async function fetchPendingSends(
   network: string,
   fetchFn: typeof fetch = (...args) => fetch(...args),
   timeoutMs = 5_000,
+  named: readonly string[] = [],
 ): Promise<PendingSendsResult> {
+  const of = named.slice(0, SENDS_NAMED_MAX).map(h => `&of=${encodeURIComponent(h)}`).join('');
   const results = await Promise.allSettled(
     bases.map(async (base) => {
-      const res = await fetchFn(`${base}/pending-sends?pub=${encodeURIComponent(pub)}&network=${encodeURIComponent(network)}`, {
+      const res = await fetchFn(`${base}/pending-sends?pub=${encodeURIComponent(pub)}&network=${encodeURIComponent(network)}${of}`, {
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`pending-sends ${res.status}`);

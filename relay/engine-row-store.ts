@@ -28,6 +28,8 @@ export interface EngineRow {
 
 /** The keys filed under one index id (`${network}\0${accountId | recipient | tokenId}`). */
 interface Bucket { readonly id: string; readonly keys: Set<string> }
+/** `open`: sender → its sends the recipient has not claimed, oldest first. One claimed since is dropped when next met, so a query walks each claimed send once. */
+interface InboundBucket extends Bucket { readonly open: Map<string, Set<string>> }
 interface AccountBucket extends Bucket {
   head: number;
   /** Rows at index 0: the archive admits one only through the open rule (engine-blocks.ts → admissibleOpen). */
@@ -43,7 +45,7 @@ interface AccountBucket extends Bucket {
 interface Filing {
   seq: number;
   account?: AccountBucket;
-  inbound?: Bucket;
+  inbound?: InboundBucket;
   claim?: Bucket;
   mint?: Bucket;
   revoke?: Bucket;
@@ -275,7 +277,7 @@ export class EngineRowStore extends Map<string, EngineRow> {
   /** `${network}\0${accountId}` → its keys, and the highest index among them. */
   readonly #accounts = new Map<string, AccountBucket>();
   /** `${network}\0${recipient}` → keys of the send / nft-send rows addressed to it. */
-  readonly #inbound = new Map<string, Bucket>();
+  readonly #inbound = new Map<string, InboundBucket>();
   /** `${network}\0${sourceHash}` → keys of the (nft-)receive rows naming that send (the referee's claim check). */
   readonly #claims = new Map<string, Bucket>();
   /** `${network}\0${tokenId}` → keys of its nft-mint rows. */
@@ -359,9 +361,44 @@ export class EngineRowStore extends Map<string, EngineRow> {
     return (this.#accounts.get(at(network, accountId))?.at.get(index) ?? []).map(k => super.get(k)!);
   }
 
-  /** The send / nft-send rows addressed to `recipient` in `network`, in archive order. */
-  inbound(network: string, recipient: string): EngineRow[] {
-    return this.#inArchiveOrder(this.#inbound.get(at(network, recipient))?.keys);
+  /** Is any send / nft-send to `recipient` archived here, claimed or not? */
+  hasInbound(network: string, recipient: string): boolean { return this.#inbound.has(at(network, recipient)); }
+
+  /**
+   * At most `max` sends to `recipient` it has not claimed, in archive order. Short of room, each PERSON gets a turn before any gets a second
+   * (`rootOf`: a person's devices are one), so a flood from one pushes out nobody else's payment; with more people than room, others each
+   * time it is asked. `closed`: nothing left to claim. O(senders looked at + sends passed over).
+   */
+  unclaimed(network: string, recipient: string, max: number, closed: (hash: string) => boolean = () => false, rootOf: (pub: string) => string = p => p): EngineRow[] {
+    const bucket = this.#inbound.get(at(network, recipient));
+    if (!bucket) return [];
+    const senders = [...bucket.open.keys()], look = Math.min(senders.length, 5 * max);
+    const from = senders.length > look ? Math.floor(Math.random() * senders.length) : 0;
+    const turns = new Map<string, Array<IterableIterator<string>>>();
+    for (let i = 0; i < look; i++) {
+      const sender = senders[(from + i) % senders.length]!, root = rootOf(sender), own = this.#openOf(bucket, sender, network, recipient, closed);
+      const has = turns.get(root);
+      if (has) has.push(own); else turns.set(root, [own]);
+    }
+    const out = new Set<string>();
+    while (turns.size > 0 && out.size < max) {
+      for (const [root, its] of turns) {
+        let next = its[0]!.next();
+        while (next.done && its.length > 1) { its.shift(); next = its[0]!.next(); }
+        if (next.done) turns.delete(root); else out.add(next.value);
+        if (out.size >= max) break;
+      }
+    }
+    return this.#inArchiveOrder(out);
+  }
+  *#openOf(bucket: InboundBucket, sender: string, network: string, recipient: string, closed: (hash: string) => boolean): IterableIterator<string> {
+    const keys = bucket.open.get(sender)!;
+    for (const k of keys) {
+      const { hash } = super.get(k)!;
+      if (this.claimedBy(network, hash, recipient)) keys.delete(k);
+      else if (!closed(hash)) yield k;
+    }
+    if (keys.size === 0) bucket.open.delete(sender);
   }
 
   /** Is a `receive` or `nft-receive` row naming `sendHash` archived on `accountId`'s chain in `network`? O(rows naming it). */
@@ -414,6 +451,11 @@ export class EngineRowStore extends Map<string, EngineRow> {
     return (this.#accounts.get(at(network, account))?.opens ?? 0) > 0;
   }
 
+  #open(bucket: InboundBucket, sender: string, key: string) {
+    const keys = bucket.open.get(sender);
+    if (keys) keys.add(key); else bucket.open.set(sender, new Set([key]));
+  }
+
   #inArchiveOrder(keys: Set<string> | undefined): EngineRow[] {
     if (!keys) return [];
     return [...keys]
@@ -436,7 +478,8 @@ export class EngineRowStore extends Map<string, EngineRow> {
       if (row.index === 0 && ++bucket.opens === 1) this.#providers.get(network)?.relist(row.accountId);
     }
     if ((row.type === 'send' || row.type === 'nft-send') && isStr(row.recipient)) {
-      filing.inbound = fileIn(this.#inbound, at(network, row.recipient), key, newBucket);
+      const bucket = filing.inbound = fileIn(this.#inbound, at(network, row.recipient), key, id => ({ id, keys: new Set(), open: new Map() }));
+      this.#open(bucket, row.accountId, key);
     }
     if ((row.type === 'receive' || row.type === 'nft-receive') && isStr(row.sourceHash)) {
       filing.claim = fileIn(this.#claims, at(network, row.sourceHash), key, newBucket);
@@ -478,8 +521,17 @@ export class EngineRowStore extends Map<string, EngineRow> {
       }
       if (index === 0 && --bucket.opens === 0) this.#providers.get(network)?.relist(accountId);
     }
-    if (filing.inbound) unfileFrom(this.#inbound, filing.inbound, key);
-    if (filing.claim) unfileFrom(this.#claims, filing.claim, key);
+    if (filing.inbound) {
+      const sender = super.get(key)!.accountId, open = filing.inbound.open.get(sender);
+      if (open?.delete(key) && open.size === 0) filing.inbound.open.delete(sender);
+      unfileFrom(this.#inbound, filing.inbound, key);
+    }
+    if (filing.claim) {
+      unfileFrom(this.#claims, filing.claim, key);
+      // A claim taken away is rare (a row replaced): what it claimed is looked for again.
+      const { network, accountId, sourceHash } = super.get(key)!, bucket = this.#inbound.get(at(network, accountId));
+      for (const k of bucket?.keys ?? []) { const r = super.get(k)!; if (r.hash === sourceHash) this.#open(bucket!, r.accountId, k); }
+    }
     if (filing.mint) unfileFrom(this.#mints, filing.mint, key);
     if (filing.revoke) {
       unfileFrom(this.#revokes, filing.revoke, key);

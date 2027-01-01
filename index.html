@@ -1460,7 +1460,7 @@
       <!-- Sub-accounts: one per device, all one human (engine/core/sub-accounts.ts) -->
       <div class="card" id="devicesCard" style="display:none;">
         <div class="card-title">Devices</div>
-        <p style="color:var(--text-dim);font-size:12px;margin-bottom:12px;">Each device gets its own key and chain, named <code>device.you</code>; you still count as one person. Revoking a lost device cuts it off and moves its balance back to your main account.</p>
+        <p style="color:var(--text-dim);font-size:12px;margin-bottom:12px;">Each device gets its own key and chain, named <code>device.you</code>; you still count as one person. Revoking a lost device cuts it off and moves its balance back to your main account.<br><strong>Private files open only on the device that stored them. If you lose it, they are lost too.</strong></p>
         <div class="form-group"><label class="form-label" for="deviceMain">Main account</label><select class="form-select" id="deviceMain"></select></div>
         <button class="btn btn-primary" id="btnLinkDevice">Add a phone or another computer</button>
         <details style="margin-top:12px;">
@@ -1706,7 +1706,7 @@
       <div class="card">
         <div class="card-title">Store Content</div>
         <p style="color:var(--text-dim);font-size:13px;margin-bottom:16px;">
-          Upload any content to NeuronChain's decentralised content layer. All store actions are ECDSA-signed by your account key. Choose <strong>Public</strong> for openly readable content (posts, profiles) or <strong>Private</strong> to encrypt with AES-256-GCM (only you can decrypt).
+          Upload any content to NeuronChain's decentralised content layer. All store actions are ECDSA-signed by your account key. Choose <strong>Public</strong> for openly readable content (posts, profiles) or <strong>Private</strong> to encrypt with AES-256-GCM. A private file opens only with the account that stored it: stored with a device's account, it is lost if you lose that device.
         </p>
 
         <div class="row">

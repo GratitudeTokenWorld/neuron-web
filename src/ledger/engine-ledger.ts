@@ -1454,6 +1454,15 @@ export class EngineLedger extends EventEmitter {
     return (!!claim && !this.credits.isPending(claim)) || this.unclaimedSends.has(hash);
   }
 
+  /** The sends whose claims on `pub`'s own chain are still not shown here: those of a recovered device, until each one's proof has come. */
+  unshownClaims(pub: string): string[] {
+    return this.getAccountChain(pub).flatMap(b => {
+      if ((b.type !== 'receive' && b.type !== 'nft-receive') || !b.sourceHash) return [];
+      const src = this.allBlocks.get(b.sourceHash)?.type;
+      return (src === undefined || src === 'send' || src === 'nft-send') && !this.transferSettled(b.sourceHash) ? [b.sourceHash] : [];
+    });
+  }
+
   // ── G2: counterparty proof packets (claim without holding the chain) ─────────
 
   /** Serve a proof packet for a transfer on a chain this node holds. */

@@ -323,7 +323,7 @@ export class Signer {
       case 'device.approve': {
         const d = this.wallet.readServerRequest(i.request);
         return plain('Add a device to your account?', [{ label: 'Its name', value: `${d.name}.${this.name(pub)}` }, { label: 'Code', value: d.code }], () => this.wallet.approveServer(pub, i.request),
-          'It gets its own key and spends only what you send to it. It carries your name, and takes one of your places for devices for good. Its code must be the one the device or the app shows.');
+          'It gets its own key and spends only what you send to it. It carries your name, and takes one of your places for devices for good. Its code must be the one the device or the app shows. If somebody sent you here, or reads you the code, say no.');
       }
       case 'device.revoke': {
         const d = api.listDevices(pub).find(x => x.pub === i.device);

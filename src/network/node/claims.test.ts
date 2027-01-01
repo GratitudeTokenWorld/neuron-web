@@ -3,15 +3,18 @@ import { describe, it, expect, vi, afterEach, beforeAll, beforeEach } from 'vite
 // Counting fakes for the archive queries Claims makes.
 const archive = vi.hoisted(() => ({
   pendingCalls: 0,
+  named: [] as string[][],
   headProofCalls: 0,
   headIndex: -1,
   whole: undefined as number | undefined,
   sends: [] as Array<{ sender: string; blockHash: string; shard: number; type: 'send' }>,
 }));
 vi.mock('../account-resolver', () => ({
-  fetchPendingSends: async () => {
+  SENDS_NAMED_MAX: 50,
+  fetchPendingSends: async (_bases: string[], _pub: string, _net: string, _fetch: unknown, _ms: unknown, named: string[] = []) => {
     archive.pendingCalls++;
-    return { headIndex: archive.headIndex, whole: archive.whole, sends: archive.sends };
+    archive.named.push(named);
+    return { headIndex: archive.headIndex, whole: archive.whole, sends: [...archive.sends, ...named.map(h => ({ sender: `of-${h}`, blockHash: h, shard: 0, type: 'send' as const }))] };
   },
   fetchHeadProof: async () => { archive.headProofCalls++; return null; },   // ⇒ fall back to the chain pull
   fetchMintProof: async () => null,
@@ -20,13 +23,14 @@ vi.mock('../account-resolver', () => ({
 import { Claims, type ClaimHost } from './claims';
 import { generateKeyPair } from '../../core/crypto';
 
-function host(settled: ReadonlySet<string> = new Set()) {
+function host(settled: ReadonlySet<string> = new Set(), unshown: string[] = []) {
   const resynced: string[] = [];
   const h = {
     ledger: {
       network: 'testnet',
       transferSettled: (hash: string) => settled.has(hash),
       getAccountHead: () => undefined,
+      unshownClaims: () => unshown,
     },
     net: {},
     localKeys: new Map(),
@@ -51,6 +55,17 @@ describe('checkPendingInbound — one archive round trip for the own-head gate',
     expect(archive.headProofCalls).toBe(3);   // each send was attempted…
     expect(archive.pendingCalls).toBe(1);     // …without re-asking /pending-sends per claim
     expect(resynced).toEqual(['s1', 's2', 's3']);
+  });
+
+  it('a recovered device asks by name for the payments it claimed, page by page, a thousand at most', async () => {
+    archive.sends = []; archive.named = [];
+    const { h, resynced } = host(new Set(), Array.from({ length: 120 }, (_, i) => `c${i}`));
+    await new Claims(h).checkPendingInbound('me');
+    expect(archive.named.map(x => x.length)).toEqual([50, 50, 20]);
+    expect([archive.headProofCalls, resynced[119]]).toEqual([120, 'of-c119']);
+    archive.named = [];
+    await new Claims(host(new Set(), Array.from({ length: 5_000 }, (_, i) => `c${i}`)).h).checkPendingInbound('me');
+    expect(new Set(archive.named.flat()).size).toBe(1_000);
   });
 
   it('skips a send already claimed or on offer, and proves one merely held (D16: it may spend pending credit)', async () => {
