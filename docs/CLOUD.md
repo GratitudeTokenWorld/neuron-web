@@ -87,17 +87,9 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**Being rebuilt since 2027-01-01, 16:25, generation 13.** Done: the boxes, the setup script, certificates, and each box's `PEER_RELAYS` (written to
-`~/.relay-env`, not restarted since). They run `ff4293f`. **Left:** the baked addresses and attester keys (checklist step 5), then this repository's newest
-`main` on all three together with the app, a restart, and steps 6 and 7.
+**Three since 2027-01-01, 16:25, generation 13** (table below), built by the checklist.
 
-| Box | IPv4 | peerId | attester key |
-|---|---|---|---|
-| `neuron-relay-1` | 185.104.183.48 | `12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW` | `0310958e4029847c97e4f7f3397bf5d6bd68718fd6438e195987773639d2914334` |
-| `neuron-relay-2` | 185.104.181.133 | `12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y` | `03bbf58ad0c12697ab6608db0c380e6f4b2be7d5bfcdd592b2179a8dbca94483c5` |
-| `neuron-relay-3` | 185.104.181.67 | `12D3KooWFb6H4auzkQYNpZQG4ycAs9iyLaYicCkymAG7USKqrzuu` | `02c952bf04d7f23e3add7afccdda2fe7db4a0944a6468922a399a1185b5dd16851` |
-
-**Before that there were none since 2027-01-01, 14:33.** The three in the table further down were deleted by the two-hour rule. They held only the probes' own records (one account, no face), and nothing was copied. Their addresses are still baked into the app until the next rebuild replaces them.
+**Before that there were none since 2027-01-01, 14:33.** The three before these were deleted by the two-hour rule. They held only the probes' own records (one account, no face), and nothing was copied.
 
 **They were rebuilt 2027-01-01** by the checklist below (relay program and app at `bccd351`; 136 checks and `backfill-smoke` passed, served files compared, all three judge). The three before them were deleted that night at 03:08 by the two-hour rule,
 last at `907e74a`, generation 11; they held only the probes' own records, and nothing was copied. Their story, for the record:
@@ -121,9 +113,9 @@ fresh identities and new IPs. Earlier boxes' addresses are in HISTORY.md → §1
 
 | Box | IPv4 | IPv6 | TLS hostname | peerId |
 |---|---|---|---|---|
-| `neuron-relay-1` | 185.104.183.48 | 2a06:1fc0:0:1::326 | `185-104-183-48.nip.io` | `12D3KooWMawuZnCVxwjmY16rUGf3rsrUxBvGmiMsXuViQQdsPTU3` |
-| `neuron-relay-2` | 185.104.181.231 | 2a06:1fc0:0:1::23c | `185-104-181-231.nip.io` | `12D3KooWPsXCMBPtiaoJD6LGY3yHZZ1Dpdsf3ZzKCseRWqjYHZKu` |
-| `neuron-relay-3` | 185.104.181.53 | 2a06:1fc0:0:1::334 | `185-104-181-53.nip.io` | `12D3KooWJAfRc2Xh4gkfparoWwAFbEVUyRXzHGMrb1TP7W1dBVcL` |
+| `neuron-relay-1` | 185.104.183.48 | 2a06:1fc0:0:1::4b3 | `185-104-183-48.nip.io` | `12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW` |
+| `neuron-relay-2` | 185.104.181.133 | 2a06:1fc0:0:1::2a5 | `185-104-181-133.nip.io` | `12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y` |
+| `neuron-relay-3` | 185.104.181.67 | 2a06:1fc0:0:1::74d | `185-104-181-67.nip.io` | `12D3KooWFb6H4auzkQYNpZQG4ycAs9iyLaYicCkymAG7USKqrzuu` |
 
 **TLS (since 2026-12-19).** Each box runs Caddy on 443 for its hostname:
 `https://<host>/…` → the HTTP API (9092, including the `/smoke-hub`
@@ -469,8 +461,8 @@ baked values for a dev stack without any edit (`E2E_RELAYS` for the specs).
 
 Since D0 (2026-12-19) consensus trusts only the attester keys baked into
 `src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.183.48`)
-`03764568…`, relay-2 (`185.104.181.231`) `02055326…`, relay-3 (`185.104.181.53`)
-`0391ad9e…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
+`0310958e…`, relay-2 (`185.104.181.133`) `03bbf58a…`, relay-3 (`185.104.181.67`)
+`02c952bf…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
 `.relay-data/.relay-attester-key.json` and survives wipes, so a redeploy keeps
 it; a **rebuilt** box gets a new key. After a rebuild: read the new key from
 `curl https://<a-b-c-d>.nip.io/relay-info` (`attesterPub`) or the relay's startup log

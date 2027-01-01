@@ -68,7 +68,7 @@ describe('G1 — on-demand account resolution', () => {
   });
 
   it('a TLS-fronted relay address maps back to its https base and its wss endpoint', async () => {
-    const addr = `${tlsRelayAddr('185-104-183-48.nip.io')}/p2p/12D3KooWMawuZnCVxwjmY16rUGf3rsrUxBvGmiMsXuViQQdsPTU3`;
+    const addr = `${tlsRelayAddr('185-104-183-48.nip.io')}/p2p/12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW`;
     expect(relayHttpBase(addr)).toBe('https://185-104-183-48.nip.io');
     expect(peerRelayHttpBase(addr)).toBe('https://185-104-183-48.nip.io');
     // What the browser's websocket transport actually opens — the proxy routes
@@ -82,8 +82,8 @@ describe('G1 — on-demand account resolution', () => {
     // archive fan-out, where every extra base is another request on every
     // lookup, so it ignores tcp addresses. Relays have the opposite need: their
     // peers ARE configured as tcp multiaddrs.
-    expect(peerRelayHttpBase('/ip4/185.104.181.231/tcp/9091/p2p/12D3KooW'))
-      .toBe('http://185.104.181.231:9092');
+    expect(peerRelayHttpBase('/ip4/185.104.181.133/tcp/9091/p2p/12D3KooW'))
+      .toBe('http://185.104.181.133:9092');
     expect(peerRelayHttpBase('/ip4/10.0.0.5/tcp/9091')).toBe('http://10.0.0.5:9092');
     // ws is two past, tcp is one past — both land on the same HTTP port.
     expect(peerRelayHttpBase('/ip4/185.104.183.48/tcp/9090/ws/p2p/12D3KooW'))

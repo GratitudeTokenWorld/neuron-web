@@ -5,7 +5,7 @@ import { generateKeyPair } from '../engine/core/keys';
 import { testIdentity } from '../engine/core/test-identity';
 import { testLedger } from '../ledger/test-ledger';
 
-const RELAY = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWMawuZnCVxwjmY16rUGf3rsrUxBvGmiMsXuViQQdsPTU3';
+const RELAY = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW';
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
 async function twoBlocks() {
@@ -55,7 +55,7 @@ describe('onQuorum', () => {
 });
 
 describe('answeredHeadIndex', () => {
-  const OTHER = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWPsXCMBPtiaoJD6LGY3yHZZ1Dpdsf3ZzKCseRWqjYHZKu';
+  const OTHER = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y';
   const oneAnswers = (async (input: string | URL | Request) => {
     if (new URL(String(input)).hostname === '10.0.0.1') return json({ headIndex: 3, sends: [] });
     throw new TypeError('fetch failed');

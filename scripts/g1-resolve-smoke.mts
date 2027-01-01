@@ -62,9 +62,9 @@ import { subCutRequestPayload } from '../src/engine/core/sub-cut.js';
 const POLICY = identityPolicyFor('testnet');
 
 const RELAYS = [
-  { name: 'relay-1', ssh: 'ubuntu@185.104.183.48', dial: '/ip4/185.104.183.48/tcp/9091/p2p/12D3KooWMawuZnCVxwjmY16rUGf3rsrUxBvGmiMsXuViQQdsPTU3', http: 'https://185-104-183-48.nip.io' },
-  { name: 'relay-2', ssh: 'ubuntu@185.104.181.231', dial: '/ip4/185.104.181.231/tcp/9091/p2p/12D3KooWPsXCMBPtiaoJD6LGY3yHZZ1Dpdsf3ZzKCseRWqjYHZKu', http: 'https://185-104-181-231.nip.io' },
-  { name: 'relay-3', ssh: 'ubuntu@185.104.181.53', dial: '/ip4/185.104.181.53/tcp/9091/p2p/12D3KooWJAfRc2Xh4gkfparoWwAFbEVUyRXzHGMrb1TP7W1dBVcL', http: 'https://185-104-181-53.nip.io' },
+  { name: 'relay-1', ssh: 'ubuntu@185.104.183.48', dial: '/ip4/185.104.183.48/tcp/9091/p2p/12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW', http: 'https://185-104-183-48.nip.io' },
+  { name: 'relay-2', ssh: 'ubuntu@185.104.181.133', dial: '/ip4/185.104.181.133/tcp/9091/p2p/12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y', http: 'https://185-104-181-133.nip.io' },
+  { name: 'relay-3', ssh: 'ubuntu@185.104.181.67', dial: '/ip4/185.104.181.67/tcp/9091/p2p/12D3KooWFb6H4auzkQYNpZQG4ycAs9iyLaYicCkymAG7USKqrzuu', http: 'https://185-104-181-67.nip.io' },
 ];
 const TOPIC = 'neuronchain/v1/testnet/accounts';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

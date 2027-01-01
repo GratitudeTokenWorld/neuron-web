@@ -24,9 +24,9 @@ export function libp2pRelay(): Plugin {
         // the cloudify relays (docs/CLOUD.md → *Baked addresses*).
         // Keep in sync with __BOOTSTRAP_ADDRS__ in vite.config.ts.
         PEER_RELAYS: process.env.LOCAL_ONLY ? '' : (process.env.PEER_RELAYS
-          || '/ip4/185.104.183.48/tcp/9091/p2p/12D3KooWMawuZnCVxwjmY16rUGf3rsrUxBvGmiMsXuViQQdsPTU3,'
-           + '/ip4/185.104.181.231/tcp/9091/p2p/12D3KooWPsXCMBPtiaoJD6LGY3yHZZ1Dpdsf3ZzKCseRWqjYHZKu,'
-           + '/ip4/185.104.181.53/tcp/9091/p2p/12D3KooWJAfRc2Xh4gkfparoWwAFbEVUyRXzHGMrb1TP7W1dBVcL'),
+          || '/ip4/185.104.183.48/tcp/9091/p2p/12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW,'
+           + '/ip4/185.104.181.133/tcp/9091/p2p/12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y,'
+           + '/ip4/185.104.181.67/tcp/9091/p2p/12D3KooWFb6H4auzkQYNpZQG4ycAs9iyLaYicCkymAG7USKqrzuu'),
       },
     });
 
