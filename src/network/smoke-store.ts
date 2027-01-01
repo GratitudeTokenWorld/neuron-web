@@ -33,6 +33,7 @@ import { BrowserBlocks } from './smoke/browser-blocks';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/local-blocks';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 import { piecesRootOf } from './smoke/pieces';
+import { sliceQuery, SliceSource, type SliceRef } from './smoke/slice-source';
 import { ReadCache } from './smoke/read-cache';
 import { LINE_BODY_MAX } from './storage/line-book';
 import type { FillerFiles } from './storage/filler-files';
@@ -141,7 +142,7 @@ function observe(fn: () => void): void {
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
-const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces', 'unlisted', 'reads', 'filler'] as const;
+const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces', 'unlisted', 'reads', 'filler', 'slices', 'slice-rows'] as const;
 type NoteDir = typeof NOTE_DIRS[number];
 
 /** What a holder answered in a timed check (smoke/timed.ts), not judged yet. */
@@ -349,6 +350,7 @@ export class SmokeStore {
         return asked && timed.take(asked.who, async () => asked);
       }),
       line: async (raw) => this.onLineAsk?.(raw),
+      slice: ref => this.slices.serve(ref),
       gone: (cid) => this.going.has(cid),
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
@@ -653,7 +655,7 @@ export class SmokeStore {
    * fake: bytes that do not hash to the CID never reach `accept`.
    */
   private blockSource(
-    cid: string, what: string, accept: (peer: string, data: Uint8Array) => Promise<void> = async () => {},
+    cid: string, what: string, accept: (peer: string, data: Uint8Array) => Promise<void> = async () => {}, of?: SliceRef,
   ): BlockSource<Uint8Array> {
     const short = `${cid.slice(0, 20)}…`;
     const checked = async (peer: string, data: Uint8Array): Promise<Uint8Array> => {
@@ -666,7 +668,7 @@ export class SmokeStore {
     };
     const ask = async (peer: string, init?: RequestInit): Promise<Response> => {
       let resp: Response;
-      try { resp = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cid}`, init); }
+      try { resp = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cid}${of ? sliceQuery(of) : ''}`, init); }
       catch (e) { throw new Error(`peer ${peer.slice(0, 8)}: ${smokeErrStr(e)}`); }
       if (!resp.ok && !isEmptyBlock(resp)) { unread(resp); throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`); }
       return resp;
@@ -1076,7 +1078,8 @@ export class SmokeStore {
     return out;
   }
 
-  async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, owner?: CachedOwner, extraFallbacks?: string[]): Promise<void> {
+  /** `of`: where a slice is from, for a storer that makes it when it is fetched (slice-source.ts). */
+  async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, owner?: CachedOwner, extraFallbacks?: string[], of?: SliceRef): Promise<void> {
     this.assertStarted();
 
     if (this.keepsReads) await this.reads.forget(cidStr);   // before the look: it may be on its way out
@@ -1092,7 +1095,7 @@ export class SmokeStore {
         throw new Error(`Block not found locally and no peer address available: ${cidStr.slice(0, 16)}`);
       }
 
-      const data = await fetchInStages({ mesh: [], custody: candidates }, this.blockSource(cidStr, 'cache'), timeoutMs, () => {});
+      const data = await fetchInStages({ mesh: [], custody: candidates }, this.blockSource(cidStr, 'cache', undefined, of), timeoutMs, () => {});
       await this.put(cidStr, data);
     }
 
@@ -1322,6 +1325,15 @@ export class SmokeStore {
     drop: async (dir: NoteDir, name: string): Promise<void> => { this.assertStarted(); await this.fs.delete(`/${dir}/${name}`).catch(() => {}); },
   };
 
+  /** What others keep of an own file in slices; it goes with the file. */
+  readonly slices = new SliceSource({
+    read: cid => this.getBlock(cid),
+    store: bytes => this.store(bytes),
+    notes: this.notes,
+    file: async (root, lists) => this.saveChunkIndex(root, [...new Set([...await this.loadChunkIndex(root) ?? [], ...lists])]),
+    has: root => this.hasLocalBlock(root),
+  });
+
   /** Bytes of a block held here; undefined when it is not. */
   blockSize(cid: string): Promise<number | undefined> {
     this.assertStarted();
@@ -1462,6 +1474,7 @@ export class SmokeStore {
   private readonly going = new Set<string>();
 
   private async dropBytes(cid: string): Promise<void> {
+    for (const dir of ['slices', 'slice-rows'] as const) await this.notes.drop(dir, cid);
     if (this.keepsReads) await this.reads.forget(cid);
     if (!this.onTodaysShelf?.(cid) || !(await this.blocks.has(cid).catch(() => false))) return this.blocks.delete(cid);
     this.going.add(cid);

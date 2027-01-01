@@ -9,6 +9,7 @@ import { OPFS_WRITE_THRESHOLD, parseByteRange } from './manifest';
 import type { OpfsBlocks } from './opfs';
 import { parseShelfQuestion, SHELF_BODY_MAX, type ShelfQuestion } from './shelf';
 import { answerTimed } from './timed';
+import { parseSliceRef, type SliceRef } from './slice-source';
 import { LINE_BODY_MAX } from '../storage/line-book';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './local-blocks';
 
@@ -45,6 +46,8 @@ export interface BlockServerDeps {
   timed?: (step: string, body: string) => ReturnType<typeof answerTimed>;
   /** An owner asks which of its files are here (storage/line-book.ts); undefined = busy, or not for this asker. */
   line?: (raw: unknown) => Promise<Uint8Array | undefined>;
+  /** A slice of an own file, made now (slice-source.ts); undefined = not of a file here. */
+  slice?: (ref: SliceRef) => Promise<Uint8Array | undefined>;
   /** Deleted, and only kept until the shelf it was signed on is over. */
   gone?: (cid: string) => boolean;
   /** Which provider accounts run here, signed over the asker's nonce (storage/provider-proof.ts). Read at request time: the handlers are set after `start()`. */
@@ -79,10 +82,27 @@ async function readBounded(req: Request, max: number): Promise<Uint8Array | null
   return out;
 }
 
+/** A block in memory, or the range of it that was asked for. */
+function respondWith(data: Uint8Array, asked: string | null): Response {
+  const range = parseByteRange(asked, data.byteLength);
+  if (range.kind === 'unsatisfiable') {
+    return new Response('Range Not Satisfiable', { status: 416,
+      headers: { 'Content-Range': `bytes */${data.byteLength}` } });
+  }
+  if (range.kind === 'range') {
+    const { start, end } = range;
+    return new Response(new Uint8Array(data.subarray(start, end + 1)),
+      { status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${data.byteLength}` } });
+  }
+  // The length is said, or a body cut short would pass for the whole block, and an honest holder for a liar.
+  return new Response(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer,
+    { headers: { 'Content-Length': String(data.byteLength) } });
+}
+
 export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Promise<Response> {
   const { fs, opfs } = deps;
   return async (req: Request) => {
-    const pathname = new URL(req.url).pathname;
+    const { pathname, searchParams } = new URL(req.url);
 
     if (pathname.startsWith('/provider/') && req.method === 'GET') {
       const answer = await deps.onProviderProof?.()?.(pathname.slice('/provider/'.length)).catch(() => undefined);
@@ -167,28 +187,25 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
     }
 
     if (deps.gone?.(cid)) return new Response('Not Found', { status: 404 });
+    const ref = req.method === 'GET' && deps.slice ? parseSliceRef(searchParams.get('of')) : undefined;
+    if (ref) {
+      try {
+        if (!await deps.blocks?.has(cid)) {
+          const made = await deps.slice!(ref);
+          return made ? respondWith(made, req.headers.get('range')) : new Response('Not Found', { status: 404 });
+        }
+      } catch (e) {
+        if (e instanceof BlockRefusedError) return new Response(e.message, { status: e.status });
+        console.warn(`[SmokeStore] slice ${ref.part}.${ref.number} of ${ref.list.slice(0, 20)}… not made:`, e instanceof Error ? e.message : String(e));
+        return new Response('Unavailable', { status: 503 });
+      }
+    }
     if (deps.blocks?.serve) return deps.blocks.serve(req);
 
     try {
       // smoke FS (small blocks / manifests)
       if (await fs.exists(`/blocks/${cid}`)) {
-        const data = await fs.read(`/blocks/${cid}`);
-        const range = parseByteRange(req.headers.get('range'), data.byteLength);
-        if (range.kind === 'unsatisfiable') {
-          return new Response('Range Not Satisfiable', { status: 416,
-            headers: { 'Content-Range': `bytes */${data.byteLength}` } });
-        }
-        if (range.kind === 'range') {
-          const { start, end } = range;
-          const slice = data.slice(start, end + 1);
-          return new Response(
-            slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength) as ArrayBuffer,
-            { status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${data.byteLength}` } },
-          );
-        }
-        // The length is said, or a body cut short would pass for the whole block, and an honest holder for a liar.
-        return new Response(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer,
-          { headers: { 'Content-Length': String(data.byteLength) } });
+        return respondWith(await fs.read(`/blocks/${cid}`), req.headers.get('range'));
       }
 
       // OPFS (large chunks)

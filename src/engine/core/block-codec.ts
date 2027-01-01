@@ -206,8 +206,9 @@ export class Writer {
     this.pos += p.length;
   }
 
-  done(): Uint8Array {
-    if (this.pos > MAX_BLOCK_BYTES) fail(`encoded block is ${this.pos} bytes, over ${MAX_BLOCK_BYTES}`);
+  /** `max`: of a chain's block; what is no such block says its own. */
+  done(max = MAX_BLOCK_BYTES): Uint8Array {
+    if (this.pos > max) fail(`encoded block is ${this.pos} bytes, over ${max}`);
     return this.buf.slice(0, this.pos);
   }
 }

@@ -26,7 +26,8 @@ describe('the slice list of a file', () => {
     for (const bad of [new Uint8Array(0), bytes.subarray(0, -1), new Uint8Array([...bytes, 0]), bent(0, 0), bent(3, 2), bent(4, 0), bent(4, 2), new TextEncoder().encode('{"a":1}')]) expect(tryDecodeSliceList(bad)).toBeUndefined();
     // A forged number of parts makes no room for them.
     expect(tryDecodeSliceList(new Uint8Array([0x4e, 0x53, 0x4c, 1, 0xff, 0xff, 0xff, 0xff, 0x7f]))).toBeUndefined();
-    expect(() => encodeSliceList([])).toThrow(/no parts/);
+    expect(() => encodeSliceList([])).toThrow(/0 parts/);
+    expect(() => encodeSliceList(Array.from({ length: 257 }, () => list[0]!))).toThrow(/257 parts/);
     expect(() => encodeSliceList([{ ...list[0]!, size: 0 }])).toThrow(/no such size/);
     expect(() => encodeSliceList([{ ...list[0]!, size: 9 * 1024 ** 2 }])).toThrow(/no such size/);
     expect(() => encodeSliceList([{ ...list[0]!, slices: list[0]!.slices.slice(1) }])).toThrow(/69 slices/);

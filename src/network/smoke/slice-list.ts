@@ -17,6 +17,8 @@ import { STREAM_CHUNK_SIZE } from './manifest';
 
 const MAGIC = [0x4e, 0x53, 0x4c]; // "NSL"
 export const SLICE_LIST_VERSION = 1;
+/** Parts in one list: 2 GB of a file, 1.1 MB of names. A longer file has several, or a holder would have to keep all the names of a large one in memory. */
+export const SLICE_LIST_PARTS = 256;
 const MAX_PART_BYTES = STREAM_CHUNK_SIZE + ENCRYPTION_OVERHEAD, ROW = 64, PART_BYTES = SLICES_MAX * ROW;
 
 /** By number, 0 to 69: its name and the root over its pieces. */
@@ -26,7 +28,7 @@ export type SliceList = readonly SlicedPart[];
 const sizeError = (size: number): string | undefined => (size >= 1 && size <= MAX_PART_BYTES ? undefined : 'a part of no such size');
 
 export function encodeSliceList(list: SliceList): Uint8Array {
-  if (list.length === 0) throw new BlockCodecError('slice list: no parts');
+  if (list.length === 0 || list.length > SLICE_LIST_PARTS) throw new BlockCodecError(`slice list: ${list.length} parts`);
   const w = new Writer();
   for (const b of MAGIC) w.u8(b);
   w.u8(SLICE_LIST_VERSION);
@@ -37,7 +39,7 @@ export function encodeSliceList(list: SliceList): Uint8Array {
     w.uv(size, 'slice list.size');
     for (const s of slices) { w.bytes(digestOf(s.cid, 'slice list.slice')); w.bytes(piecesOf(s.pieces, 'slice list.slice')); }
   }
-  return w.done();
+  return w.done(SLICE_LIST_PARTS * (PART_BYTES + 8) + 16);
 }
 
 /** A TRUST BOUNDARY: anything but exactly what the encoder writes throws. */
@@ -46,7 +48,7 @@ export function decodeSliceList(bytes: Uint8Array): SliceList {
   for (const b of MAGIC) if (r.u8('slice list.magic') !== b) throw new BlockCodecError('not a slice list');
   if (r.u8('slice list.version') !== SLICE_LIST_VERSION) throw new BlockCodecError('unknown slice list version');
   const parts = r.uv('slice list.parts');
-  if (parts === 0) throw new BlockCodecError('slice list: no parts');
+  if (parts === 0 || parts > SLICE_LIST_PARTS) throw new BlockCodecError(`slice list: ${parts} parts`);
   r.need(parts * PART_BYTES, 'slice list.parts');   // before anything is made room for
   const out: SlicedPart[] = [];
   for (let p = 0; p < parts; p++) {
