@@ -16,8 +16,8 @@ const STEP = 64 * 1024;
 /** The slices that are the part itself. */
 const FIRST = Array.from({ length: SLICES_NEEDED }, (_, i) => i);
 
-/** `numbers` left out: the names of all. */
-export type SliceJob = { part: Uint8Array; numbers?: readonly number[] } | { have: ReadonlyMap<number, Uint8Array>; size: number };
+/** `numbers` left out: the names of all; from ten slices, the part itself. */
+export type SliceJob = { part: Uint8Array; numbers?: readonly number[] } | { have: ReadonlyMap<number, Uint8Array>; size: number; numbers?: readonly number[] };
 export type MadeSlices = { named: SlicedPart } | { slices: Uint8Array[] } | { part: Uint8Array };
 
 async function others(have: ReadonlyMap<number, Uint8Array>, numbers: readonly number[], out: readonly Uint8Array[]): Promise<void> {
@@ -38,7 +38,13 @@ async function cut(part: Uint8Array, numbers: readonly number[]): Promise<Uint8A
 
 export async function makeSlices(job: SliceJob): Promise<MadeSlices> {
   if ('have' in job) {
-    const len = sliceLength(job.size), whole = new Uint8Array(len * SLICES_NEEDED);
+    const len = sliceLength(job.size);
+    if (job.numbers) {
+      const out = job.numbers.map(() => new Uint8Array(len));
+      await others(job.have, job.numbers, out);
+      return { slices: out };
+    }
+    const whole = new Uint8Array(len * SLICES_NEEDED);
     await others(job.have, FIRST, FIRST.map(i => whole.subarray(i * len, (i + 1) * len)));
     return { part: whole.slice(0, job.size) };
   }
@@ -73,6 +79,11 @@ export async function nameSlices(part: Uint8Array): Promise<SlicedPart> {
 }
 export async function slicesOfPart(part: Uint8Array, numbers: readonly number[]): Promise<Uint8Array[]> {
   const made = await run({ part, numbers });
+  if (!made || !('slices' in made)) throw new Error('stopped');
+  return made.slices;
+}
+export async function slicesOfSlices(have: ReadonlyMap<number, Uint8Array>, size: number, numbers: readonly number[]): Promise<Uint8Array[]> {
+  const made = await run({ have, size, numbers });
   if (!made || !('slices' in made)) throw new Error('stopped');
   return made.slices;
 }

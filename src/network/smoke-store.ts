@@ -33,9 +33,9 @@ import { BrowserBlocks } from './smoke/browser-blocks';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/local-blocks';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 import { piecesRootOf } from './smoke/pieces';
-import { partOfSlices } from './smoke/slice-maker';
+import { partOfSlices, slicesOfSlices } from './smoke/slice-maker';
 import { SliceReads, type SlicedAt } from './smoke/slice-reads';
-import { sliceQuery, SliceSource, type SliceRef } from './smoke/slice-source';
+import { sliceQuery, SliceSource, type SliceRef, type TakenSlice } from './smoke/slice-source';
 import { ReadCache } from './smoke/read-cache';
 import { LINE_BODY_MAX } from './storage/line-book';
 import type { FillerFiles } from './storage/filler-files';
@@ -170,6 +170,8 @@ export class SmokeStore {
   private started = false;
   /** Set by StorageManager; every app read path reports through `readBlock`. */
   readObserver?: ReadObserver;
+  /** {@link SliceSourceDeps.again}, wired by the storage manager. */
+  partAgain?: (ref: SliceRef) => Promise<Uint8Array | undefined>;
 
   /** Set by StorageManager: prove which provider accounts run here (storage/provider-proof.ts). */
   onProviderProof?: (nonce: string) => Promise<unknown>;
@@ -635,7 +637,7 @@ export class SmokeStore {
         })()]);
       } finally { clearTimeout(timer); signal.removeEventListener('abort', stop); }
     },
-    make: partOfSlices, isPart: verifyCID,
+    make: partOfSlices, others: slicesOfSlices, isPart: verifyCID,
     failed: (root, addr) => observe(() => this.readObserver?.sliceFailed?.(root, addr)),
   });
 
@@ -1124,8 +1126,8 @@ export class SmokeStore {
     return out;
   }
 
-  /** `of`: where a slice is from, for a storer that makes it when it is fetched (slice-source.ts). */
-  async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, owner?: CachedOwner, extraFallbacks?: string[], of?: SliceRef): Promise<void> {
+  /** `of`: where a slice is from, for a storer that makes it when it is fetched (slice-source.ts), or for this device to make it of others. */
+  async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, owner?: CachedOwner, extraFallbacks?: string[], of?: TakenSlice): Promise<void> {
     this.assertStarted();
 
     if (this.keepsReads) await this.reads.forget(cidStr);   // before the look: it may be on its way out
@@ -1137,11 +1139,11 @@ export class SmokeStore {
         ? [peerHostname, ...extra]
         : extra;
 
-      if (candidates.length === 0) {
+      if (candidates.length === 0 && !of?.from) {
         throw new Error(`Block not found locally and no peer address available: ${cidStr.slice(0, 16)}`);
       }
 
-      const data = await fetchInStages({ mesh: [], custody: candidates }, this.blockSource(cidStr, 'cache', undefined, of), timeoutMs, () => {});
+      const data = of?.from ? await this.sliceReads.slice(of.from.root, cidStr, of, of.from.at, timeoutMs) : await fetchInStages({ mesh: [], custody: candidates }, this.blockSource(cidStr, 'cache', undefined, of), timeoutMs, () => {});
       await this.put(cidStr, data);
     }
 
@@ -1375,10 +1377,18 @@ export class SmokeStore {
   readonly slices = new SliceSource({
     read: cid => this.getBlock(cid),
     store: bytes => this.store(bytes),
+    again: async ref => this.partAgain?.(ref),
     notes: this.notes,
     file: async (root, lists) => this.saveChunkIndex(root, [...new Set([...await this.loadChunkIndex(root) ?? [], ...lists])]),
     has: root => this.hasLocalBlock(root),
   });
+
+  /** A part of an own file others keep in slices, from ten of them, and kept here as before. Undefined: not to be had now. */
+  async bringBack(root: string, cid: string, index: number, timeoutMs: number): Promise<Uint8Array | undefined> {
+    const made = await this.sliceReads.part(root, cid, index, this.readObserver?.slicesOf?.(root) ?? [], timeoutMs);
+    if (made) await this.put(cid, made.data);
+    return made?.data;
+  }
 
   /** Bytes of a block held here; undefined when it is not. */
   blockSize(cid: string): Promise<number | undefined> {

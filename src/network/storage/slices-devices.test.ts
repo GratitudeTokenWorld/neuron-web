@@ -111,6 +111,60 @@ describe('a file in slices', () => {
     expect(live(w)).toBe(46);
   }, 240_000);
 
+  it('once enough people have shown their slices the owner lets its copy go; it still reads the file, and brings a part back only for whom it has just given a slice', async () => {
+    const w = await placed(64), t = fileOf(w), { owner } = w, parts = w.cids.slice(1), lists = t.slices.lists.map(l => l.cid);
+    const here = async (c: readonly string[]) => (await Promise.all(c.map(x => owner.store.hasLocalBlock(x)))).filter(Boolean).length;
+    vi.spyOn(owner.inner, 'retryUnconfirmedDistributions').mockResolvedValue();
+    const deps = { ...owner.inner.shelfCheckDeps, pauseStandingOf: () => 'serving' as const }, first = [...t.confirmedProviders];
+    const check = async () => { vi.setSystemTime(Date.now() + 60_000); await runShelfChecks(deps); await w.settle(); };
+    const isLive = vi.spyOn((owner.sm as unknown as { ledger: { isProviderLive(p: string): boolean } }).ledger, 'isProviderLive');
+    isLive.mockImplementation(p => !first.slice(0, 10).includes(p));         // forty
+    await check();
+    expect(await here(parts)).toBe(2);
+    isLive.mockImplementation(p => !first.slice(0, 9).includes(p));
+    await vi.waitFor(async () => { await check(); expect(await here(parts)).toBe(0); }, { timeout: 20_000, interval: 50 });
+    expect(await here([w.root, ...lists])).toBe(2);
+    expect((await owner.store.retrieveWithMetaPublic(w.root))!.data).toHaveLength(150_000);
+    for (const c of parts) await (owner.store as unknown as { blocks: LocalBlocks }).blocks.delete(c);
+
+    // Anybody may ask for a slice, also of a number a stand-in has in the public list: nothing is fetched for that.
+    (owner.store.slices as unknown as { groups: Map<string, unknown> }).groups.clear();   // those made a minute ago
+    const bring = vi.spyOn(owner.store, 'bringBack');
+    for (let number = 0; number < 70; number += 4) expect(await owner.store.slices.serve({ list: lists[0]!, part: 0, number })).toBeUndefined();
+    expect(bring).not.toHaveBeenCalled();
+
+    isLive.mockImplementation(p => !first.slice(0, 11).includes(p));
+    t.lastDistributed = 0;
+    vi.mocked(owner.inner.retryUnconfirmedDistributions).mockRestore();
+    await owner.inner.retryUnconfirmedDistributions();
+    await vi.waitFor(() => expect(live(w)).toBe(50), { timeout: 60_000, interval: 200 });
+    expect(bring).toHaveBeenCalledTimes(2);                                   // once a part, for all eleven
+    await vi.waitFor(async () => { await check(); expect(await here(parts)).toBe(0); }, { timeout: 20_000, interval: 50 });
+  }, 300_000);
+
+  it('with the owner away and ten slices lost, the first stand-in makes its own from ten others; the owner, back, counts it', async () => {
+    const w = await placed(60), t = fileOf(w), holders = w.others.filter(d => t.confirmedProviders.has(d.pub));
+    await w.owner.inner.holderLists.publishDue();
+    await vi.waitFor(async () => { for (const d of holders) expect((await d.store.getClaims(w.root))?.claims[0]?.list).toBeDefined(); }, { timeout: 20_000 });
+    const list = w.relay.lists.get(w.root)!, first = w.others.find(d => d.pub === list.standIns[0])!, number = numbersIn(list)!.get(first.pub)!;
+    const { sliceFiles } = w.owner.sm as unknown as { sliceFiles: SliceFiles }, own = (await sliceFiles.blocksOf(t.slices, number))!.map(b => b.cid).sort();
+    net.off.add(w.owner.addr);
+    for (const d of holders.slice(0, 10)) for (const c of await d.store.listCached()) await d.store.deleteHeld(c);
+    await w.hours(23);
+    expect(await first.store.listCached()).toEqual([]);
+    for (let i = 0; i < 12 && (await first.store.listCached()).length < 4; i++) { await w.hours(1); await new Promise(r => setTimeout(r, 1_000)); }
+    expect(await blocksHere(w, first)).toEqual(own);
+    expect((await first.store.getClaims(w.root))!.claims[0]!.list!.timestamp).toBe(list.timestamp);
+
+    net.off.delete(w.owner.addr);
+    const owner = await w.restart(w.owner);
+    switchedOn(owner);
+    const now = () => [...owner.inner.trackedCids.get(w.root)!.confirmedProviders];
+    for (let i = 0; i < 6 && !now().includes(first.pub); i++) { vi.setSystemTime(Date.now() + HOUR); await owner.inner.retryUnconfirmedDistributions(); await runShelfChecks(owner.inner.shelfCheckDeps); await new Promise(r => setTimeout(r, 2_000)); }
+    expect(now()).toContain(first.pub);
+    expect(fileOf(w, owner).slices.numbers.get(first.pub)).toBe(number);
+  }, 300_000);
+
   it('a few that go are not made up for; at forty the missing ones are made, for others, and nobody has one twice', async () => {
     const w = await placed(68), t = fileOf(w), first = [...t.confirmedProviders];
     const isLive = vi.spyOn((w.owner.sm as unknown as { ledger: { isProviderLive(p: string): boolean } }).ledger, 'isProviderLive');

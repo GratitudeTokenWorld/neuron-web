@@ -22,6 +22,11 @@ import { localShelfWord, shelfAnswerer, shelfPayload, type ShelfQuestion } from 
 import { claimOf, withList, type ClaimSet } from './claims';
 import { mayAskShelf } from './shelf-gate';
 import { callPayload, callAgainMs, MISSING_NAMED, stillCounted, Watch, type RelayWord } from './watch';
+import { slicesOf } from '../../engine/content/slices';
+import { numbersIn } from '../../engine/content/holder-list';
+import { computeCID } from '../smoke/cid';
+import { encodeSliceList, type SliceList } from '../smoke/slice-list';
+import { partOfRow, type ListedPart } from './slice-checks';
 import { listIsSigned, lookAgainMs, secondLookMs, StandIn } from './stand-in';
 
 /**
@@ -31,10 +36,11 @@ import { listIsSigned, lookAgainMs, secondLookMs, StandIn } from './stand-in';
 
 const DAY = 86_400_000, HOUR = DAY / 24, T0 = 1_800_000_000_000, NET = 'testnet';
 const PARTS = ['p1', 'p2', 'p3'];
-const bytesOf = (cid: string) => new TextEncoder().encode(`the bytes of ${cid}`);
+const made = new Map<string, Uint8Array>();
+const bytesOf = (cid: string) => made.get(cid) ?? new TextEncoder().encode(`the bytes of ${cid}`);
 let pool: Array<{ keys: KeyPair; pub: string }>;
 beforeAll(async () => {
-  pool = await Promise.all(Array.from({ length: 41 }, async () => { const keys = await generateKeyPair(); return { keys, pub: engineAccountId(keys.priv) }; }));
+  pool = await Promise.all(Array.from({ length: 71 }, async () => { const keys = await generateKeyPair(); return { keys, pub: engineAccountId(keys.priv) }; }));
 });
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: T0 }); vi.spyOn(console, 'log').mockImplementation(() => {}); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -42,13 +48,15 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 interface Device { pub: string; keys: KeyPair; on: boolean; blocks: Map<string, Uint8Array>; claims: Map<string, ClaimSet>; watch: Watch; standIn: StandIn; roomy: boolean; asked: number; taking?: boolean }
 
 /** `holders` devices hold the file; `standIns` more are named in the owner's list, in the order of `pool`. */
-function world(holders = 10, standIns = 20, over: Partial<HolderList> = {}) {
-  const owner = pool[40]!, relays: { word: RelayWord | undefined; persons: boolean } = { word: {}, persons: true };
+function world(holders = 10, standIns = 20, over: Partial<HolderList> = {}, sliced?: Sliced) {
+  const shared = sliced ? [sliced.list] : PARTS;
+  const owner = pool[70]!, relays: { word: RelayWord | undefined; persons: boolean } = { word: {}, persons: true };
   const list = (at = T0, o: Partial<HolderList> = {}): HolderList => {
     const l = {
       cid: 'root', owner: owner.pub, timestamp: at, holders: pool.slice(0, holders).map(p => p.pub).sort(),
-      standIns: pool.slice(holders, holders + standIns).map(p => p.pub), parts: partsHash(PARTS), private: true as const, ...over, ...o,
+      standIns: pool.slice(holders, holders + standIns).map(p => p.pub), parts: partsHash(shared), private: true as const, ...over, ...o,
     };
+    if (sliced) Object.assign(l, { slices: { lists: [sliced.list], numbers: [...l.holders, ...l.standIns].map(p => pool.findIndex(o => o.pub === p)) } });
     return { ...l, signature: signStorageMsg(holderListPayload(l, NET), owner.keys) };
   };
   const devices = new Map<string, Device>(), calls: string[] = [], pending: Array<Promise<unknown>> = [];
@@ -61,8 +69,8 @@ function world(holders = 10, standIns = 20, over: Partial<HolderList> = {}) {
     memories.set(pub, kv);
     const answer = shelfAnswerer(disk);
     const store = {
-      isStarted: () => true, listCached: async () => [...claims.keys()], getClaims: async (c: string) => claims.get(c) ?? null,
-      readClaims: async (c: string) => claims.get(c) ?? null, partsOf: async (r: string) => (r === 'root' ? PARTS.filter(c => claims.has(c)) : []),
+      isStarted: () => true, listCached: async () => [...claims.keys()], getClaims: async (c: string) => claims.get(c) ?? null, isCached: async (c: string) => blocks.has(c) && claims.has(c),
+      readClaims: async (c: string) => claims.get(c) ?? null, partsOf: async (r: string) => (r === 'root' ? [...claims.keys()].filter(c => c !== 'root' && c !== 'second') : []),
       localShelfWord: (nonce: string, c: string) => localShelfWord(disk, nonce, c), getBlock: async (c: string) => blocks.get(c) ?? null,
       verifyBlockIntegrity: async (c: string, b: Uint8Array) => String(b) === String(bytesOf(c)), getSmokeHostname: async () => pub,
       askShelf: async (addr: string, q: ShelfQuestion) => {
@@ -83,6 +91,7 @@ function world(holders = 10, standIns = 20, over: Partial<HolderList> = {}) {
     const common = {
       store: store as never, addrOf: (p: string) => (devices.get(p)?.on ? p : undefined), findAddresses: async () => {},
       sign: (q: Omit<ShelfQuestion, 'sig'>) => ({ ...q, sig: signStorageMsg(shelfPayload(q), keys) }), relayWord: async () => relays.word,
+      drawSlices: async (): Promise<ListedPart[]> => { const i = sliced!.draw ?? Math.floor(Math.random() * sliced!.rows.length); return [partOfRow(sliced!.list, i, sliced!.rows[i]!)]; },
     };
     const me: Device = {
       pub, keys, on: was?.on ?? true, blocks, claims, roomy: true, asked: 0,
@@ -102,10 +111,10 @@ function world(holders = 10, standIns = 20, over: Partial<HolderList> = {}) {
       }),
       standIn: new StandIn({
         ...common, network: () => NET, me: async () => ({ pub, addr: pub }), hasRoom: async () => me.roomy, isPerson: async () => relays.persons, graceMs: 0,
-        takeIn: async (l, parts, sources) => {
-          for (const c of [l.cid, ...parts]) {
-            const from = sources.find(s => devices.get(s)?.on && devices.get(s)!.blocks.has(c));
-            if (!from) return false;
+        takeIn: async (l, parts, sources, slices) => {
+          for (const c of [l.cid, ...parts, ...slices?.keys() ?? []]) {
+            const of = slices?.get(c), there = (s: string, b: string) => devices.get(s)?.on && String(devices.get(s)!.blocks.get(b)) === String(bytesOf(b));
+            if (of ? [...of.from!.at].filter(([n, [s]]) => there(s!, sliced!.rows[of.part]!.slices[n]!.cid)).length < 10 : !sources.some(s => there(s, c))) return false;
             blocks.set(c, bytesOf(c));
             claims.set(c, { claims: [{ uploaderPub: l.owner, publishedAt: l.timestamp, attested: true }] });
           }
@@ -132,8 +141,9 @@ function world(holders = 10, standIns = 20, over: Partial<HolderList> = {}) {
     return me;
   };
   const answers = new Map<string, (q: ShelfQuestion) => Promise<string[] | undefined>>();
+  const blocksOf = (d: Device, l = list()) => ['root', ...shared, ...sliced?.rows.map(r => r.slices[numbersIn(l)!.get(d.pub)!]!.cid) ?? []];
   const give = (d: Device, l: HolderList) => {
-    for (const c of ['root', ...PARTS]) {
+    for (const c of blocksOf(d, l)) {
       d.blocks.set(c, bytesOf(c));
       d.claims.set(c, { claims: [{ uploaderPub: owner.pub, publishedAt: T0, attested: true, ...(c === 'root' ? { list: l } : {}) }] });
     }
@@ -141,7 +151,7 @@ function world(holders = 10, standIns = 20, over: Partial<HolderList> = {}) {
   const all = pool.slice(0, holders + standIns).map(p => start(p));
   for (const d of all.slice(0, holders)) give(d, list());
 
-  const has = (d: Device) => ['root', ...PARTS].every(c => d.blocks.has(c));
+  const has = (d: Device) => blocksOf(d).every(c => String(d.blocks.get(c)) === String(bytesOf(c)));
   const copies = () => all.filter(d => d.on && has(d)).length;
   /** One hour, in which every device that is on looks once. */
   const hour = async () => {
@@ -150,8 +160,92 @@ function world(holders = 10, standIns = 20, over: Partial<HolderList> = {}) {
   };
   const hours = async (n: number) => { for (let i = 0; i < n; i++) await hour(); };
   const restart = (i: number) => { const d = start(pool[i]!, all[i]); all[i] = d; return d; };
-  return { owner, list, all, devices, relays, calls, copies, hour, hours, give, restart };
+  return { blocksOf, owner, list, all, devices, relays, calls, copies, hour, hours, give, restart };
 }
+
+/** A file of two parts in slices. `draw`: the part everybody asks about, or one at random. */
+interface Sliced { list: string; rows: SliceList; draw?: number }
+async function inSlices(): Promise<Sliced> {
+  const rows = await Promise.all([50_001, 9_000].map(async (size, p) => ({
+    size, slices: await Promise.all(slicesOf(Uint8Array.from({ length: size }, (_, i) => (i * (p + 3) + (i >> 8)) & 255), Array.from({ length: 70 }, (_, i) => i)).map(async s => {
+      const cid = await computeCID(s);
+      made.set(cid, s);
+      return { cid, pieces: '0'.repeat(64) };
+    })),
+  })));
+  const bytes = encodeSliceList(rows), list = await computeCID(bytes);
+  made.set(list, bytes);
+  return { list, rows };
+}
+
+describe('the owner of a file in slices is gone', () => {
+  const sliced = async (holders = 50, standIns = 12) => world(holders, standIns, {}, await inSlices());
+
+  it('nobody is called for the first nine lost; at the tenth a stand-in makes its own slice, and one for each that goes after that', async () => {
+    const w = await sliced();
+    for (const d of w.all.slice(1, 6)) { d.blocks.clear(); d.claims.clear(); }
+    for (const d of w.all.slice(6, 10)) d.blocks.delete(w.blocksOf(d)[3]!);      // the second part's alone
+    await w.hours(48);
+    expect(w.calls).toEqual([]);
+    for (const n of [10, 11, 12]) {
+      w.all[n]!.blocks.clear();
+      await w.hours(14);
+      expect(w.copies(), String(n)).toBe(41);
+    }
+    expect(w.all.slice(50).filter(d => d.blocks.size > 0)).toEqual(w.all.slice(50, 53));
+    await w.hours(48);
+    expect(w.copies()).toBe(41);
+  }, 300_000);
+
+  it('a holder with somebody else\'s slice, or a spoiled one, does not count, and nobody is counted out by one whose own is spoiled', async () => {
+    const w = await sliced();
+    for (const d of w.all.slice(1, 11)) { const own = w.blocksOf(d).slice(2), of = w.blocksOf(w.all[40]!).slice(2); own.forEach((c, i) => d.blocks.set(c, i ? bytesOf(of[i]!) : bytesOf(c).map(x => x ^ 1))); }
+    await w.hours(25 + 14);
+    expect(w.copies()).toBe(41);
+
+    const x = await sliced(), bad = x.all[0]!;
+    for (const c of x.blocksOf(bad).slice(2)) bad.blocks.set(c, bytesOf(c).map(b => b ^ 1));
+    x.devices.forEach(d => { if (d !== bad) d.watch.round = async () => 0; });
+    for (const d of x.all.slice(1, 9)) d.blocks.clear();
+    await x.hours(48);
+    expect(x.calls).toEqual([]);
+  }, 300_000);
+
+  it('a fifth of the holders a night off moves nothing; gone for days, they are made up for', async () => {
+    const w = await sliced();
+    await w.hours(25);
+    for (const d of w.all.slice(0, 12)) d.on = false;
+    await w.hours(12);
+    expect(w.calls).toEqual([]);
+    await w.hours(4 * 24);
+    expect(w.copies()).toBe(41);
+  }, 300_000);
+
+  it('a stand-in believes no caller: with forty-one it takes nothing, and not without a part that is in the list', async () => {
+    const call = async (w: Awaited<ReturnType<typeof sliced>>, o: { part?: number; missing?: string[] } = { part: 1 }) => {
+      const c = { list: w.list(), parts: [w.blocksOf(w.all[0]!)[1]!], missing: [], from: w.all[0]!.pub, addr: w.all[0]!.pub, to: w.all[50]!.pub, ts: Date.now(), ...o };
+      await w.all[50]!.standIn.called({ ...c, sig: signStorageMsg(callPayload(NET, c), w.all[0]!.keys) });
+      return w.blocksOf(w.all[50]!).every(c => w.all[50]!.blocks.has(c));
+    };
+    const w = await sliced();
+    for (const d of w.all.slice(1, 10)) d.blocks.clear();
+    expect(await call(w)).toBe(false);
+    vi.setSystemTime(Date.now() + 2 * lookAgainMs());
+    w.all[10]!.blocks.delete(w.blocksOf(w.all[10]!)[3]!);
+    expect(await call(w, { part: 0 })).toBe(false);                            // it lost the other part
+    vi.setSystemTime(Date.now() + 2 * lookAgainMs());
+    for (const o of [{}, { part: 2 }, { part: -1 }, { part: 1.5 }, { part: 1e9 }]) { expect(await call(w, o), JSON.stringify(o)).toBe(false); vi.setSystemTime(Date.now() + 2 * lookAgainMs()); }
+    expect(await call(w)).toBe(true);
+    expect(w.copies()).toBe(41);
+
+    const few = await sliced();                                                // nine slices make nothing
+    for (const d of few.all.slice(9)) d.blocks.clear();
+    expect(await call(few)).toBe(false);
+    few.give(few.all[9]!, few.list());                                         // and what it has of it by then does not keep it from going on
+    vi.setSystemTime(Date.now() + 2 * lookAgainMs());
+    expect(await call(few)).toBe(true);
+  }, 120_000);
+});
 
 describe('the owner is gone', () => {
   it('nobody watches in the first day, nor while its own questions come; then those that lost the file are replaced within two hours', async () => {
@@ -435,6 +529,8 @@ describe('stillCounted', () => {
     expect(stillCounted(6, [s(9 * DAY)], T0, true)).toBe(7);
     expect(stillCounted(5, [s(9 * DAY)], T0, true)).toBe(5);
     expect(stillCounted(9, [undefined], T0, false)).toBe(10);
+    expect([36, 30, 22].map(n => stillCounted(n, [s(3 * DAY - 1), s(DAY), s(DAY / 2)], T0, false, true))).toEqual([39, 31, 22]);
+    expect([21, 20].map(n => stillCounted(n, [s(9 * DAY)], T0, true, true))).toEqual([22, 20]);
   });
   it('a stand-in is called again only after it may have looked twice', () => expect(callAgainMs()).toBeGreaterThanOrEqual(secondLookMs()));
 });

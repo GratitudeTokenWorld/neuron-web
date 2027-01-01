@@ -5,6 +5,7 @@
  */
 import { sliceLength, SLICES_NEEDED } from '../../engine/content/slices';
 import { gatherSlices, type SliceFetch } from './slice-reader';
+import type { SliceRef } from './slice-source';
 import { SLICE_LIST_PARTS, tryDecodeSliceList, type SliceList } from './slice-list';
 
 /** One owner's word on a file: its slice lists in order, and where each number can be had. */
@@ -16,6 +17,7 @@ export interface SliceReadsDeps {
   list: (root: string, cid: string) => Promise<Uint8Array>;
   fetch: SliceFetch;
   make: (have: ReadonlyMap<number, Uint8Array>, size: number) => Promise<Uint8Array>;
+  others: (have: ReadonlyMap<number, Uint8Array>, size: number, numbers: readonly number[]) => Promise<Uint8Array[]>;
   isPart: (cid: string, bytes: Uint8Array) => Promise<boolean>;
   failed: (root: string, addr: string) => void;
 }
@@ -49,6 +51,16 @@ export class SliceReads {
       } catch (e) { console.warn(`[SmokeStore] part ${index} of ${root.slice(0, 16)}… not from slices: ${e instanceof Error ? e.message : String(e)}`); }
     }
     return undefined;
+  }
+
+  /** A lost slice made again from ten others; nobody needs to have the part. Rejects when it cannot be. */
+  async slice(root: string, cid: string, { list, part, number }: SliceRef, at: SlicedAt['at'], timeoutMs: number): Promise<Uint8Array> {
+    const row = (await this.read(root, list))?.[part];
+    if (!row) throw new Error('its slice list cannot be read');
+    const have = await gatherSlices(row, sliceLength(row.size), at, this.deps.fetch, { failed: addr => this.deps.failed(root, addr), timeoutMs });
+    const [made] = await this.deps.others(have, row.size, [number]);
+    if (!made || !await this.deps.isPart(cid, made)) throw new Error('ten slices make another one than the list names');
+    return made;
   }
 
   private async read(root: string, cid: string): Promise<SliceList | undefined> {

@@ -16,7 +16,7 @@ import { STREAM_CHUNK_SIZE } from '../smoke/manifest';
 import { askedRedundancyTarget, signReceipt } from './receipts';
 import { cachePayload, cacheRequestExpired, requestCids, sliceRefs } from './payloads';
 import { sliceLength } from '../../engine/content/slices';
-import type { SliceRef } from '../smoke/slice-source';
+import type { SliceRef, TakenSlice } from '../smoke/slice-source';
 import { staleCacheRequest, type WithdrawalClock } from './withdrawal-clock';
 import { attestedClaimant, claimOf, heldForSomeone, MAX_CLAIMANTS_PER_CID } from './claims';
 import type { CacheRequest, StorageReceipt } from './types';
@@ -480,20 +480,20 @@ export class CacheIntake {
    * has checked it). True once all of it is here, held for the owner since the list was signed.
    */
   async takeInSpare(
-    file: { cid: string; parts: readonly string[]; owner: string; listedAt: number }, sources: readonly string[], myProviderPub: string,
+    file: { cid: string; parts: readonly string[]; owner: string; listedAt: number }, sources: readonly string[], myProviderPub: string, slices?: ReadonlyMap<string, TakenSlice>,
   ): Promise<boolean> {
-    const cids = [file.cid, ...file.parts];
+    const cids = [...new Set([file.cid, ...file.parts, ...slices?.keys() ?? []])];
     const stale = staleCacheRequest(this.deps.clock, cids, file.owner, file.listedAt);
     if (stale) { console.warn(`[StorageManager] Not standing in for ${file.cid.slice(0, 16)}…: ${stale}`); return false; }
     return this.takeIn(
       { cid: file.cid, uploaderPub: file.owner, timestamp: file.listedAt, uploaderSmokeAddr: sources[0], confirmedProviderSmokeAddrs: sources.slice(1) },
-      cids, { uploaderPub: file.owner, publishedAt: file.listedAt, attested: true }, myProviderPub, true);
+      cids, { uploaderPub: file.owner, publishedAt: file.listedAt, attested: true }, myProviderPub, true, slices);
   }
 
   /** Fetch what is missing of a verified request, and confirm. True once all of it is held for `owner`. */
   private async takeIn(
     req: Pick<CacheRequest, 'cid' | 'uploaderPub' | 'timestamp' | 'uploaderSmokeAddr' | 'replyAddr' | 'confirmedProviderSmokeAddrs'>,
-    allCids: string[], owner: CachedOwner, myProviderPub: string, spare = false, slices: ReadonlyMap<string, SliceRef> = new Map(),
+    allCids: string[], owner: CachedOwner, myProviderPub: string, spare = false, slices: ReadonlyMap<string, TakenSlice> = new Map(),
   ): Promise<boolean> {
     const { localKeys, store } = this.deps;
     // Before any fetch: a replayed delete arriving mid-download must already
@@ -603,7 +603,7 @@ export class CacheIntake {
    * by a key that copied the CIDs off gossip and named a dead address — would
    * take the owner's later push for itself.
    */
-  private async fetchFor(c: string, req: Pick<CacheRequest, 'uploaderSmokeAddr'>, claim: Claim, providedFallbacks: string[], of?: SliceRef): Promise<boolean> {
+  private async fetchFor(c: string, req: Pick<CacheRequest, 'uploaderSmokeAddr'>, claim: Claim, providedFallbacks: string[], of?: TakenSlice): Promise<boolean> {
     const { store } = this.deps;
     this.awaitBytes(c, claim);
     console.log(`[StorageManager] handleCacheRequest: caching ${c.slice(0, 20)}…`);
@@ -617,7 +617,7 @@ export class CacheIntake {
         const broadFallbacks = store.getAllPeerFallbacks().filter(
           p => p !== req.uploaderSmokeAddr && !providedFallbacks.includes(p),
         );
-        if (broadFallbacks.length === 0) throw primaryErr;
+        if (broadFallbacks.length === 0 || of?.from) throw primaryErr;
         console.log(`[StorageManager] handleCacheRequest: primary failed (${errStr(primaryErr)}), trying ${broadFallbacks.length} broad fallback(s)`);
         await store.cache(c, 180_000, undefined, claim.owner, broadFallbacks, of);
       }

@@ -6,12 +6,12 @@
 import { STEADY_PEOPLE } from '../../engine/content/intake';
 import type { PieceBlock } from '../../engine/content/line-names';
 import { countSlices, giveNumbers, planSlices, type SlicePlan } from '../../engine/content/slice-plan';
-import { sliceLength, SLICES_AIM, SLICES_MAX, SLICES_REPAIR_AT } from '../../engine/content/slices';
+import { SLICES_AIM, SLICES_MAX, SLICES_REPAIR_AT } from '../../engine/content/slices';
 import type { TrackedCidRecord } from '../node-records';
 import type { StreamChunk } from '../smoke/manifest';
 import { SLICE_LIST_PARTS, slicesOfNumber, tryDecodeSliceList, type SliceList } from '../smoke/slice-list';
 import type { SmokeStore } from '../smoke-store';
-import type { DrawnPart } from './slice-checks';
+import { partOfRow, type DrawnPart, type ListedPart } from './slice-checks';
 import type { TrackedCid } from './types';
 
 /** `numbers`: who was given which, the latest last, also those that are gone. `placed`: fifty were there once. */
@@ -26,6 +26,8 @@ export const SLICED_FROM_BYTES = 1024 * 1024;
 const LISTS_OPEN = 4;
 /** Repair rounds in which those who were asked and have not got it all yet are asked again before others get a number in their place. ASSUMED. */
 const PATIENT_ROUNDS = 6;
+/** So long after a holder was given a number, the storer makes that slice for it even when it has no copy any more. ASSUMED: a film at a slow line. */
+export const GIVING_MS = 6 * 3_600_000;
 
 export interface SliceFilesDeps {
   store: Pick<SmokeStore, 'getBlock' | 'blockSize'> & { slices: Pick<SmokeStore['slices'], 'list'> };
@@ -36,6 +38,9 @@ export interface SliceFilesDeps {
 export class SliceFiles {
   private readonly open = new Map<string, Promise<SliceList | undefined>>();
   private readonly naming = new Map<string, Promise<StreamChunk[] | undefined>>();
+
+  /** `first list, number` → when it was given to somebody, who may be fetching it. In memory: after a start they are asked again. */
+  private readonly giving = new Map<string, number>();
 
   constructor(private readonly deps: SliceFilesDeps) {}
 
@@ -75,10 +80,17 @@ export class SliceFiles {
 
   /** One part in so many of a large file, drawn anew each time, to ask its holders about. None: a list cannot be read now. */
   async draw(t: TrackedCid & { slices: SlicedFile }, of: number, random: () => number): Promise<DrawnPart[]> {
-    const left = t.additionalCids.map((_, i) => i), out: DrawnPart[] = [];
+    return (await this.drawFrom(t.slices.lists.map(l => l.cid), of, random) ?? []).flatMap(p => { const cid = t.additionalCids[p.index]; return cid ? [{ ...p, cid }] : []; });
+  }
+  /** The same of anybody's file, by its lists. Undefined: one of them cannot be read here now. */
+  async drawFrom(lists: readonly string[], of: number, random: () => number): Promise<ListedPart[] | undefined> {
+    const last = await this.read(lists[lists.length - 1]!);
+    if (!last) return undefined;
+    const left = Array.from({ length: (lists.length - 1) * SLICE_LIST_PARTS + last.length }, (_, i) => i), out: ListedPart[] = [];
     for (let n = Math.ceil(left.length / of); n > 0; n--) {
-      const [part] = left.splice(Math.floor(random() * left.length), 1), name = t.slices.lists[Math.floor(part! / SLICE_LIST_PARTS)]?.cid, row = name && (await this.read(name))?.[part! % SLICE_LIST_PARTS];
-      if (row) out.push({ tag: `${name.slice(-12)}${part! % SLICE_LIST_PARTS}`, cid: t.additionalCids[part!]!, bytes: sliceLength(row.size), nameOf: number => row.slices[number]!.cid });
+      const index = left.splice(Math.floor(random() * left.length), 1)[0]!, name = lists[Math.floor(index / SLICE_LIST_PARTS)]!, row = (await this.read(name))?.[index % SLICE_LIST_PARTS];
+      if (!row) return undefined;
+      out.push(partOfRow(name, index, row));
     }
     return out;
   }
@@ -108,7 +120,25 @@ export class SliceFiles {
   plan(t: TrackedCid & { slices: SlicedFile }, candidates: readonly string[], isLive: (pub: string) => boolean, domainOf: (pub: string) => string | undefined): SlicePlan {
     return planSlices({ holders: t.confirmedProviders, numbers: t.slices.numbers, isLive, candidates, domainOf, placed: !!t.slices.placed });
   }
-  give(s: SlicedFile, add: SlicePlan['add']): void { giveNumbers(s.numbers, add); }
+  give(s: SlicedFile, add: SlicePlan['add'], now: number): void {
+    giveNumbers(s.numbers, add);
+    for (const [k, at] of this.giving) if (now - at >= GIVING_MS) this.giving.delete(k);
+    for (const { number } of add) this.giving.set(`${s.lists[0]!.cid} ${number}`, now);
+  }
+  /**
+   * Somebody was given a slice just now, this number or any, and has not shown it yet. Only then does a storer without a copy put the part together for it: anybody may ask for a slice, and each part is ten fetches.
+   * It keeps the part until they have theirs ({@link mayLetGo}), so it is fetched once.
+   */
+  isWaiting(t: TrackedCid & { slices: SlicedFile }, now: number, which?: number): boolean {
+    const list = t.slices.lists[0]!.cid;
+    for (const [p, n] of t.slices.numbers) if (t.confirmedProviders.has(p)) this.giving.delete(`${list} ${n}`);
+    return [...t.slices.numbers.values()].some(n => (which ?? n) === n && now - (this.giving.get(`${list} ${n}`) ?? -Infinity) < GIVING_MS);
+  }
+  /** Enough people have shown their slices, and nobody is fetching: the storer needs no copy of its own. */
+  mayLetGo(t: TrackedCid & { slices: SlicedFile }, shown: readonly string[], domainOf: (pub: string) => string | undefined, now: number): boolean {
+    const { numbers, placed } = t.slices;
+    return !!placed && !this.isWaiting(t, now) && countSlices(shown.filter(p => t.confirmedProviders.has(p)), p => numbers.get(p), domainOf).size > SLICES_REPAIR_AT;
+  }
 }
 
 export const isSliced = (t: TrackedCid): t is TrackedCid & { slices: SlicedFile } => t.slices !== undefined;

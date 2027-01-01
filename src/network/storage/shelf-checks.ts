@@ -42,6 +42,8 @@ export interface ShelfCheckDeps {
   drawSlices?: (t: TrackedCid, of: number, random: () => number) => Promise<DrawnPart[]>;
   /** Signed as the owner. */
   sign: (q: Omit<ShelfQuestion, 'sig'>) => ShelfQuestion | undefined;
+  /** These have shown their slices of every part asked about that the owner has a copy of. */
+  shown?: (cid: string, pubs: string[]) => void;
   /** This holder no longer has the file: it stops counting, and a new copy is made now. */
   lost: (cid: string, pub: string, why: string) => void;
   /** This holder did not say whether it has these files. */
@@ -130,13 +132,15 @@ export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
         if (before.has(`${pub} ${cid}`)) note(pub, cid);
       }
     }
+    let shown: string[] | undefined;
     for (const p of drawn) {
       const said = holders().flatMap(pub => {
         const number = trackedCids.get(cid)?.slices?.numbers.get(pub), word = number === undefined ? undefined : wordOf(pub, owner, sliceAsk({ cid: p.nameOf(number), number, tag: p.tag }));
         if (word === GONE) lose(pub, 'it says it does not have its slice');
         return word && word !== GONE && word !== UNSURE ? [{ pub, number: number!, word: wordBytes(word) }] : [];
       });
-      await judgeSlices({ store, addrOf: pub => addrOf.get(pub)!, mayFetch: () => sliceFetches-- > 0, lose, doubt: pub => note(pub, cid), random }, ask, p, said);
+      const right = await judgeSlices({ store, addrOf: pub => addrOf.get(pub)!, mayFetch: () => sliceFetches-- > 0, lose, doubt: pub => note(pub, cid), random }, ask, p, said);
+      if (right) shown = shown ? shown.filter(pub => right.includes(pub)) : right;
     }
     for (const block of blocks) {
       const said = holders().flatMap(pub => { const word = wordOf(pub, owner, block); return word ? [{ pub, word }] : []; });
@@ -171,6 +175,7 @@ export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
         lose(pub, 'it sent wrong bytes');
       }
     }
+    if (shown) deps.shown?.(cid, shown);
   }
   // One shown wrong today is asked for the files that differ too; the next sweeps settle the others'.
   for (const { cid, pubs } of open) for (const pub of pubs) if (caught.has(pub)) note(pub, cid);

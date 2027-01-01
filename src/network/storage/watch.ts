@@ -7,6 +7,8 @@
  * list the owner signed (engine/content/holder-list.ts). It puts nobody out and picks nobody: the owner picked, and a
  * stand-in looks for itself before it takes anything (stand-in.ts), so a liar here can only have a needless look taken.
  *
+ * Of a file in slices (slice-checks.ts) each has another one, and fifty have some. So everybody asks only in one round of five, each holder about its own slice of the same part, and the answers must fit each other and the asker's own.
+ *
  * A deletion looks like a loss. So before any call every relay must answer, and none may know of a withdrawal.
  */
 
@@ -14,9 +16,11 @@ import { bytesToHex, randomBytes } from '@noble/hashes/utils';
 import { PeerBusy, type SmokeStore } from '../smoke-store';
 import { REDUNDANCY_TARGET } from '../../engine/content/custody';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
-import { listExpired, partsHash, type HolderList } from '../../engine/content/holder-list';
-import { askOf, SHELF_LINES, UNSURE, GONE, type ShelfQuestion } from '../smoke/shelf';
+import { listExpired, numbersIn, partsHash, type HolderList } from '../../engine/content/holder-list';
+import { SLICES_REPAIR_AT } from '../../engine/content/slices';
+import { askOf, SHELF_LINES, UNSURE, GONE, wordBytes, type ShelfQuestion } from '../smoke/shelf';
 import { shelfBlocks } from './shelf-checks';
+import { askAbout, rightAtMost, type ListedPart } from './slice-checks';
 import { LISTS_A_QUESTION } from './shelf-gate';
 import { claimOf } from './claims';
 
@@ -28,6 +32,8 @@ export const WATCH_DEVICES = 200, WATCH_LOOKUPS = 5_000, WATCH_CALLS = 30;
 export const callAgainMs = () => STORAGE_EPOCH_MS / 2;
 /** Blocks named as missing in one call: the stand-in fetches each before it asks about it. */
 export const MISSING_NAMED = 4;
+/** Of a file in slices one round in so many: about ten of its fifty holders ask in an hour. ASSUMED. */
+const SLICE_ROUNDS = 5;
 const AT_ONCE = 4;
 /** What is remembered of owners and of silent devices, each; the oldest goes. */
 const MAX_REMEMBERED = 5_000;
@@ -79,16 +85,20 @@ export async function askHolders(
   return { answers: out, refused };
 }
 
-/** What one holder's answer says about one file; `wrong`: the blocks it does not have, or not right. */
+/** What one holder's answer says about one file; `wrong`: the blocks it does not have, or not right. `slices`: questions about its own, whose words are held against each other later. */
 export function verdictOf(
-  words: ReadonlyMap<string, string> | undefined, blocks: readonly string[], truth: ReadonlyMap<string, string>,
+  words: ReadonlyMap<string, string> | undefined, blocks: readonly string[], truth: ReadonlyMap<string, string>, slices: readonly string[] = [],
 ): { is: 'right' | 'gone' | 'silent'; wrong: string[] } {
-  const wrong = blocks.filter(b => { const w = words?.get(b); return w !== undefined && w !== UNSURE && w !== truth.get(b); });
+  const wrong = [...blocks.filter(b => { const w = words?.get(b); return w !== undefined && w !== UNSURE && w !== truth.get(b); }), ...slices.filter(b => words?.get(b) === GONE)];
   if (wrong.length > 0) return { is: 'gone', wrong };
-  return { is: words && blocks.every(b => words.get(b) === truth.get(b)) ? 'right' : 'silent', wrong };
+  return { is: words && blocks.every(b => words.get(b) === truth.get(b)) && slices.every(b => (words.get(b) ?? UNSURE) !== UNSURE) ? 'right' : 'silent', wrong };
 }
 
 const saysAnything = (words: ReadonlyMap<string, string> | undefined): boolean => !!words && [...words.values()].some(w => w !== UNSURE);
+
+/** Good copies, or slices, a file is to have while its owner is away; with no more than `few` nobody waits to see whether the others come back. */
+export const FEW_SLICES = 20;
+export const wantedOf = (list: HolderList): { enough: number; few: number } => (list.slices ? { enough: SLICES_REPAIR_AT + 1, few: FEW_SLICES } : { enough: REDUNDANCY_TARGET, few: 4 });
 
 /** A run of unanswered questions. */
 export interface Silence { since: number; misses: number; last: number }
@@ -96,11 +106,12 @@ export interface Silence { since: number; misses: number; last: number }
 /**
  * The copies that still count. Who says "not here" is gone at once. Who is silent counts for as long as the others leave time
  * to wait: three days when eight or more answer, a day with six or seven, half a day with fewer, and three questions at least.
- * In an outage nobody's silence means a loss, unless five or fewer are left.
+ * In an outage nobody's silence means a loss, unless five or fewer are left. Of slices, of which ten make the file: 35, 25 and 20 in place of eight, six and five. ASSUMED.
  */
-export function stillCounted(right: number, silent: ReadonlyArray<Silence | undefined>, now: number, outage: boolean): number {
-  const wait = STORAGE_EPOCH_MS * (right >= 8 ? 3 : right >= 6 ? 1 : 0.5);
-  return right + silent.filter(s => !s || (outage && right > 5) || s.misses < 3 || now - s.since < wait).length;
+export function stillCounted(right: number, silent: ReadonlyArray<Silence | undefined>, now: number, outage: boolean, sliced = false): number {
+  const [many, some, few] = sliced ? [35, 25, FEW_SLICES] : [8, 6, 5];
+  const wait = STORAGE_EPOCH_MS * (right >= many ? 3 : right >= some ? 1 : 0.5);
+  return right + silent.filter(s => !s || (outage && right > few) || s.misses < 3 || now - s.since < wait).length;
 }
 
 // ── The call ────────────────────────────────────────────────────────────────
@@ -110,10 +121,12 @@ export interface StandInCall {
   /** The file's other blocks; the owner's signature on the list covers them (`HolderList.parts`). */
   parts: string[];
   missing: string[];
+  /** Of a file in slices: a part of which somebody's slice was missing, or any: the stand-in asks about the same one. */
+  part?: number;
   from: string; addr: string; to: string; ts: number; sig: string;
 }
 export const callPayload = (network: string, c: Omit<StandInCall, 'sig'>): string =>
-  `stand-in-v1|${network}|${c.list.signature}|${c.missing.join(',')}|${c.from}|${c.addr}|${c.to}|${c.ts}`;
+  `stand-in-v2|${network}|${c.list.signature}|${c.missing.join(',')}|${c.part ?? ''}|${c.from}|${c.addr}|${c.to}|${c.ts}`;
 
 /** What the relays say of a file, when all of them answered. */
 export interface RelayWord {
@@ -139,7 +152,9 @@ export interface WatchDeps extends AskDeps {
   keepList: (list: HolderList) => Promise<unknown>;
   /** Show this holder the list this device goes by: one of the two may have missed a newer one (storage-manager.ts → onHolderList). */
   showList: (to: string, list: HolderList) => void;
-  call: (to: string, c: Pick<StandInCall, 'list' | 'parts' | 'missing'>) => void;
+  call: (to: string, c: Pick<StandInCall, 'list' | 'parts' | 'missing' | 'part'>) => void;
+  /** Some parts of a file in slices, by its lists (slice-files.ts -> drawFrom). Undefined: not now. */
+  drawSlices: (lists: readonly string[], random: () => number) => Promise<ListedPart[] | undefined>;
   memory: { get(key: string): string | null; set(key: string, value: string): void };
   random?: () => number;
 }
@@ -149,7 +164,11 @@ interface Watched {
   right: Set<string>; silent: Set<string>; wrong: Set<string>;
   /** Stand-ins taking it in now. */
   coming: Set<string>;
+  slices?: Sliced;
 }
+/** `own`: this device's number. `said`: by part, the words of those not known to be wrong. `atMost`: so many can be right. `lost`: a part somebody has no right slice of. */
+interface Sliced { numbers: ReadonlyMap<string, number>; own: number; drawn: ListedPart[]; said: Array<Map<number, Uint8Array>>; atMost: number; lost?: number }
+const asksOf = ({ slices }: Watched, pub: string): string[] => slices?.drawn.map(p => askAbout(p, slices.numbers.get(pub)!)) ?? [];
 
 export class Watch {
   /** Files here with a list, root → when it was last looked at (0: not yet). */
@@ -192,7 +211,7 @@ export class Watch {
       const watched = await this.pick(me, now);
       if (watched.length === 0) return 0;
       const nonce = bytesToHex(randomBytes(16));
-      for (const w of watched) for (const b of w.blocks) w.truth.set(b, await deps.store.localShelfWord(askOf(me, nonce), b).catch(() => UNSURE));
+      for (const w of watched) for (const b of [...w.blocks, ...asksOf(w, me)]) w.truth.set(b, await deps.store.localShelfWord(askOf(me, nonce), b).catch(() => UNSURE));
       // Who does not have it itself is no judge; its own loss is the owner's, or the others', to find.
       let judged = watched.filter(w => [...w.truth.values()].every(t => t !== GONE && t !== UNSURE));
 
@@ -210,7 +229,7 @@ export class Watch {
 
       judged = await this.judge(judged, answered, w => w.list.holders, me);
       for (const w of judged) for (const pub of w.list.holders) this.noteWord(w, pub, answered, now);
-      let short = judged.filter(w => this.count(w, now, outage) < REDUNDANCY_TARGET);
+      let short = judged.filter(w => this.count(w, now, outage) < wantedOf(w.list).enough);
       if (short.length > 0) {
         const { answers: more } = await this.ask(me, nonce, short, w => w.list.standIns);
         short = await this.judge(short, more, w => w.list.standIns, me);
@@ -227,7 +246,7 @@ export class Watch {
           }
           if (took.size > 0) this.took.set(w.cid, took); else this.took.delete(w.cid);
         }
-        short = short.filter(w => this.count(w, now, outage) < REDUNDANCY_TARGET);
+        short = short.filter(w => this.count(w, now, outage) < wantedOf(w.list).enough);
       }
       const calls = await this.callStandIns(short, me, now);
       console.log(`[StorageManager] Watch: ${judged.length} file(s) of absent owners at ${holders.size} holder(s), ${answered.size} answered`
@@ -257,14 +276,14 @@ export class Watch {
       if (lists.length === 0) { this.files.delete(cid); this.took.delete(cid); continue; }
       this.files.set(cid, now);
       for (const { list, publishedAt } of lists) {
-        // In slices each has another one, and there is nothing to hold an answer against yet (pieces.md §10, steps 6 and 7).
-        if (list.slices || listExpired(list, now) || !(list.holders.includes(me) || list.standIns.includes(me))) continue;
+        if (listExpired(list, now) || !(list.holders.includes(me) || list.standIns.includes(me))) continue;
         // Its own times count as signs of life only when they can be true.
         const seen = Math.max(...[this.asked.get(list.owner) ?? 0, publishedAt, list.timestamp].filter(t => t <= now));
         if (now - seen < awayMs()) continue;
-        const parts = await this.partsHeldFor(list);
-        if (!parts) continue;                                            // not all of it is here: nothing to pass on
-        out.push({ cid, list, parts, blocks: shelfBlocks(cid, parts, random), truth: new Map(), right: new Set([me]), silent: new Set(), wrong: new Set(), coming: new Set() });
+        if (list.slices && random() * SLICE_ROUNDS >= 1) continue;
+        const parts = await this.partsHeldFor(list), slices = list.slices && await this.slicesOf(list, me);
+        if (!parts || (list.slices && !slices)) continue;                                            // not all of it is here: nothing to pass on
+        out.push({ cid, list, parts, blocks: shelfBlocks(cid, parts, random), truth: new Map(), right: new Set([me]), silent: new Set(), wrong: new Set(), coming: new Set(), ...(slices ? { slices } : {}) });
         for (const pub of list.holders) if (pub !== me) devices.add(pub);
       }
     }
@@ -274,17 +293,23 @@ export class Watch {
   /** The parts the owner's list covers, when all of them are filed here. Another claimant's request may have filed more under the root. */
   private async partsHeldFor(list: HolderList): Promise<string[] | undefined> {
     const { store } = this.deps, all = await store.partsOf(list.cid);
+    if (list.slices) return list.slices.lists.every(c => all.includes(c)) ? list.slices.lists : undefined;
     if (partsHash(all) === list.parts) return all;
     const mine: string[] = [];
     for (const c of all) if (claimOf(await store.readClaims(c).catch(() => null), list.owner)) mine.push(c);
     return partsHash(mine) === list.parts ? mine : undefined;
   }
 
+  private async slicesOf(list: HolderList, me: string): Promise<Sliced | undefined> {
+    const numbers = numbersIn(list)!, drawn = await this.deps.drawSlices(list.slices!.lists, this.deps.random ?? Math.random).catch(() => undefined);
+    return drawn && { numbers, own: numbers.get(me)!, drawn, said: drawn.map(() => new Map()), atMost: Infinity };
+  }
+
   private async ask(me: string, nonce: string, files: readonly Watched[], names: (w: Watched) => readonly string[]) {
     const questions = new Map<string, AskedFile[]>();
     for (const w of files) for (const pub of names(w)) {
       if (pub === me || (!questions.has(pub) && questions.size >= 2 * WATCH_DEVICES)) continue;
-      questions.set(pub, [...questions.get(pub) ?? [], { at: w.list.timestamp, blocks: w.blocks }]);
+      questions.set(pub, [...questions.get(pub) ?? [], { at: w.list.timestamp, blocks: [...w.blocks, ...asksOf(w, pub)] }]);
     }
     await this.deps.findAddresses([...questions.keys()]).catch(() => 0);
     return askHolders(this.deps, me, nonce, questions);
@@ -297,8 +322,9 @@ export class Watch {
       let ok = true;
       for (const pub of names(w)) {
         if (pub === me) continue;
-        const words = answered.get(pub), v = verdictOf(words, w.blocks, w.truth);
+        const words = answered.get(pub), asked = asksOf(w, pub), v = verdictOf(words, w.blocks, w.truth, asked);
         for (const b of v.wrong) {
+          if (asked.includes(b)) { w.slices!.lost = w.slices!.drawn[asked.indexOf(b)]!.index; continue; }
           if (words!.get(b) !== GONE && !good.has(b)) {
             const own = await store.getBlock(b).catch(() => null);
             good.set(b, !!own && await store.verifyBlockIntegrity(b, own));
@@ -306,16 +332,34 @@ export class Watch {
           if (good.get(b) === false) ok = false;
           w.wrong.add(b);
         }
-        if (v.is === 'right') w.right.add(pub); else if (v.is === 'silent') w.silent.add(pub);
+        if (v.is === 'right') { w.right.add(pub); asked.forEach((b, i) => w.slices!.said[i]!.set(w.slices!.numbers.get(pub)!, wordBytes(words!.get(b)!))); } else if (v.is === 'silent') w.silent.add(pub);
       }
+      if (ok && w.slices) ok = await this.fitting(w, w.slices, me);
       if (ok) out.push(w);
     }
     return out;
   }
 
+  /** Holds the words for each part against each other and this device's own. False: what is here is not right itself. */
+  private async fitting(w: Watched, s: Sliced, me: string): Promise<boolean> {
+    const { store, random = Math.random } = this.deps;
+    s.atMost = Infinity;
+    for (const [i, p] of s.drawn.entries()) {
+      const { wrong, atMost } = rightAtMost(new Map([...s.said[i]!, [s.own, wordBytes(w.truth.get(askAbout(p, s.own))!)]]), [s.own], random);
+      if (atMost <= s.said[i]!.size) {                                   // some do not fit
+        const own = await store.getBlock(p.nameOf(s.own)).catch(() => null);
+        if (!own || !await store.verifyBlockIntegrity(p.nameOf(s.own), own)) return false;
+        s.lost = p.index;
+      }
+      s.atMost = Math.min(s.atMost, atMost);
+      for (const [pub, n] of s.numbers) if (wrong.includes(n) && pub !== me) w.right.delete(pub);
+    }
+    return true;
+  }
+
   private count(w: Watched, now: number, outage: boolean): number {
-    const coming = w.right.size > 4 ? w.coming.size : 0;   // with so few left, one copy too many is better than one late
-    return stillCounted(w.right.size, [...w.silent].map(p => this.silenceOf(w, p)), now, outage) + coming;
+    const right = Math.min(w.right.size, w.slices?.atMost ?? Infinity), coming = right > wantedOf(w.list).few ? w.coming.size : 0;   // with so few left, one copy too many is better than one late
+    return stillCounted(right, [...w.silent].map(p => this.silenceOf(w, p)), now, outage, !!w.slices) + coming;
   }
 
   private waitFor(key: string, now: number): boolean {
@@ -340,9 +384,9 @@ export class Watch {
       if (word.withdrawnAt !== undefined && word.withdrawnAt >= w.list.timestamp) { await deps.withdrawn(w.cid, w.list.owner, word.withdrawnAt); continue; }
       if (word.list && word.list.timestamp > w.list.timestamp) { await deps.keepList(word.list); continue; }   // it decides from the next round on
       this.called.set(`${w.cid} ${next}`, now);
-      deps.call(next, { list: w.list, parts: w.parts, missing: [...w.wrong].filter(b => b !== w.cid).slice(0, MISSING_NAMED) });
+      deps.call(next, { list: w.list, parts: w.parts, missing: [...w.wrong].filter(b => b !== w.cid).slice(0, MISSING_NAMED), ...(w.slices ? { part: w.slices.lost ?? w.slices.drawn[0]!.index } : {}) });
       calls++;
-      console.log(`[StorageManager] Watch: ${w.cid.slice(0, 16)}… has ${w.right.size} good copies left and its owner is away; called ${next.slice(0, 12)}…`);
+      console.log(`[StorageManager] Watch: ${w.cid.slice(0, 16)}… has ${w.right.size} good ${w.slices ? 'slices' : 'copies'} left and its owner is away; called ${next.slice(0, 12)}…`);
     }
     return calls;
   }

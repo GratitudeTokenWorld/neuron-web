@@ -300,13 +300,20 @@ owner's signed request to each holder and in its signed list of holders, where a
 **Built so far** (the same night, used by nothing): 1; 2, with a list for every 256 parts (2 GB), for the names of a large file would fill a phone's memory; the storer's side of 3 (`smoke/slice-maker.ts`, `slice-source.ts`): naming takes 3.2 s
 of a laptop for 8 MB (MEASURED, in Node) and goes on after a restart, making four slices 0.14 s; 4, reading: a part is put together from ten holders, others are asked when some are slow or silent, and a whole copy is the way back (`smoke/slice-reads.ts`; 98 ms to put 8 MB together, MEASURED, in Node); of 5 the formats: the request to a holder carries its
 number (`cache-v3`), the signed list of holders everybody's (`holders-v3`), and a holder fetches its slices by it; and the owner's side of 5 (`storage/slice-files.ts`, `engine/content/slice-plan.ts`): it names the slices, gives
-fifty people a number each, asks a new holder for one of its own slices before it counts, makes up for lost ones once ten are gone, and gives each holder a pay line over its own blocks; and the owner's half of 6 (`storage/slice-checks.ts`): in the hourly question everybody is asked for the same range of its own slice of one drawn part. The answers must fit each other as slices of one part do, so the owner needs no whole copy to judge them. The data check fetches from each holder a slice of its own. Tested between 56 whole devices and two relays' own code
+fifty people a number each, asks a new holder for one of its own slices before it counts, makes up for lost ones once ten are gone, and gives each holder a pay line over its own blocks; and the owner's half of 6 (`storage/slice-checks.ts`): in the hourly question everybody is asked for the same range of its own slice of one drawn part. The answers must fit each other as slices of one part do, so the owner needs no whole copy to judge them. The data check fetches from each holder a slice of its own; and the rest of 6, and 7:
+
+- **With the owner away** each holder asks the others in one round of five about its own slice of the same part (`storage/watch.ts`). It knows its own is right, and the others must fit it. Where too many lie to tell who, it counts
+  as many as could be right at most. With forty or fewer left the next stand-in of the list is called. It asks for itself, about the part the caller names, and makes its own slice from ten others.
+- **The owner lets its whole copy go** (`storage-manager.ts` → `letPartsGo`) once it was given out to fifty and 41 people have shown their slices in one hourly question, and keeps the root and the lists. For a new holder it puts a part together
+  again, keeps it until the holder has shown its slice, and lets it go. It does so for a number it has just given to somebody, and for no other, or anybody could have it fetch its files all day.
+
+Tested between 56 whole devices and two relays' own code
 (`slices-devices.test.ts`, `relay/day-pay-devices.test.ts`), not in a browser.
 
 **Still wrong while the switch is off**, to be done before it goes on:
 
-- Holders do not watch such a file while its owner is away, and no stand-in takes it (the other half of step 6, and step 7).
-- The storer keeps its whole copy for good (step 7).
+- Each stand-in reads a whole file for a tenth of it. One that made ten slices and passed nine on would cost the network a fifth (DERIVED). Only while an owner is away.
+- A holder asks 200 devices in an hour. With many files at many people it comes to each file about every ten days (DERIVED, 10 GB of files of 100 MB), and who only falls silent is noticed after three questions: a month. Who says "not here" counts at once.
 - A second device of the account cannot give lines for what the first one placed in slices: after a deletion it would take them off the line (`owner-lines.ts` → `afterDeletion`). The holder has the owner's signed list and could show it.
 - The app says "sent to 0 providers" while the slices are being named, which takes a laptop 3 s for 8 MB, and does not say that it must stay open.
 - One message holds 64 KB, so a request for a file over some 8 GB would not be sent.

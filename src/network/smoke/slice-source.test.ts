@@ -67,10 +67,11 @@ describe('a slice is made when a holder fetches it', () => {
 describe('the storer', () => {
   /** `cut.some` is held until `free` is called. */
   function source(parts = SLICE_LIST_PARTS) {
-    const notes = new Map<string, Uint8Array>(), made: string[] = [], named: string[] = [], filed: string[][] = [];
+    const notes = new Map<string, Uint8Array>(), made: string[] = [], named: string[] = [], filed: string[][] = [], again: number[] = [];
     let waiting: Array<() => void> = [], here = true;
     const deps: SliceSourceDeps = {
       read: async cid => (here ? new TextEncoder().encode(cid) : null), store: async b => `list${b.byteLength}`, has: async () => here,
+      again: async ({ part, number }) => { again.push(part); await tick(); return number < 60 ? new TextEncoder().encode(`p${part}`) : undefined; },
       notes: { read: async (d, n) => notes.get(`${d}/${n}`), write: async (d, n, b) => { notes.set(`${d}/${n}`, b); }, drop: async (d, n) => { notes.delete(`${d}/${n}`); } },
       file: async (_r, l) => { filed.push([...l]); },
     };
@@ -81,7 +82,7 @@ describe('the storer', () => {
       some: async (p, n) => { made.push(`${text(p)}:${n.join()}`); await new Promise<void>(r => waiting.push(r)); return n.map(x => Uint8Array.of(x)); },
     });
     notes.set('slices/L', new TextEncoder().encode(JSON.stringify(Array.from({ length: parts }, (_, i) => `p${i}`))));
-    return { s, notes, made, named, filed, free: () => { const w = waiting; waiting = []; for (const f of w) f(); }, gone: () => { here = false; } };
+    return { s, notes, made, named, filed, again, free: () => { const w = waiting; waiting = []; for (const f of w) f(); }, gone: () => { here = false; } };
   }
   const tick = () => new Promise(r => setTimeout(r));
 
@@ -114,6 +115,17 @@ describe('the storer', () => {
     expect(all).toHaveLength(2);
     expect(x.filed.at(-1)).toHaveLength(2);
     expect([...x.notes.keys()].filter(k => k.startsWith('slice-rows/'))).toEqual([]);
+  });
+
+  it('a part it has let go comes back once for all who wait for a slice of it; for a slice nobody was given it does not', async () => {
+    const x = source();
+    x.gone();
+    const some = [0, 4, 9].map(number => x.s.serve({ list: 'L', part: 2, number }));
+    await tick(); await tick(); await tick();
+    x.free();
+    expect((await Promise.all(some)).map(s => s![0])).toEqual([0, 4, 9]);
+    expect(x.again).toEqual([2]);
+    expect(await x.s.serve({ list: 'L', part: 3, number: 61 })).toBeUndefined();
   });
 
   it('a file deleted meanwhile leaves nothing behind', async () => {

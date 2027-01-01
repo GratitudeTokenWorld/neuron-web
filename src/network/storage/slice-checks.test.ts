@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { slicesOf, sliceLength, SLICES_MAX } from '../../engine/content/slices';
 import { PeerRefusal } from '../smoke-store';
 import { askedSlice, askOf, localShelfWord, parseShelfQuestion, sliceAsk, wordBytes } from '../smoke/shelf';
-import { judgeSlices, type DrawnPart, type SliceSaid } from './slice-checks';
+import { judgeSlices, rightAtMost, type DrawnPart, type SliceSaid } from './slice-checks';
 
 const part = Uint8Array.from({ length: 60_007 }, (_, i) => (i * 31 + (i >> 7)) & 255), made = slicesOf(part, Array.from({ length: SLICES_MAX }, (_, i) => i)), bytes = sliceLength(part.length);
-const p: DrawnPart = { tag: 'list0', cid: 'part', bytes, nameOf: n => `s${n}` }, ask = askOf('me', '0'.repeat(32));
+const p: DrawnPart = { index: 0, tag: 'list0', cid: 'part', bytes, nameOf: n => `s${n}` }, ask = askOf('me', '0'.repeat(32));
 /** What a holder says that has these bytes as its slice. */
 const says = async (number: number, has: Uint8Array): Promise<SliceSaid> => ({
   pub: `h${number}`, number,
@@ -65,6 +65,18 @@ describe('the hourly question about slices', () => {
   it('with ten or fewer there is nothing to compare: one is asked for its slice', async () => {
     const r = await judge([...await all(9), await says(60, other(60))], null);
     expect([r.lost, r.doubted, r.asked.length]).toEqual([[], [], 1]);
+  });
+
+  it('who looks after another\'s file: how many can be right at most, also when too many lie to tell who', async () => {
+    const words = async (good: number, bad: number) => new Map([...await all(good), ...await Promise.all(Array.from({ length: bad }, (_, i) => says(69 - i, other(69 - i))))].map(s => [s.number, s.word]));
+    let seed = 7;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647, count = async (good: number, bad: number) => { const r = rightAtMost(await words(good, bad), [5], random); return [r.atMost, r.wrong.length]; };
+    expect(await count(40, 0)).toEqual([40, 0]);
+    expect(await count(35, 6)).toEqual([35, 6]);
+    const [most] = await count(20, 20);
+    expect(most).toBeGreaterThanOrEqual(20);
+    expect(most).toBeLessThan(25);
+    expect(await count(6, 3)).toEqual([9, 0]);
   });
 
   it('a question names a slice by name, number and part, and nothing else with a dot', () => {

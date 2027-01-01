@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { partFrom, sliceLength, slicesOf } from '../../engine/content/slices';
+import { partFrom, sliceLength, slicesFrom, slicesOf } from '../../engine/content/slices';
 import { computeCID, verifyCID } from './cid';
 import { encodeSliceList, type SlicedPart } from './slice-list';
 import { SliceReads, type SlicedAt } from './slice-reads';
@@ -28,7 +28,7 @@ describe('a file read from slices', () => {
     const r = new SliceReads({
       list: async (_, cid) => { lists.push(cid); const b = blocks.get(cid); if (!b) throw new Error('nobody has it'); return b; },
       fetch: async (addr, cid, size) => { const b = blocks.get(cid); if (!b || addr === 'a3') throw new Error('404'); expect(b).toHaveLength(size); return b; },
-      make: async (have, size) => partFrom(have, size), isPart: verifyCID, failed: (_, a) => { failed.push(a); },
+      make: async (have, size) => partFrom(have, size), others: async (have, _, numbers) => slicesFrom(have, numbers), isPart: verifyCID, failed: (_, a) => { failed.push(a); },
     });
     return { r, failed, lists };
   };
@@ -42,6 +42,14 @@ describe('a file read from slices', () => {
       expect(got.from.every(s => s.addr !== 'a3' && s.bytes === sliceLength(f.parts[i]!.length))).toBe(true);
     }
     expect(lists).toEqual([f.list]);
+  });
+
+  it('a lost slice is made of ten others, and is the one the list names or none', async () => {
+    const f = await file(3), { r } = reads(f.blocks), named = await computeCID(slicesOf(f.parts[1]!, [66])[0]!), of = { list: f.list, part: 1, number: 66 };
+    expect(await r.slice('root', named, of, at(12), 1_000)).toEqual(slicesOf(f.parts[1]!, [66])[0]);
+    await expect(r.slice('root', named, { ...of, number: 65 }, at(12), 1_000)).rejects.toThrow('another one');
+    await expect(r.slice('root', named, { ...of, part: 2 }, at(12), 1_000)).rejects.toThrow('list');
+    await expect(r.slice('root', named, of, at(9), 1_000)).rejects.toThrow('it takes 10');
   });
 
   it('a list of another file is found out, and the next owner\'s is asked', async () => {

@@ -7,21 +7,25 @@
  *  - fewer than ten of those named give the right answer for the file's root, and for each block the caller misses, which it
  *    fetches first so that it knows what is right. If silence alone makes them fewer than ten, and more than four are there,
  *    right or refusing to say (one that goes by another list refuses, and has the file), it looks again half a day later.
+ * Of a file in slices it takes its own one, which nobody has: the owner's list gives it a number, and it makes the slice from ten others (smoke/slice-reads.ts). It knows no right answer for other people's, so theirs must fit each other, and it
+ * counts to forty-one. Each that is called reads the whole file for a tenth of it: DERIVED, five times what one that made ten of them and passed them on would cost the network.
  * What it takes is on no line, for its owner is away: it keeps its place for a month, then it is among the first to go for one that needs the room (room.ts). Its owner,
  * back, counts it once it has seen it here itself (DECISIONS.md D7).
  */
 
 import { bytesToHex, randomBytes } from '@noble/hashes/utils';
 import type { SmokeStore } from '../smoke-store';
-import { REDUNDANCY_TARGET } from '../../engine/content/custody';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
-import { holderListPayload, listExpired, parseHolderList, partsHash, type HolderList } from '../../engine/content/holder-list';
-import { askOf, shelfWordOf } from '../smoke/shelf';
+import { holderListPayload, listExpired, MAX_SLICE_LISTS, numbersIn, parseHolderList, partsHash, type HolderList } from '../../engine/content/holder-list';
+import { askOf, shelfWordOf, wordBytes } from '../smoke/shelf';
+import { SLICE_LIST_PARTS, tryDecodeSliceList, type SliceList } from '../smoke/slice-list';
+import type { TakenSlice } from '../smoke/slice-source';
 import { verifyStorageMsg } from '../storage-signing';
 import { claimOf } from './claims';
 import { requestCids } from './payloads';
 import { SHELF_CLOCK_MS } from './shelf-gate';
-import { askHolders, callPayload, MISSING_NAMED, verdictOf, type AskDeps, type RelayWord, type StandInCall } from './watch';
+import { askAbout, partOfRow, rightAtMost, type ListedPart } from './slice-checks';
+import { askHolders, callPayload, MISSING_NAMED, verdictOf, wantedOf, type AskDeps, type RelayWord, type StandInCall } from './watch';
 
 /** Calls waiting while one is looked into; more are dropped, the callers call again. */
 export const CALLS_WAITING = 32;
@@ -35,7 +39,7 @@ const MAX_LOOKED = 1_000;
 const LIST_GRACE_MS = 3_000;
 
 export interface StandInDeps extends AskDeps {
-  store: Pick<SmokeStore, 'askShelf' | 'isStarted' | 'getClaims' | 'fetchBlockFromProvider' | 'verifyBlockIntegrity' | 'recordList'>;
+  store: Pick<SmokeStore, 'askShelf' | 'isStarted' | 'getClaims' | 'isCached' | 'fetchBlockFromProvider' | 'verifyBlockIntegrity' | 'recordList'>;
   network: () => string;
   /** The provider account served from this device, with its address. */
   me: () => Promise<{ pub: string; addr: string } | undefined>;
@@ -44,9 +48,10 @@ export interface StandInDeps extends AskDeps {
   relayWord: (cid: string, owner: string) => Promise<RelayWord | undefined>;
   isPerson: (owner: string) => Promise<boolean>;
   /** Take the file in as a spare; true once all of it is here (cache-intake.ts). */
-  takeIn: (list: HolderList, parts: string[], sources: string[]) => Promise<boolean>;
+  takeIn: (list: HolderList, parts: string[], sources: string[], slices?: ReadonlyMap<string, TakenSlice>) => Promise<boolean>;
   taken: (cid: string) => void;
   graceMs?: number;
+  random?: () => number;
 }
 
 const names = (l: HolderList, pub: string): boolean => l.holders.includes(pub) || l.standIns.includes(pub);
@@ -57,11 +62,12 @@ export function parseCall(raw: unknown, network: string): StandInCall | null {
   const r = raw as Record<string, unknown> | null;
   const list = parseHolderList(r?.list);
   if (!r || !list) return null;
-  const { from, addr, to, ts, sig, missing } = r;
+  const { from, addr, to, ts, sig, missing, part } = r;
+  if (list.slices ? !Number.isInteger(part) || (part as number) < 0 || (part as number) >= MAX_SLICE_LISTS * SLICE_LIST_PARTS : part !== undefined) return null;
   if ([from, addr, to, sig].some(v => typeof v !== 'string' || v.length > 512) || !Number.isSafeInteger(ts)) return null;
   const all = requestCids(list.cid, r.parts);
   if (!all || !Array.isArray(missing) || missing.length > MISSING_NAMED || !missing.every(b => all.includes(b as string))) return null;
-  const call = { list, parts: all.slice(1), missing: missing as string[], from, addr, to, ts, sig } as StandInCall;
+  const call = { list, parts: all.slice(1), missing: missing as string[], ...(list.slices ? { part } : {}), from, addr, to, ts, sig } as StandInCall;
   return verifyStorageMsg(call.sig, callPayload(network, call), call.from) ? call : null;
 }
 
@@ -92,7 +98,7 @@ export class StandIn {
     if (!key || this.waiting.has(key) || this.waiting.size >= CALLS_WAITING || now - (this.looked.get(key)?.at ?? -Infinity) < lookAgainMs()) return;
     if (this.working && `${this.working.call.list.cid} ${this.working.call.list.owner}` === key) return;
     const me = await deps.me();
-    if (!me || !deps.store.isStarted() || !list.standIns.includes(me.pub) || list.slices) return;   // slices: watch.ts → pick
+    if (!me || !deps.store.isStarted() || !list.standIns.includes(me.pub)) return;
     const call = parseCall(raw, deps.network());
     if (!call || call.to !== me.pub || call.from === me.pub || !names(list, call.from) || Math.abs(now - call.ts) > SHELF_CLOCK_MS) return;
     if (listExpired(list, now) || list.timestamp > now + SHELF_CLOCK_MS || partsHash(call.parts) !== list.parts) return;
@@ -126,10 +132,15 @@ export class StandIn {
     const { deps } = this, { cid, owner } = call.list;
     const me = await deps.me();
     if (!me) return 'this device serves no storage account now';
-    if (claimOf(await deps.store.getClaims(cid), owner)) {
+    const claimed = !!claimOf(await deps.store.getClaims(cid), owner);
+    /** All of it: one that broke off half-way goes on, or it would say so for good. */
+    const isHere = async (blocks: Iterable<string>): Promise<boolean> => {
+      if (!claimed) return false;
+      for (const b of [cid, ...call.parts, ...blocks]) if (!await deps.store.isCached(b)) return false;
       await deps.store.recordList(call.list);
-      return 'it is here already';
-    }
+      return true;
+    };
+    if (!call.list.slices && await isHere([])) return 'it is here already';
     if (!await deps.hasRoom()) return 'no room';
     const word = await deps.relayWord(cid, owner);
     if (!word) return 'a relay did not answer, so it may have been withdrawn';
@@ -138,32 +149,57 @@ export class StandIn {
     if (!await deps.isPerson(owner)) return 'its owner is not shown to be a person';
 
     const list = () => this.working?.newer ?? call.list;
-    const others = [...list().holders, ...list().standIns].filter(p => p !== me.pub);
+    const gone = list(), numbers = numbersIn(gone), number = numbers?.get(me.pub), { enough, few } = wantedOf(gone);
+    if (!gone.slices !== !call.list.slices || (numbers && number === undefined)) return 'its owner keeps it in another way now';
+    const others = [...gone.holders, ...gone.standIns].filter(p => p !== me.pub);
     await deps.findAddresses(others);
     // What is right it must know itself. From the caller, who says it has the file.
-    const nonce = bytesToHex(randomBytes(16)), blocks = [cid, ...call.missing.filter(b => b !== cid)], truth = new Map<string, string>();
+    const nonce = bytesToHex(randomBytes(16)), blocks = [cid, ...gone.slices?.lists ?? call.missing.filter(b => b !== cid)], truth = new Map<string, string>(), lists: SliceList[] = [];
     for (const b of blocks) {
       const bytes = await deps.store.fetchBlockFromProvider(call.addr, b, 60_000).catch(() => null);
       if (!bytes || !await deps.store.verifyBlockIntegrity(b, bytes)) return 'the caller does not have it';
       truth.set(b, shelfWordOf(askOf(me.pub, nonce), b, bytes));
+      const names = gone.slices && b !== cid ? tryDecodeSliceList(bytes) : undefined;
+      if (names) lists.push(names);
     }
-    const { answers, refused } = await askHolders(deps, me.pub, nonce, new Map(others.map(p => [p, [{ at: list().timestamp, blocks }]])));
+    let asked: ListedPart | undefined;
+    if (gone.slices) {
+      const at = Math.floor(call.part! / SLICE_LIST_PARTS), row = lists[at]?.[call.part! % SLICE_LIST_PARTS];
+      if (lists.length !== gone.slices.lists.length || !row) return 'its slice lists are none, or have no such part';
+      asked = partOfRow(gone.slices.lists[at]!, call.part!, row);
+    }
+    const own = new Map(lists.flatMap((rows, l) => rows.map((r, part) => [r.slices[number!]!.cid, { list: gone.slices!.lists[l]!, part, number: number! }] as const)));
+    if (asked && await isHere(own.keys())) return 'it is here already';
+    const ownAsk = (p: string): string[] => (asked ? [askAbout(asked, numbers!.get(p)!)] : []);
+    const { answers, refused } = await askHolders(deps, me.pub, nonce, new Map(others.map(p => [p, [{ at: gone.timestamp, blocks: [...blocks, ...ownAsk(p)] }]])));
     if (answers.size === 0) return 'nobody else answered: that may be this device\'s own connection';
     await new Promise(r => setTimeout(r, deps.graceMs ?? LIST_GRACE_MS));
     const newest = list();
     if (!newest.standIns.includes(me.pub) || !names(newest, call.from)) return 'its owner has named others since';
     if (newest.parts !== call.list.parts) return 'the newer list names other blocks';
+    if (asked && newest !== gone) return 'its owner has signed a newer list, and the numbers may be others';
 
-    const right = others.filter(p => verdictOf(answers.get(p), blocks, truth).is === 'right');
-    if (right.length >= REDUNDANCY_TARGET) { mark.silentSince = undefined; return `${right.length} have it`; }
-    const silent = newest.holders.filter(p => p !== me.pub && verdictOf(answers.get(p), blocks, truth).is === 'silent').length;
+    const says = new Map(others.map(p => [p, verdictOf(answers.get(p), blocks, truth, ownAsk(p)).is]));
+    let right = others.filter(p => says.get(p) === 'right'), count = right.length;
+    if (asked) {
+      const fit = rightAtMost(new Map(right.map(p => [numbers!.get(p)!, wordBytes(answers.get(p)!.get(ownAsk(p)[0]!)!)])), [], deps.random ?? Math.random);
+      right = right.filter(p => !fit.wrong.includes(numbers!.get(p)!));
+      count = Math.min(right.length, fit.atMost);
+    }
+    if (count >= enough) { mark.silentSince = undefined; return `${count} have it`; }
+    const silent = newest.holders.filter(p => says.get(p) === 'silent').length;
     const refusing = newest.holders.filter(p => refused.has(p)).length;
-    if (right.length + silent >= REDUNDANCY_TARGET && right.length + refusing > 4) {
+    if (count + silent >= enough && count + refusing > few) {
       mark.silentSince ??= Date.now();
-      if (Date.now() - mark.silentSince < secondLookMs()) return `${right.length} have it and ${silent} are silent: it looks again later`;
+      if (Date.now() - mark.silentSince < secondLookMs()) return `${count} have it and ${silent} are silent: it looks again later`;
     }
     const sources = [call.addr, ...right.flatMap(p => deps.addrOf(p) ?? [])];
-    if (!await deps.takeIn(newest, call.parts, [...new Set(sources)])) return 'not all of it could be fetched';
+    let slices: Map<string, TakenSlice> | undefined;
+    if (numbers) {
+      const at = new Map([...others.filter(p => right.includes(p) || says.get(p) === 'silent')].flatMap(p => { const addr = deps.addrOf(p); return addr ? [[numbers.get(p)!, [addr]] as const] : []; }));
+      slices = new Map([...own].map(([c, ref]) => [c, { ...ref, from: { root: cid, at } }]));
+    }
+    if (!await deps.takeIn(newest, call.parts, [...new Set(sources)], slices)) return 'not all of it could be fetched';
     mark.silentSince = undefined;
     await deps.store.recordList(newest);
     deps.taken(cid);

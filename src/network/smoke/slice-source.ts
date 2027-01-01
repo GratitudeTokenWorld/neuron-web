@@ -10,6 +10,8 @@ import { encodeSliceList, SLICE_LIST_PARTS, tryDecodeSliceList, type SlicedPart 
 import { nameSlices, slicesOfPart, SLICES_AT_ONCE } from './slice-maker';
 
 export interface SliceRef { list: string; part: number; number: number }
+/** A slice to be taken in. `from`: nobody has the part, so it is made from ten others; who has which number. */
+export type TakenSlice = SliceRef & { from?: { root: string; at: ReadonlyMap<number, readonly string[]> } };
 export const sliceQuery = ({ list, part, number }: SliceRef): string => `?of=${list}.${part}.${number}`;
 export function parseSliceRef(of: string | null): SliceRef | undefined {
   const m = /^([A-Za-z0-9]{1,128})\.(\d{1,4})\.(\d{1,2})$/.exec(of ?? '');
@@ -26,6 +28,8 @@ const IDLE_MS = 60_000;
 
 export interface SliceSourceDeps {
   read: (cid: string) => Promise<Uint8Array | null>;
+  /** The part is not here any more, for others have its slices: put together again, if this slice is one its owner has just given to somebody (storage/slice-files.ts). */
+  again: (ref: SliceRef) => Promise<Uint8Array | undefined>;
   store: (bytes: Uint8Array) => Promise<string>;
   notes: {
     read(dir: 'slices' | 'slice-rows', name: string): Promise<Uint8Array | undefined>;
@@ -42,6 +46,7 @@ const json = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 
 export class SliceSource {
   private readonly groups = new Map<string, Promise<Uint8Array[] | undefined>>();
+  private readonly coming = new Map<string, Promise<Uint8Array | undefined>>();
   private making = 0;
   private idle?: ReturnType<typeof setTimeout>;
 
@@ -90,7 +95,7 @@ export class SliceSource {
     if (!group) {
       if (this.making >= MAKING_MAX) throw new BlockRefusedError(503, 'Busy');
       this.making++;
-      group = this.make(list, part, Array.from({ length: Math.min(SLICES_AT_ONCE, SLICES_MAX - first) }, (_, i) => first + i)).finally(() => { this.making--; });
+      group = this.make({ list, part, number }, Array.from({ length: Math.min(SLICES_AT_ONCE, SLICES_MAX - first) }, (_, i) => first + i)).finally(() => { this.making--; });
       const made = group;
       made.then(s => { if (!s && this.groups.get(key) === made) this.groups.delete(key); }, () => { if (this.groups.get(key) === made) this.groups.delete(key); });
     }
@@ -101,11 +106,18 @@ export class SliceSource {
     return (await group)?.[number - first];
   }
 
-  private async make(list: string, part: number, numbers: readonly number[]): Promise<Uint8Array[] | undefined> {
-    const noted = await this.deps.notes.read('slices', list);
+  private async make(ref: SliceRef, numbers: readonly number[]): Promise<Uint8Array[] | undefined> {
+    const { list, part } = ref, noted = await this.deps.notes.read('slices', list);
     if (!noted) return undefined;
-    const cid = (JSON.parse(new TextDecoder().decode(noted)) as string[])[part], bytes = cid === undefined ? null : await this.deps.read(cid);
+    const cid = (JSON.parse(new TextDecoder().decode(noted)) as string[])[part], bytes = cid === undefined ? null : await this.deps.read(cid) ?? await this.again(cid, ref);
     return bytes ? this.cut.some(bytes, numbers) : undefined;
+  }
+
+  /** Once for all who wait for a slice of it. */
+  private again(cid: string, ref: SliceRef): Promise<Uint8Array | undefined> {
+    const coming = this.coming.get(cid) ?? this.deps.again(ref).finally(() => { this.coming.delete(cid); });
+    this.coming.set(cid, coming);
+    return coming;
   }
 
   private rest(): void {

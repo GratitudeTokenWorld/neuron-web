@@ -92,11 +92,11 @@ import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { giveNumber, mySeatsPayload, type CheckResult } from '../engine/content/day-check';
 import type { ShelfPost } from '../engine/content/day-pay';
 import { runTimedChecks, TimedMemory, type TimedCheckDeps } from './storage/timed-checks';
-import { callPayload, Watch, type RelayWord } from './storage/watch';
+import { callPayload, Watch, type RelayWord, type StandInCall } from './storage/watch';
 import { StandIn } from './storage/stand-in';
 import { ListExchange } from './storage/list-exchange';
 import { DroppedCopies } from './storage/dropped-copies';
-import { runShelfChecks, ShelfMemory, type ShelfCheckDeps } from './storage/shelf-checks';
+import { PART_SWEEPS, runShelfChecks, ShelfMemory, type ShelfCheckDeps } from './storage/shelf-checks';
 import { DataCheckMemory, runDataChecks, type DataCheckDeps } from './storage/data-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
 import { cachePayload, deletePayload, replacePayload } from './storage/payloads';
@@ -104,6 +104,8 @@ import { GossipObservations } from './storage/gossip-observations';
 import { WithdrawalClock } from './storage/withdrawal-clock';
 import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
 import { isSliced, MAX_SLICE_HOLDERS, SliceFiles, slicedFromRecord, slicedRecord, type SlicedFile } from './storage/slice-files';
+import { SLICE_LIST_PARTS } from './smoke/slice-list';
+import type { SliceRef } from './smoke/slice-source';
 import { SLICES_SAFE } from '../engine/content/slice-plan';
 import { SLICES_AIM, SLICES_NEEDED } from '../engine/content/slices';
 import type { SlicedAt } from './smoke/slice-reads';
@@ -461,6 +463,7 @@ export class StorageManager extends EventEmitter {
       keepList: list => store.recordList(list),
       showList: (to, list) => this.lists.show(to, list),
       call: (to, c) => { void this.callStandIn(to, c); },
+      drawSlices: (lists, random) => this.sliceFiles.drawFrom(lists, PART_SWEEPS, random),
     });
     this.standIn = new StandIn({
       ...asHolder, store,
@@ -471,9 +474,9 @@ export class StorageManager extends EventEmitter {
         return !!p && this.paused === undefined && !this.goesSoon() && await this.room.hasRoom();
       },
       isPerson: owner => this.isPerson(owner),
-      takeIn: async (list, parts, sources) => {
+      takeIn: async (list, parts, sources, slices) => {
         const pub = this.servingPub();
-        return !!pub && this.intake.takeInSpare({ cid: list.cid, parts, owner: list.owner, listedAt: list.timestamp }, sources, pub);
+        return !!pub && this.intake.takeInSpare({ cid: list.cid, parts, owner: list.owner, listedAt: list.timestamp }, sources, pub, slices);
       },
       taken: cid => { this.watch.noteFile(cid); void this.room.tookOver(cid).catch(() => {}); void this.broadcastStorageStatsForLocalProviders(); },
     });
@@ -498,6 +501,7 @@ export class StorageManager extends EventEmitter {
       me: () => { const me = this.servingPub(), keys = me && this.localKeys.get(me); return keys ? engineKeysFromAppPrivate(keys.priv) : undefined; },
     });
     store.onLineAsk = raw => book.answer(raw);
+    store.partAgain = ref => this.partAgain(ref);
     const laid = {
       ...drawn, book,
       lines: async (me: string) => (await this.payRelays.mine(me))?.map(p => p.held),
@@ -622,6 +626,7 @@ export class StorageManager extends EventEmitter {
       },
       drawSlices: async (t, of, random) => (isSliced(t) ? this.sliceFiles.draw(t, of, random) : []),
       lost: (cid, pub, why) => this.copyLost(cid, pub, why),
+      shown: (cid, pubs) => { void this.letPartsGo(cid, pubs).catch(() => {}); },
       doubt: (pub, cids) => {
         if (!spotMemory.there.has(pub)) return;   // away: its lease decides
         spotMemory.doubt(pub, cids);
@@ -982,7 +987,7 @@ export class StorageManager extends EventEmitter {
     this.relayWord = ask;
   }
 
-  private async callStandIn(to: string, c: { list: HolderList; parts: string[]; missing: string[] }): Promise<void> {
+  private async callStandIn(to: string, c: Pick<StandInCall, 'list' | 'parts' | 'missing' | 'part'>): Promise<void> {
     const from = this.servingPub(), keys = from && this.localKeys.get(from), addr = await this.store.getSmokeHostname();
     if (!from || !keys || !addr) return;
     const call = { ...c, from, addr, to, ts: Date.now() };
@@ -1941,7 +1946,7 @@ export class StorageManager extends EventEmitter {
 
     t.lastDistributed = now;
     this.cidStuckCount.set(cid, rounds + 1);              // `admitProven` clears it
-    this.sliceFiles.give(t.slices, plan.add);
+    this.sliceFiles.give(t.slices, plan.add, now);
     noteAssigned(t.assigned ??= new Set(), plan.add.map(a => a.pub), t.confirmedProviders, MAX_SLICE_HOLDERS);
     this.pushing++;
     try {
@@ -2109,6 +2114,27 @@ export class StorageManager extends EventEmitter {
     return this.liveOf(tracked) >= (tracked.slices ? SLICES_SAFE : MIN_REPLICAS);
   }
 
+  /** The same for a file in slices, after an hourly question in which enough people showed theirs. The root and the lists stay: with them this device gives out lost slices again, made from ten others'. */
+  private async letPartsGo(cid: string, shown: string[]): Promise<void> {
+    const t = this.trackedCids.get(cid), now = Date.now(), { store } = this;
+    if (!t || !isSliced(t) || !this.localKeys.has(t.ownerPub)) return;
+    if (!this.sliceFiles.mayLetGo(t, shown.filter(p => this.ledger.isProviderLive(p, now)), this.domains.domainOf(), now)) return;
+    let gone = 0;
+    for (const c of t.additionalCids) if (!this.listedByOtherOwnFile(c, cid, p => this.releasedCids.has(p)) && await store.hasLocalBlock(c)) { await store.deleteBlock(c); gone++; }
+    if (gone === 0) return;
+    console.log(`[StorageManager] Released own copy of ${cid.slice(0, 16)}… — ${shown.length} people have shown their slices`);
+    this.emit('storage:publisher-released', { cid, live: shown.length });
+  }
+
+  /** {@link SliceFiles.isWaiting}: a part this device has let go, for a holder of a slice of it. */
+  private async partAgain({ list, part, number }: SliceRef): Promise<Uint8Array | undefined> {
+    for (const [root, t] of this.trackedCids) {
+      const at = t.slices?.lists.findIndex(l => l.cid === list) ?? -1, index = at * SLICE_LIST_PARTS + part, cid = at < 0 ? undefined : t.additionalCids[index];
+      if (cid && isSliced(t) && this.sliceFiles.isWaiting(t, Date.now(), number)) return this.store.bringBack(root, cid, index, 120_000);
+    }
+    return undefined;
+  }
+
   /**
    * Delete our own copy once `RELEASE_AT` distinct failure domains the owner
    * assigned have PROVEN they serve it (DECISIONS.md D6) — "the publisher keeps
@@ -2122,7 +2148,7 @@ export class StorageManager extends EventEmitter {
     if (!tracked) return;
     if (!this.localKeys.has(tracked.ownerPub)) return;   // not ours to release
     if (this.releasedCids.has(cid)) return;
-    if (tracked.slices) return;                          // it alone can make lost ones again so far (pieces.md §10, step 7)
+    if (tracked.slices) return;                          // letPartsGo
 
     // Cheap gate first: proving costs one fetch per holder.
     const live = this.liveHolderCount(tracked.confirmedProviders);
