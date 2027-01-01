@@ -3,7 +3,7 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2027-01-01): three relays are running** ([Relay boxes](#relay-boxes)), rebuilt from zero that morning on a fresh network, **generation 12**.
+**State (2027-01-01, 14:33): no relay is running.** The three of that morning (generation 12) were deleted by the two-hour rule; the next ones start at **generation 13** or above ([Relay boxes](#relay-boxes)).
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
 (read-only `list`/`show` are fine). Creating these boxes and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01). They are deleted once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01).
 
@@ -87,7 +87,9 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**Rebuilt 2027-01-01** by the checklist below (relay program and app at `bccd351`; 136 checks and `backfill-smoke` passed, served files compared, all three judge). The three before them were deleted that night at 03:08 by the two-hour rule,
+**None since 2027-01-01, 14:33.** The three in the table were deleted by the two-hour rule. They held only the probes' own records (one account, no face), and nothing was copied. Their addresses are still baked into the app until the next rebuild replaces them.
+
+**They were rebuilt 2027-01-01** by the checklist below (relay program and app at `bccd351`; 136 checks and `backfill-smoke` passed, served files compared, all three judge). The three before them were deleted that night at 03:08 by the two-hour rule,
 last at `907e74a`, generation 11; they held only the probes' own records, and nothing was copied. Their story, for the record:
 
 Rebuilt 2026-12-28 by the checklist below, at `2add68b`, on a fresh network at generation 10; wiped to **generation 11** on 2026-12-29 with storage pay, same boxes and keys (DECISIONS). The pair
