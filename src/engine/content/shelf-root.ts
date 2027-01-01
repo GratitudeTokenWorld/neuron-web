@@ -238,20 +238,22 @@ export class Shelf {
   }
 }
 
+/** What else a step must be, and at which byte of its line its block begins. */
+export type StepRule = (s: WalkStep, blockAt: number) => string | null;
 /** The checker's side: do these steps lead from its number to `hash`, each piece the one drawn, all under the signed root? Null, or what is wrong. */
-export function walkError(root: ShelfRoot, nonce: string, hash: Hex, steps: readonly WalkStep[]): string | null {
+export function walkError(root: ShelfRoot, nonce: string, hash: Hex, steps: readonly WalkStep[], rule?: StepRule): string | null {
   if (!Number.isSafeInteger(root.people) || root.people <= 0 || !Number.isSafeInteger(root.bytes) || root.bytes <= 0) return 'an empty shelf';
   if (!Array.isArray(steps) || steps.length !== WALK_STEPS) return 'not the number of steps';
   let h = firstHash(nonce, root);
   for (const [i, s] of steps.entries()) {
-    const wrong = stepError(root, i, h, s);
+    const wrong = stepError(root, i, h, s, rule);
     if (wrong) return `step ${i + 1}: ${wrong}`;
     h = nextHash(h, s.piece);
   }
   return bytesToHex(h) === hash ? null : 'the steps do not lead to the answer';
 }
 
-function stepError(root: ShelfRoot, i: number, h: Uint8Array, s: WalkStep): string | null {
+function stepError(root: ShelfRoot, i: number, h: Uint8Array, s: WalkStep, rule?: StepRule): string | null {
   if (!s?.owners || !s.other || !Array.isArray(s.path)) return 'malformed';
   const lines = words(s.owner, 3), file = words(s.block, 2);
   if (!NAME.test(s.person) || !lines || !file || !HASH.test(s.owners.hash) || !HASH.test(s.other.hash)) return 'malformed';
@@ -271,5 +273,5 @@ function stepError(root: ShelfRoot, i: number, h: Uint8Array, s: WalkStep): stri
   p -= line.offset;
   const block = verifySumProof({ root: lines[2]!, total: s.lineBytes, leaf: { cid: s.block, sizeBytes: s.size }, proof: s.blockProof });
   if (!block || p < block.offset || p >= block.offset + s.size) return 'not the block drawn';
-  return pieceError(file[1]!, s.size, Math.floor((p - block.offset) / PIECE), s.piece, s.path);
+  return pieceError(file[1]!, s.size, Math.floor((p - block.offset) / PIECE), s.piece, s.path) ?? rule?.(s, block.offset) ?? null;
 }
