@@ -3,7 +3,7 @@ import { partFrom, sliceLength, slicesOf } from '../../engine/content/slices';
 import { piecesRoot } from '../../engine/content/shelf-root';
 import { Aside } from './aside';
 import { computeCID } from './cid';
-import { makeSlices, nameSlices, slicesOfPart } from './slice-maker';
+import { makeSlices, nameSlices, partOfSlices, slicesOfPart } from './slice-maker';
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 const bytes = (n: number) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + (i >> 7) * 17) & 255);
@@ -27,6 +27,13 @@ describe('cutting a part', () => {
     for (const some of [[3, 55, 56, 57], [60, 61, 62], [67, 68, 69]]) (await slicesOfPart(part, some)).forEach((s, i) => have.set(some[i]!, s));
     expect(same(partFrom(have, part.length), part)).toBe(true);
   });
+  it('any ten make the part again, and nine do not', async () => {
+    const part = Uint8Array.from({ length: 1_400_003 }, (_, i) => (i * 7 + (i >> 9)) & 255), ten = [3, 9, 12, 20, 33, 41, 50, 58, 66, 69], have = new Map((await slicesOfPart(part, ten)).map((s, i) => [ten[i]!, s]));
+    expect(await partOfSlices(have, part.byteLength)).toEqual(part);
+    have.delete(41);
+    await expect(partOfSlices(have, part.byteLength)).rejects.toThrow();
+  });
+
   it('an empty part is refused', async () => { await expect(makeSlices({ part: new Uint8Array(0) })).rejects.toThrow('empty'); });
 });
 

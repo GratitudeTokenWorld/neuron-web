@@ -15,13 +15,16 @@ import { bytesToHex, randomBytes } from '@noble/hashes/utils';
 import { PeerRefusal, type SmokeStore } from '../smoke-store';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { PauseStanding } from '../../engine/content/presence-pause';
-import { askOf, GONE, SHELF_LINES, SHELF_ROOTS, shelfWordOf, UNSURE, type ShelfQuestion } from '../smoke/shelf';
+import { askOf, GONE, SHELF_LINES, SHELF_ROOTS, shelfWordOf, sliceAsk, UNSURE, wordBytes, type ShelfQuestion } from '../smoke/shelf';
+import { judgeSlices, type DrawnPart } from './slice-checks';
 import { sharedParts, type TrackedCid } from './types';
 
 /** In each sweep one in this many parts of a large file, drawn anew: each about daily on average. Its root, and a file without parts, in every sweep. */
 export const PART_SWEEPS = 24;
 /** Blocks (≤ 8 MB) one sweep may fetch to settle answers that differ; the rest wait for the next sweep. */
 export const SETTLE_FETCHES = 4;
+/** The same for slices (≤ 0.8 MB). */
+export const SLICE_FETCHES = 20;
 /** Holders asked at the same time, and the time one may take in a sweep. */
 const HOLDERS_AT_ONCE = 8, HOLDER_BUDGET_MS = 2 * 60_000;
 
@@ -30,11 +33,13 @@ export class ShelfMemory { unsaid = new Set<string>(); }
 
 export interface ShelfCheckDeps {
   ledger: { providerLedger: Pick<EngineLedger['providerLedger'], 'get'> };
-  store: Pick<SmokeStore, 'isStarted' | 'askShelf' | 'getBlock' | 'localShelfWord' | 'fetchBlockFromProvider' | 'verifyBlockIntegrity'>;
+  store: Pick<SmokeStore, 'isStarted' | 'askShelf' | 'getBlock' | 'localRange' | 'localShelfWord' | 'fetchBlockFromProvider' | 'verifyBlockIntegrity'>;
   trackedCids: Map<string, TrackedCid>;
   pauseStandingOf: (pub: string) => PauseStanding;
   /** Is this owner's key loaded here? Without it nobody is asked, and nobody blamed for not answering. */
   isMine: (owner: string) => boolean;
+  /** Of a file in slices: the parts to ask about, one in `of` (slice-files.ts → draw). */
+  drawSlices?: (t: TrackedCid, of: number, random: () => number) => Promise<DrawnPart[]>;
   /** Signed as the owner. */
   sign: (q: Omit<ShelfQuestion, 'sig'>) => ShelfQuestion | undefined;
   /** This holder no longer has the file: it stops counting, and a new copy is made now. */
@@ -52,6 +57,12 @@ export function shelfBlocks(root: string, parts: readonly string[], random: () =
   return [...new Set(out)];
 }
 
+/** What this holder is asked about its own slices of these parts. */
+function slicesAsked(t: TrackedCid | undefined, pub: string, drawn: readonly DrawnPart[]): string[] {
+  const number = t?.slices?.numbers.get(pub);
+  return number === undefined ? [] : drawn.map(p => sliceAsk({ cid: p.nameOf(number), number, tag: p.tag }));
+}
+
 export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
   const { store, trackedCids, random = Math.random } = deps;
   if (!store.isStarted()) return;
@@ -60,19 +71,19 @@ export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
   // One draw per file for all its holders: only answers about the same block can be compared. A shelf is what one device
   // has of one owner, since the owner signs the question; two provider accounts on a device are asked together.
   interface Shelf { owner: string; addr: string; roots: Set<string>; blocks: Set<string> }
-  const asked = new Map<string, { owner: string; blocks: string[] }>(), shelves = new Map<string, Shelf>(), addrOf = new Map<string, string>();
+  const asked = new Map<string, { owner: string; blocks: string[]; drawn: DrawnPart[] }>(), shelves = new Map<string, Shelf>(), addrOf = new Map<string, string>();
   for (const [cid, t] of trackedCids) {
     if (!deps.isMine(t.ownerPub)) continue;
-    const blocks = shelfBlocks(cid, sharedParts(t), random);
+    const blocks = shelfBlocks(cid, sharedParts(t), random), drawn = t.slices ? await deps.drawSlices?.(t, PART_SWEEPS, random) ?? [] : [];
     for (const pub of t.confirmedProviders) {
       const addr = deps.ledger.providerLedger.get(pub)?.smokeAddr;
       if (!addr || deps.pauseStandingOf(pub) !== 'serving') continue;   // a paused holder's pause decides (D33.3)
-      asked.set(cid, { owner: t.ownerPub, blocks });
+      asked.set(cid, { owner: t.ownerPub, blocks, drawn });
       addrOf.set(pub, addr);
       const key = `${addr} ${t.ownerPub}`, shelf = shelves.get(key) ?? { owner: t.ownerPub, addr, roots: new Set<string>(), blocks: new Set<string>() };
       shelves.set(key, shelf);
       shelf.roots.add(cid);
-      for (const b of blocks) shelf.blocks.add(b);
+      for (const b of [...blocks, ...slicesAsked(t, pub, drawn)]) shelf.blocks.add(b);
     }
   }
   const shuffle = <T,>(xs: T[]): T[] => {
@@ -101,23 +112,31 @@ export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
   }));
 
   const answered = [...words.values()].filter(w => w.size > 0).length;
-  let fetches = SETTLE_FETCHES, gone = 0;
+  let fetches = SETTLE_FETCHES, sliceFetches = SLICE_FETCHES, gone = 0;
   const before = deps.memory.unsaid;
   deps.memory.unsaid = new Set();
   /** holder → files to ask it for itself; and files with answers that differ and no fetch left to settle them. */
   const unsaid = new Map<string, string[]>(), open: Array<{ cid: string; pubs: string[] }> = [], caught = new Set<string>(), mute = new Set<string>();
   const note = (pub: string, cid: string) => { const l = unsaid.get(pub); if (l) l.push(cid); else unsaid.set(pub, [cid]); };
-  for (const [cid, { owner, blocks }] of shuffle([...asked])) {
+  for (const [cid, { owner, blocks, drawn }] of shuffle([...asked])) {
     const ask = askOf(owner, nonce);
     // Read at each use: withdrawn or replaced meanwhile, nobody is judged.
     const holders = () => [...trackedCids.get(cid)?.confirmedProviders ?? []].filter(pub => addrOf.has(pub));
     const lose = (pub: string, why: string) => { if (trackedCids.get(cid)?.confirmedProviders.has(pub)) { gone++; deps.lost(cid, pub, why); } };
     // Nobody answered at all: that is this device's own connection.
     if (answered > 0) for (const pub of holders()) {
-      if (blocks.some(b => (wordOf(pub, owner, b) ?? UNSURE) === UNSURE)) {
+      if ([...blocks, ...slicesAsked(trackedCids.get(cid), pub, drawn)].some(b => (wordOf(pub, owner, b) ?? UNSURE) === UNSURE)) {
         deps.memory.unsaid.add(`${pub} ${cid}`);
         if (before.has(`${pub} ${cid}`)) note(pub, cid);
       }
+    }
+    for (const p of drawn) {
+      const said = holders().flatMap(pub => {
+        const number = trackedCids.get(cid)?.slices?.numbers.get(pub), word = number === undefined ? undefined : wordOf(pub, owner, sliceAsk({ cid: p.nameOf(number), number, tag: p.tag }));
+        if (word === GONE) lose(pub, 'it says it does not have its slice');
+        return word && word !== GONE && word !== UNSURE ? [{ pub, number: number!, word: wordBytes(word) }] : [];
+      });
+      await judgeSlices({ store, addrOf: pub => addrOf.get(pub)!, mayFetch: () => sliceFetches-- > 0, lose, doubt: pub => note(pub, cid), random }, ask, p, said);
     }
     for (const block of blocks) {
       const said = holders().flatMap(pub => { const word = wordOf(pub, owner, block); return word ? [{ pub, word }] : []; });

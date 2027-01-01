@@ -140,6 +140,11 @@ function solve(ten: ReadonlyArray<readonly [number: number, word: Uint8Array]>):
   }
   return a.map(r => r.subarray(K));
 }
+/** What the holder of this number must say, by what the part's own ten say. */
+export function wordFrom(own: readonly Uint8Array[], number: number): Uint8Array {
+  const row = rowOf(number);
+  return Uint8Array.from({ length: SLICE_WORD }, (_, q) => own.reduce((s, w, c) => s ^ mul(row[c]!, w[q]!), 0));
+}
 function fits(own: readonly Uint8Array[], number: number, word: Uint8Array): boolean {
   const row = rowOf(number);
   for (let q = 0; q < SLICE_WORD; q++) { let s = 0; for (let c = 0; c < K; c++) s ^= mul(row[c]!, own[c]![q]!); if (s !== word[q]) return false; }

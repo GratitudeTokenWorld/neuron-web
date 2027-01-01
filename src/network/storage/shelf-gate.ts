@@ -7,7 +7,7 @@
  * waits behind people (smoke/shelf.ts).
  */
 
-import { SHELF_ROOTS, shelfPayload, type ShelfQuestion } from '../smoke/shelf';
+import { askedSlice, SHELF_ROOTS, shelfPayload, type ShelfQuestion } from '../smoke/shelf';
 import { timedPayload, type TimedQuestion } from '../smoke/timed';
 import { verifyStorageMsg } from '../storage-signing';
 import { claimOf, type Claim, type ClaimSet } from './claims';
@@ -76,7 +76,7 @@ async function watcherPass(q: ShelfQuestion, lists: number[], here: ShelfGateDep
   /** block → the root it was asked under, and when the asker's list of that file was signed. */
   const under = new Map<string, { root: string; at: number }>();
   let file = { root: '', at: 0 };
-  q.blocks.forEach((cid, i) => { if (lists[i]) file = { root: cid, at: lists[i]! }; under.set(cid, file); });
+  q.blocks.forEach((cid, i) => { if (lists[i]) file = { root: cid, at: lists[i]! }; under.set(askedSlice(cid)?.cid ?? cid, file); });
 
   const parts = new Map<string, Promise<ReadonlySet<string>>>(), told = new Set<string>();
   const claims = new Map<string, Promise<Claim | undefined>>();

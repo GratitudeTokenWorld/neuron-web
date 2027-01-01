@@ -33,6 +33,8 @@ import { BrowserBlocks } from './smoke/browser-blocks';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/local-blocks';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 import { piecesRootOf } from './smoke/pieces';
+import { partOfSlices } from './smoke/slice-maker';
+import { SliceReads, type SlicedAt } from './smoke/slice-reads';
 import { sliceQuery, SliceSource, type SliceRef } from './smoke/slice-source';
 import { ReadCache } from './smoke/read-cache';
 import { LINE_BODY_MAX } from './storage/line-book';
@@ -101,6 +103,9 @@ export interface ReadObserver {
   listedFor?(root: string): ListedSources;
   listedFailed?(root: string, addr: string): void;
   listedServed?(root: string, addr: string): void;
+  /** Who has which slice of a file in slices; and word that one did not give its own. */
+  slicesOf?(root: string): readonly SlicedAt[];
+  sliceFailed?(root: string, addr: string): void;
   blockRead(read: BlockRead): void;
   /** One read of the file (not a probe, not a seek): demand, its service time and its size. */
   fileRead(root: string, serviceMs: number, bytes: number): void;
@@ -111,8 +116,10 @@ export interface ReadObserver {
 /** Peers a holder list led to for one file, and the one that served its previous block. */
 export interface ListedSources { addrs: readonly string[]; served?: string }
 
-/** Which file a block read belongs to. */
-interface ReadCtx { root: string }
+/** Which file a block read belongs to, and which of its parts the block is. */
+interface ReadCtx { root: string; part?: number }
+/** A holder of a slice that sends nothing for this long is not waited for. Two dial windows. ASSUMED. */
+const SLICE_SILENT_MS = 15_000;
 
 /** A Range to the end: every server then states the length (Content-Range), so readBody ends at the last byte. */
 const WHOLE_RANGE = { Range: `bytes=0-${Number.MAX_SAFE_INTEGER}` };
@@ -583,6 +590,15 @@ export class SmokeStore {
     this.assertStarted();
     const obs = this.readObserver;
     const t0 = Date.now();
+    const slices = ctx.part === undefined ? undefined : obs?.slicesOf?.(ctx.root);
+    if (slices?.length && !await this.blocks.has(cid).catch(() => false)) {
+      const made = await this.sliceReads.part(ctx.root, cid, ctx.part!, slices, timeoutMs);
+      if (made) {
+        await this.keepRead(cid, made.data);
+        for (const s of made.from) observe(() => obs?.blockRead({ root: ctx.root, cid: s.cid, bytes: s.bytes, latencyMs: Date.now() - t0, servedBy: s.addr }));
+        return made.data;
+      }
+    }
     let read: { data: Uint8Array; servedBy?: string };
     try {
       read = await this.retrieveWithSource(cid, timeoutMs, obs?.sourcesFor(ctx.root, cid), {
@@ -600,6 +616,28 @@ export class SmokeStore {
     }));
     return read.data;
   }
+
+  private readonly sliceReads = new SliceReads({
+    list: (root, cid) => this.readBlock(cid, { root }, 60_000),
+    fetch: async (addr, cid, size, signal) => {
+      const ctl = new AbortController(), stop = () => ctl.abort();
+      let timer = setTimeout(stop, SLICE_SILENT_MS);
+      const more = () => { clearTimeout(timer); timer = setTimeout(stop, SLICE_SILENT_MS); };
+      signal.addEventListener('abort', stop, { once: true });
+      const silent = new Promise<never>((_, no) => { ctl.signal.addEventListener('abort', () => no(new Error(`peer ${addr.slice(0, 8)} is silent, or not wanted any more`)), { once: true }); });
+      try {
+        return await Promise.race([silent, (async () => {
+          const resp = await this.peerFetch(addr, `http://${addr}:${SMOKE_BLOCK_PORT}/block/${cid}`, { headers: WHOLE_RANGE });
+          if (!resp.ok || ctl.signal.aborted) { unread(resp); throw new Error(`peer ${addr.slice(0, 8)} returned ${resp.status}`); }
+          const data = await readBody(resp, more, { signal: ctl.signal, max: size });
+          if (data.byteLength !== size || !await verifyCID(cid, data)) throw new Error(`peer ${addr.slice(0, 8)} sent bytes that are not the slice`);
+          return data;
+        })()]);
+      } finally { clearTimeout(timer); signal.removeEventListener('abort', stop); }
+    },
+    make: partOfSlices, isPart: verifyCID,
+    failed: (root, addr) => observe(() => this.readObserver?.sliceFailed?.(root, addr)),
+  });
 
   /** One read of a file — once per read, never per block, chunk or seek (demand counts reads). */
   private noteFileRead(root: string, startedAt: number, bytes: number): void {
@@ -855,8 +893,8 @@ export class SmokeStore {
       // Assembles in RAM — use retrieveStream for true streaming.
       const aesKey = await deriveContentKey(keys);
       const parts: Uint8Array[] = [];
-      for (const chunk of meta.streamChunks) {
-        const raw = await this.localBlock(chunk.cid) ?? await this.readBlock(chunk.cid, ctx);
+      for (const [part, chunk] of meta.streamChunks.entries()) {
+        const raw = await this.localBlock(chunk.cid) ?? await this.readBlock(chunk.cid, { ...ctx, part });
         const plain = await decryptBytes(raw, aesKey);
         if (!plain) return undefined;
         parts.push(plain);
@@ -867,7 +905,7 @@ export class SmokeStore {
     }
 
     if (!meta.contentCid) return undefined;
-    const data = await this.readDecrypted(meta.contentCid, keys, 600_000, ctx);
+    const data = await this.readDecrypted(meta.contentCid, keys, 600_000, { ...ctx, part: 0 });
     if (!data) return undefined;
     this.noteFileRead(metaCid, t0, data.byteLength);
     return { data, meta };
@@ -913,8 +951,8 @@ export class SmokeStore {
 
       if (meta.streamChunks?.length) {
         const parts: Uint8Array[] = [];
-        for (const chunk of meta.streamChunks) {
-          parts.push(await this.localBlock(chunk.cid) ?? await this.readBlock(chunk.cid, ctx));
+        for (const [part, chunk] of meta.streamChunks.entries()) {
+          parts.push(await this.localBlock(chunk.cid) ?? await this.readBlock(chunk.cid, { ...ctx, part }));
         }
         const data = concatBytes(parts);
         this.noteFileRead(metaCid, t0, data.byteLength);
@@ -922,7 +960,7 @@ export class SmokeStore {
       }
 
       if (!meta.contentCid) return undefined;
-      const data = await this.readBlock(meta.contentCid, ctx, 600_000);
+      const data = await this.readBlock(meta.contentCid, { ...ctx, part: 0 }, 600_000);
       this.noteFileRead(metaCid, t0, data.byteLength);
       return { data, meta };
     } catch { return undefined; }
@@ -1009,9 +1047,9 @@ export class SmokeStore {
           try {
             let data: Uint8Array | undefined;
             if (smallMeta.encrypted && keys) {
-              data = await store.readDecrypted(smallMeta.contentCid!, keys, 600_000, ctx);
+              data = await store.readDecrypted(smallMeta.contentCid!, keys, 600_000, { ...ctx, part: 0 });
             } else if (smallMeta.contentCid) {
-              data = await store.readBlock(smallMeta.contentCid, ctx);
+              data = await store.readBlock(smallMeta.contentCid, { ...ctx, part: 0 });
             }
             if (!data) throw new Error('The content could not be read');   // an empty stream would pass for an empty file
             noteOnce(data.byteLength);
@@ -1032,9 +1070,9 @@ export class SmokeStore {
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
         if (chunkIdx >= chunks.length) { controller.close(); return; }
-        const chunk = chunks[chunkIdx++];
+        const part = chunkIdx++, chunk = chunks[part];
         try {
-          const raw = await store.localBlock(chunk.cid) ?? await store.readBlock(chunk.cid, ctx);
+          const raw = await store.localBlock(chunk.cid) ?? await store.readBlock(chunk.cid, { ...ctx, part });
           if (aesKey) {
             const plain = await decryptBytes(raw, aesKey);
             if (!plain) { controller.error(new Error(`Chunk ${chunkIdx} decryption failed`)); return; }
@@ -1073,7 +1111,7 @@ export class SmokeStore {
 
     for (const { index, plainOffset } of chunksForRange(meta.size, chunks.length, start, end)) {
       const chunk = chunks[index];
-      const raw = await this.localBlock(chunk.cid) ?? await this.readBlock(chunk.cid, ctx);
+      const raw = await this.localBlock(chunk.cid) ?? await this.readBlock(chunk.cid, { ...ctx, part: index });
       const plain = aesKey ? await decryptBytes(raw, aesKey) : raw;
       if (!plain) throw new Error(`Decryption failed for chunk ${chunk.cid}`);
       parts.push(sliceChunk(plain, plainOffset, start, end));

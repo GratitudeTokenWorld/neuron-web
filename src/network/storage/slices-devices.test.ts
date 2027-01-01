@@ -7,7 +7,10 @@ import { holderListPayload, numbersIn, partsHash } from '../../engine/content/ho
 import { verifyStorageMsg } from '../storage-signing';
 import { giveNumbers } from '../../engine/content/slice-plan';
 import { isSliced, type SlicedFile, type SliceFiles } from './slice-files';
+import { runShelfChecks } from './shelf-checks';
+import { runDataChecks, type DataCheckDeps } from './data-checks';
 import type { TrackedCid } from './types';
+import type { LocalBlocks } from '../smoke/local-blocks';
 
 const live = (w: World, d = w.owner) => d.sm.holderCounts(w.root).live;
 const fileOf = (w: World, d = w.owner): TrackedCid & { slices: SlicedFile } => {
@@ -60,6 +63,53 @@ describe('a file in slices', () => {
     expect(live(w, again)).toBe(50);
     expect([...fileOf(w, again).slices.numbers]).toEqual([...numbers]);
   }, 180_000);
+
+  it('a stranger reads it from ten of them: the storer and a good many others are off, and one sends something else', async () => {
+    const w = await placed(53), t = fileOf(w);
+    await w.owner.inner.holderLists.publishDue();
+    const list = w.relay.lists.get(w.root)!, reader = w.others.find(d => !list.holders.includes(d.pub))!, read = reader.sm as unknown as { listed: { slicesOf(r: string): Array<{ at: Map<number, string[]> }> } };
+    net.off.add(w.owner.addr);
+    for (const p of list.holders.slice(0, 25)) net.off.add(w.others.find(d => d.pub === p)!.addr);
+    const liar = w.others.find(d => d.pub === list.holders[30])!;
+    const blocks = (liar.store as unknown as { blocks: { read(c: string): Promise<Uint8Array | null> } }).blocks, real = blocks.read.bind(blocks);
+    vi.spyOn(blocks, 'read').mockImplementation(async c => { const b = await real(c); return b && c !== w.root && !t.slices.lists.some(l => l.cid === c) ? b.map(x => x ^ 1) : b; });
+    await reader.sm.learnSources(w.root, [w.owner.pub], [list]);
+    expect(read.listed.slicesOf(w.root)[0]!.at.size).toBeGreaterThanOrEqual(24);
+    const got = (await reader.store.retrieveWithMetaPublic(w.root))!;
+    expect(got.data).toHaveLength(150_000);
+    expect(await reader.store.hasLocalBlock(w.cids[1]!)).toBe(true);           // it has the parts now, as after any read
+    for (const i of [0, 1]) expect(got.data.subarray(i * 75_000, (i + 1) * 75_000)).toEqual(await w.owner.store.getBlock(w.cids[i + 1]!));
+  }, 180_000);
+
+  it('the hourly question finds who lost its slice, or has another\'s, and nobody else; with the storer\'s copy and without', async () => {
+    const w = await placed(52), t = fileOf(w), holders = w.others.filter(d => t.confirmedProviders.has(d.pub)), deps = { ...w.owner.inner.shelfCheckDeps, pauseStandingOf: () => 'serving' as const };
+    vi.spyOn(w.owner.inner, 'retryUnconfirmedDistributions').mockResolvedValue();
+    const inside = (d: typeof holders[number]) => (d.store as unknown as { blocks: LocalBlocks }).blocks;
+    const sliceOf = async (d: typeof holders[number]) => (await (w.owner.sm as unknown as { sliceFiles: SliceFiles }).sliceFiles.blocksAt(t.slices, d.pub))!.slice(1);
+    const spoil = async (d: typeof holders[number], how: (b: Uint8Array) => Uint8Array) => {
+      for (const { cid } of await sliceOf(d)) { const was = (await inside(d).read(cid))!; await inside(d).delete(cid); await inside(d).write(cid, how(was)); }
+    };
+    const sweeps = async () => { for (let i = 0; i < 12; i++) { vi.setSystemTime(Date.now() + 60_000); await runShelfChecks(deps); } };   // one of the two parts each time, at random
+    await sweeps();
+    expect(live(w)).toBe(50);
+    for (const b of await sliceOf(holders[7]!)) await holders[7]!.store.deleteHeld(b.cid);
+    await spoil(holders[8]!, b => b.map(x => x ^ 3));
+    await sweeps();
+    expect(holders.filter(d => !t.confirmedProviders.has(d.pub))).toEqual([holders[7], holders[8]]);
+
+    for (const c of w.cids.slice(1)) await inside(w.owner).delete(c);
+    await spoil(holders[9]!, b => b.map(x => x ^ 3));
+    await sweeps();
+    expect(holders.filter(d => !t.confirmedProviders.has(d.pub))).toEqual([holders[7], holders[8], holders[9]]);
+
+    // One that says nothing about them is asked for the slice itself.
+    const data = (w.owner.sm as unknown as { dataCheckDeps: DataCheckDeps }).dataCheckDeps, mute = holders[10]!;
+    await spoil(mute, b => new Uint8Array(b.length));
+    data.memory.doubt(mute.pub, [w.root]);
+    await runDataChecks({ ...data, pauseStandingOf: () => 'serving', isThere: p => p === mute.pub });
+    expect(t.confirmedProviders.has(mute.pub)).toBe(false);
+    expect(live(w)).toBe(46);
+  }, 240_000);
 
   it('a few that go are not made up for; at forty the missing ones are made, for others, and nobody has one twice', async () => {
     const w = await placed(68), t = fileOf(w), first = [...t.confirmedProviders];

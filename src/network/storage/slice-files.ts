@@ -6,11 +6,12 @@
 import { STEADY_PEOPLE } from '../../engine/content/intake';
 import type { PieceBlock } from '../../engine/content/line-names';
 import { countSlices, giveNumbers, planSlices, type SlicePlan } from '../../engine/content/slice-plan';
-import { SLICES_AIM, SLICES_MAX, SLICES_REPAIR_AT } from '../../engine/content/slices';
+import { sliceLength, SLICES_AIM, SLICES_MAX, SLICES_REPAIR_AT } from '../../engine/content/slices';
 import type { TrackedCidRecord } from '../node-records';
 import type { StreamChunk } from '../smoke/manifest';
-import { slicesOfNumber, tryDecodeSliceList, type SliceList } from '../smoke/slice-list';
+import { SLICE_LIST_PARTS, slicesOfNumber, tryDecodeSliceList, type SliceList } from '../smoke/slice-list';
 import type { SmokeStore } from '../smoke-store';
+import type { DrawnPart } from './slice-checks';
 import type { TrackedCid } from './types';
 
 /** `numbers`: who was given which, the latest last, also those that are gone. `placed`: fifty were there once. */
@@ -68,6 +69,16 @@ export class SliceFiles {
       const list = await this.read(cid);
       if (!list) return undefined;
       out.push(...slicesOfNumber(list, number));
+    }
+    return out;
+  }
+
+  /** One part in so many of a large file, drawn anew each time, to ask its holders about. None: a list cannot be read now. */
+  async draw(t: TrackedCid & { slices: SlicedFile }, of: number, random: () => number): Promise<DrawnPart[]> {
+    const left = t.additionalCids.map((_, i) => i), out: DrawnPart[] = [];
+    for (let n = Math.ceil(left.length / of); n > 0; n--) {
+      const [part] = left.splice(Math.floor(random() * left.length), 1), name = t.slices.lists[Math.floor(part! / SLICE_LIST_PARTS)]?.cid, row = name && (await this.read(name))?.[part! % SLICE_LIST_PARTS];
+      if (row) out.push({ tag: `${name.slice(-12)}${part! % SLICE_LIST_PARTS}`, cid: t.additionalCids[part!]!, bytes: sliceLength(row.size), nameOf: number => row.slices[number]!.cid });
     }
     return out;
   }

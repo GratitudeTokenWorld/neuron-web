@@ -7,7 +7,7 @@ import { BlockRefusedError } from './local-blocks';
 import type { StreamChunk } from './manifest';
 import { piecesRootOf } from './pieces';
 import { encodeSliceList, SLICE_LIST_PARTS, tryDecodeSliceList, type SlicedPart } from './slice-list';
-import { nameSlices, slicesOfPart, SLICES_AT_ONCE, stopSliceWorker } from './slice-maker';
+import { nameSlices, slicesOfPart, SLICES_AT_ONCE } from './slice-maker';
 
 export interface SliceRef { list: string; part: number; number: number }
 export const sliceQuery = ({ list, part, number }: SliceRef): string => `?of=${list}.${part}.${number}`;
@@ -21,7 +21,7 @@ export function parseSliceRef(of: string | null): SliceRef | undefined {
 const KEPT = 4;
 /** And so many being made; who comes then is told to come again. Anybody may ask, and each costs 8 MB of reading and 150 ms. ASSUMED. */
 const MAKING_MAX = 8;
-/** After this without a question all of it is let go. */
+/** After this without a question they are let go. */
 const IDLE_MS = 60_000;
 
 export interface SliceSourceDeps {
@@ -113,7 +113,6 @@ export class SliceSource {
     this.idle = setTimeout(() => {
       if (this.making > 0) { this.rest(); return; }
       this.groups.clear();
-      stopSliceWorker();
     }, IDLE_MS);
     (this.idle as { unref?: () => void }).unref?.();
   }

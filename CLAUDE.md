@@ -79,7 +79,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2027-01-01): **4,511 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 389 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2027-01-01): **4,523 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 391 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -152,7 +152,7 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   consensus/      VRF, sortition, committees, weight, slashing, fraud
   content/        CIDs, chunking, provider-ledger (+ lease clock), custody,
                   custody-sampling, presence, storage-price / storage-charge / escrow (the fee), checker-draw /
-                  day-check / shelf-root / line-names (the daily checks), filler (shows empty space), slices (parts of a part; their names: network/smoke/slice-list.ts; who gets which: slice-plan, network/storage/slice-files.ts; switched off), day-pay (statement, close, collecting), calibration,
+                  day-check / shelf-root / line-names (the daily checks), filler (shows empty space), slices (parts of a part; their names: network/smoke/slice-list.ts; who gets which: slice-plan, network/storage/slice-files.ts; reading: smoke/slice-reads.ts; checking: storage/slice-checks.ts; switched off), day-pay (statement, close, collecting), calibration,
                   device-capacity, failure-domain, file-index
   net/            relay-directory, archive-backfill, window-limiter
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)

@@ -10,6 +10,7 @@ import { PeerRefusal, type SmokeStore } from '../smoke-store';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { CustodySignals } from '../../engine/content/custody';
 import type { PauseStanding } from '../../engine/content/presence-pause';
+import { fetchSlice } from './slice-checks';
 import { checksFor, Doubts, FULL_PASS_EVERY } from './spot-checks';
 import { sharedParts, type TrackedCid } from './types';
 
@@ -19,6 +20,9 @@ export const DATA_CHECK_BYTES = 16 * 1024;
 export const DATA_CHECK_SHARE = 1 / 6;
 /** The share at a holder of `files` of this owner: like the root checks, a few files a sweep, and each about weekly (spot-checks.ts). */
 export const dataCheckShare = (files: number): number => Math.min(DATA_CHECK_SHARE, checksFor(files) / Math.max(1, files));
+
+/** Slices (≤ 0.8 MB) fetched in a sweep, of all files together. ASSUMED. */
+export const SLICES_A_SWEEP = 8;
 
 /** Time one sweep may spend on open failures and passes; files due by chance are few and always asked. */
 export const DATA_BUDGET_MS = 2 * 60_000;
@@ -42,6 +46,8 @@ export interface DataCheckDeps {
   pauseStandingOf: (pub: string) => PauseStanding;
   /** This sweep's root checks found it there. One that is away is left to its lease: here it would lose its place file by file. */
   isThere: (pub: string) => boolean;
+  /** Of a file in slices: the name of one this holder should have, at random. */
+  sliceOf?: (t: TrackedCid, pub: string) => Promise<string | undefined>;
   /** As SpotCheckDeps.noteDropped. */
   noteDropped?: (cid: string, pub: string) => void;
   memory: DataCheckMemory;
@@ -65,7 +71,7 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
   const { store, signals, memory, random = Math.random } = deps;
   if (!store.isStarted()) return;
   const sweep = ++memory.sweep, until = Date.now() + DATA_BUDGET_MS;
-  let mayFetch = true;
+  let mayFetch = true, slices = SLICES_A_SWEEP;
   const files = new Map<string, number>();
   for (const t of deps.trackedCids.values()) {
     if (t.additionalCids.length > 0) for (const pub of t.confirmedProviders) files.set(pub, (files.get(pub) ?? 0) + 1);
@@ -117,6 +123,19 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
       if (refused) { deps.noteDropped?.(cid, pub); drop(pub, 'it says it does not have a part of the file'); }
       else if (signals.shouldEvict(streak(cid), pub)) drop(pub, `it did not give a part of the file ${n} times in a row`);
     };
+
+    if (tracked.slices) {
+      // Each has its own, which bears its name: no copy here is needed to see that it is right. In another order each time, for not all may be asked.
+      for (const { pub, addr } of due.map(h => ({ ...h, r: random() })).sort((a, b) => a.r - b.r)) {
+        const cidOf = slices > 0 ? await deps.sliceOf?.(tracked, pub) : undefined;
+        if (!cidOf) continue;
+        slices--;
+        const is = await fetchSlice(store, addr, cidOf);
+        memory.pass.get(pub)?.left.delete(cid);
+        if (is === 'right') signals.recordSuccess(streak(cid), pub); else if (is === 'wrong') wrong(pub); else missed(pub, is === 'gone');
+      }
+      continue;
+    }
 
     const part = parts[Math.floor(random() * parts.length)]!;
     /** The part whole from a random holder, hash-checked; null when none may be fetched or that holder failed. */

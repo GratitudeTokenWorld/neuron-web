@@ -20,7 +20,7 @@ function setup(holders: Record<string, Holder>, files: Record<string, string[]>,
   const deps: ShelfCheckDeps = {
     ledger: { providerLedger: { get: ((pub: string) => ({ pub, smokeAddr: pub })) as never } },
     store: {
-      isStarted: () => true,
+      isStarted: () => true, localRange: async () => null,
       askShelf: async (pub, q) => {
         pages.push({ pub, blocks: q.blocks });
         if (holders[pub]!.silent) throw new Error('timeout');

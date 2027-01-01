@@ -105,13 +105,14 @@ import { WithdrawalClock } from './storage/withdrawal-clock';
 import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
 import { isSliced, MAX_SLICE_HOLDERS, SliceFiles, slicedFromRecord, slicedRecord, type SlicedFile } from './storage/slice-files';
 import { SLICES_SAFE } from '../engine/content/slice-plan';
-import { SLICES_AIM } from '../engine/content/slices';
+import { SLICES_AIM, SLICES_NEEDED } from '../engine/content/slices';
+import type { SlicedAt } from './smoke/slice-reads';
 import { Nominations, type Nomination } from './storage/nominations';
 import { StorageCommits } from './storage/storage-commits';
 import type { OwnWriteGate } from './node/own-writes';
 import { HolderListPublisher, type HolderListTransport } from './storage/holder-list-publisher';
 import { ListedHolders, pickAcrossLists } from './storage/listed-holders';
-import type { HolderList } from '../engine/content/holder-list';
+import { numbersIn, type HolderList } from '../engine/content/holder-list';
 import { kv } from './kv';
 import { GB_BYTES } from '../engine/content/storage-price';
 
@@ -593,6 +594,10 @@ export class StorageManager extends EventEmitter {
       isThere: pub => spotMemory.there.has(pub),
       noteDropped: (cid, pub) => this.dropped.note(cid, pub),
       memory: dataMemory,
+      sliceOf: async (t, pub) => {
+        const own = isSliced(t) ? (await this.sliceFiles.blocksAt(t.slices, pub))?.slice(t.slices.lists.length) : undefined;
+        return own?.[Math.floor(Math.random() * own.length)]?.cid;
+      },
     };
     this.timedCheckDeps = {
       ledger, store,
@@ -615,6 +620,7 @@ export class StorageManager extends EventEmitter {
         const keys = this.localKeys.get(q.owner);
         return keys && { ...q, sig: this.signMsg(shelfPayload(q), keys) };
       },
+      drawSlices: async (t, of, random) => (isSliced(t) ? this.sliceFiles.draw(t, of, random) : []),
       lost: (cid, pub, why) => this.copyLost(cid, pub, why),
       doubt: (pub, cids) => {
         if (!spotMemory.there.has(pub)) return;   // away: its lease decides
@@ -1055,20 +1061,29 @@ export class StorageManager extends EventEmitter {
     cid: string, uploaders: readonly string[], lists: readonly HolderList[],
     onFound: () => void = () => {}, isCurrent: () => boolean = () => true,
   ): Promise<void> {
-    const keys = pickAcrossLists(lists, pub => this.localKeys.has(pub));
+    const keys = pickAcrossLists(lists, pub => this.localKeys.has(pub)), sliced = lists.filter(l => l.slices);
     // Stand-ins may have it when its holders are gone (watch.ts); most do not, so they are asked only then.
     const standIns = pickAcrossLists(lists.map(l => ({ holders: l.standIns })), pub => this.localKeys.has(pub) || keys.includes(pub));
     const own = await this.store.getSmokeHostname().catch(() => undefined);
     const note = (final: boolean) => {
-      const addrsOf = (pubs: string[]) => pubs.map(pub => this.addrOf(pub)).filter((a): a is string => !!a && a !== own);
+      const addrsOf = (pubs: readonly string[]) => pubs.map(pub => this.addrOf(pub)).filter((a): a is string => !!a && a !== own);
       let addrs = addrsOf(keys);
       if (final && addrs.length < 3) addrs = [...addrs, ...addrsOf(standIns)];
-      if (!isCurrent() || (addrs.length === 0 && !final)) return;
-      this.listed.set(cid, addrs);
+      // With fewer than ten of its slices the stand-ins are asked too: one that was called has its own.
+      const slices = sliced.map(l => this.sliceSources(l.slices!.lists, numbersIn(l)!, l.holders, own));
+      if (!isCurrent() || (addrs.length === 0 && !final) || (!final && slices.length > 0 && slices.length === lists.length && !slices.some(s => s.at.size >= SLICES_NEEDED))) return;
+      this.listed.set(cid, addrs, Date.now(), slices);
       if (addrs.length > 0) onFound();
     };
-    await this.refreshPresence(uploaders, [...keys, ...standIns], () => note(false));
+    await this.refreshPresence(uploaders, [...new Set([...keys, ...standIns, ...sliced.flatMap(l => [...l.holders, ...l.standIns])])], () => note(false));
     note(true);
+  }
+
+  /** Number → where it can be had: of `first`, and of the others only if those are too few. */
+  private sliceSources(lists: readonly string[], numbers: ReadonlyMap<string, number>, first: readonly string[], own?: string): SlicedAt {
+    const at = (pubs: Iterable<string>) => new Map([...pubs].flatMap(p => { const a = this.addrOf(p), n = numbers.get(p); return a && a !== own && n !== undefined ? [[n, [a]] as const] : []; }));
+    const some = at(first);
+    return { lists, at: some.size >= SLICES_NEEDED ? some : at(numbers.keys()) };
   }
 
   /** Wire the archive query used to confirm announcements actually landed. */
@@ -2640,6 +2655,11 @@ export class StorageManager extends EventEmitter {
       listedFor: (root) => this.listed.sourcesFor(root),
       listedServed: (root, addr) => this.listed.served(root, addr),
       listedFailed: (root, addr) => this.listed.failed(root, addr),
+      slicesOf: (root) => {
+        const t = this.trackedCids.get(root), known = this.listed.slicesOf(root);
+        return known.length === 0 && t?.slices ? [this.sliceSources(t.slices.lists.map(l => l.cid), t.slices.numbers, [...t.confirmedProviders])] : known;
+      },
+      sliceFailed: (root, addr) => this.listed.sliceFailed(root, addr),
       // Unawaited: kept off the read path.
       blockRead: (r) => { void this.noteServed(r.servedBy); },
       // Rate × service time = concurrency (Little's Law, custody.ts →

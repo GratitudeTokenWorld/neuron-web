@@ -10,6 +10,7 @@
  */
 
 import { sha256 } from '@noble/hashes/sha2';
+import { SLICES_MAX, sliceWord } from '../../engine/content/slices';
 import type { LocalBlocks } from './local-blocks';
 
 /** Blocks in one question: 500 names are about 32 KB. */
@@ -45,12 +46,23 @@ export const shelfPayload = (q: Omit<ShelfQuestion, 'sig'>): string =>
 
 /** A block name, or a nonce, is letters and digits only: both go into a path or a hash. */
 const NAME = /^[A-Za-z0-9]{1,128}$/;
+/**
+ * A slice is asked about by its name, its holder's number and a name for the part, which is the asker's own word: it is only the same for all the slices of one part, for they are read at the same place, and their words
+ * are made to fit together (engine/content/slices.ts). A holder that is told a wrong number says what fits nobody.
+ */
+export interface SliceAsked { cid: string; number: number; tag: string }
+const SLICE = /^([A-Za-z0-9]{1,128})\.(\d{1,2})\.([A-Za-z0-9]{1,24})$/;
+export const sliceAsk = ({ cid, number, tag }: SliceAsked): string => `${cid}.${number}.${tag}`;
+export function askedSlice(block: string): SliceAsked | undefined {
+  const m = SLICE.exec(block), number = Number(m?.[2]);
+  return m && number < SLICES_MAX ? { cid: m[1]!, number, tag: m[3]! } : undefined;
+}
 
 export function parseShelfQuestion(text: string): ShelfQuestion | null {
   let q: Partial<ShelfQuestion> | null;
   try { q = JSON.parse(text) as Partial<ShelfQuestion> | null; } catch { return null; }
   if (!q || typeof q !== 'object' || typeof q.nonce !== 'string' || !/^[0-9a-f]{32}$/.test(q.nonce) || !Array.isArray(q.blocks)) return null;
-  if (q.blocks.length === 0 || q.blocks.length > SHELF_LINES || !q.blocks.every(b => typeof b === 'string' && NAME.test(b))) return null;
+  if (q.blocks.length === 0 || q.blocks.length > SHELF_LINES || !q.blocks.every(b => typeof b === 'string' && (NAME.test(b) || askedSlice(b)))) return null;
   const { owner, to, ts, sig } = q;
   if (typeof owner !== 'string' || !NAME.test(owner) || typeof to !== 'string' || to.length > 128 || to.includes('|')) return null;
   if (!Number.isSafeInteger(ts) || typeof sig !== 'string' || sig.length > 512) return null;
@@ -62,7 +74,7 @@ export function parseShelfQuestion(text: string): ShelfQuestion | null {
 }
 
 const enc = new TextEncoder();
-const hex = (b: Uint8Array): string => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+export const hex = (b: Uint8Array): string => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 
 /**
  * What the words below are made with: who asks, and the nonce. With the nonce alone a holder that has nothing could put the owner's question to another holder, as one of those who watch the file,
@@ -77,6 +89,9 @@ export function shelfRange(ask: string, cid: string, size: number): [number, num
   const start = Number(new DataView(h.buffer, h.byteOffset).getBigUint64(0) % BigInt(places));
   return [start, Math.min(size, start + SHELF_BYTES)];
 }
+
+/** The same place in every slice of a part: by its tag, for the slices' own names differ. */
+export const sliceRange = (ask: string, tag: string, size: number): [number, number] => shelfRange(ask, `slice ${tag}`, size);
 
 /** The answer for a block of `size` bytes whose asked range holds `bytes`. The size is in it: a cut-off copy differs. */
 export function shelfWord(ask: string, cid: string, size: number, bytes: Uint8Array): string {
@@ -93,14 +108,16 @@ export function shelfWordOf(ask: string, cid: string, whole: Uint8Array): string
 }
 
 /** This device's own answer for one block. */
-export async function localShelfWord(blocks: Pick<LocalBlocks, 'size' | 'read'>, ask: string, cid: string): Promise<string> {
+export async function localShelfWord(blocks: Pick<LocalBlocks, 'size' | 'read'>, ask: string, block: string): Promise<string> {
+  const slice = askedSlice(block), cid = slice?.cid ?? block;
   try {
     const size = await blocks.size(cid);
     if (size === undefined) return GONE;
-    const [start, end] = shelfRange(ask, cid, size);
+    const [start, end] = slice ? sliceRange(ask, slice.tag, size) : shelfRange(ask, cid, size);
     const bytes = await blocks.read(cid, start, end);
     if (!bytes) return GONE;
-    return bytes.byteLength === end - start ? shelfWord(ask, cid, size, bytes) : UNSURE;
+    if (bytes.byteLength !== end - start) return UNSURE;
+    return slice ? hex(sliceWord(ask, slice.tag, slice.number, size, bytes)) : shelfWord(ask, cid, size, bytes);
   } catch { return UNSURE; }   // an outage is not a loss
 }
 
@@ -133,8 +150,8 @@ export function shelfAnswerer(
         for (const [i, cid] of q.blocks.entries()) {
           await quiet();   // a timed check is under way (timed.ts)
           if (now() > until) { out = undefined; break; }
-          const word = await mine(cid).then(yes => (yes ? localShelfWord(blocks, askOf(q.owner, q.nonce), cid) : GONE), () => UNSURE);
-          out.set(bytesOf(word), i * SHELF_WORD);
+          const word = await mine(askedSlice(cid)?.cid ?? cid).then(yes => (yes ? localShelfWord(blocks, askOf(q.owner, q.nonce), cid) : GONE), () => UNSURE);
+          out.set(wordBytes(word), i * SHELF_WORD);
         }
         waiting.delete(q.owner);
         done(out);
@@ -144,7 +161,7 @@ export function shelfAnswerer(
   };
 }
 
-const bytesOf = (word: string): Uint8Array => Uint8Array.from({ length: SHELF_WORD }, (_, i) => parseInt(word.slice(i * 2, i * 2 + 2), 16));
+export const wordBytes = (word: string): Uint8Array => Uint8Array.from({ length: SHELF_WORD }, (_, i) => parseInt(word.slice(i * 2, i * 2 + 2), 16));
 
 /** The words of an answer, or null when it is not one word per block asked. */
 export function shelfWords(answer: Uint8Array, blocks: number): string[] | null {

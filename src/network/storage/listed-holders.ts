@@ -13,6 +13,7 @@
 
 import { MAX_LISTED_HOLDERS } from '../../engine/content/holder-list';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
+import type { SlicedAt } from '../smoke/slice-reads';
 
 export const MAX_LISTED_ROOTS = 256;
 
@@ -43,15 +44,15 @@ export function pickAcrossLists(
 }
 
 export class ListedHolders {
-  private readonly byRoot = new Map<string, { addrs: string[]; served?: string; at: number }>();
+  private readonly byRoot = new Map<string, { addrs: string[]; served?: string; slices: SlicedAt[]; at: number }>();
 
-  /** Replace what is known for a file; no address forgets it. */
-  set(root: string, addrs: Iterable<string>, now = Date.now()): void {
+  /** Replace what is known for a file; no address forgets it. `slices`: of each list of a file in slices, who has which. */
+  set(root: string, addrs: Iterable<string>, now = Date.now(), slices: readonly SlicedAt[] = []): void {
     const served = this.byRoot.get(root)?.served;
     this.byRoot.delete(root);
     const kept = [...new Set(addrs)].slice(0, MAX_LISTED_HOLDERS);
     if (kept.length === 0) return;
-    this.byRoot.set(root, { addrs: kept, served, at: now });
+    this.byRoot.set(root, { addrs: kept, served, slices: [...slices], at: now });
     while (this.byRoot.size > MAX_LISTED_ROOTS) this.byRoot.delete(this.byRoot.keys().next().value as string);
   }
 
@@ -62,6 +63,17 @@ export class ListedHolders {
     if (now - held.at > MAX_OFFLINE_MS) return { addrs: [] };
     this.byRoot.set(root, held);                 // most recently used last
     return { addrs: [...held.addrs], served: held.served };
+  }
+
+  /** Who has which slice of it, by each list. */
+  slicesOf(root: string, now = Date.now()): SlicedAt[] {
+    const held = this.byRoot.get(root);
+    return held && now - held.at <= MAX_OFFLINE_MS ? held.slices : [];
+  }
+  /** It did not give a slice, or not in time: the file's other parts are asked of others. */
+  sliceFailed(root: string, addr: string): void {
+    const held = this.byRoot.get(root);
+    if (held) held.slices = held.slices.map(s => ({ lists: s.lists, at: new Map([...s.at].flatMap(([n, a]) => { const left = a.filter(x => x !== addr); return left.length > 0 ? [[n, left] as const] : []; })) }));
   }
 
   addrsFor(root: string, now = Date.now()): string[] { return this.sourcesFor(root, now).addrs; }
