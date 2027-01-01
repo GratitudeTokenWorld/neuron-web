@@ -160,6 +160,7 @@ describe('from an owner\'s copies to shelves both relays can pay by', () => {
     await w.owner.inner.ownerLines.round();
     const both = (await w.having()).find(d => w.relays[0]!.pay.linesFor(N, d.pub, archive).held[0]?.bytes === w.bytes + 30_000)!;
     await both.inner.dayShelf.round();
+    await both.inner.freeShelf.round();
     expect(both.inner.dayShelf.signedOn(day)!.root.bytes).toBe(w.bytes + 30_000);
 
     for (const c of w.cids) await both.store.releaseClaim(c, w.owner.pub);
@@ -543,3 +544,47 @@ describe('a drawn person checks holders, between complete devices', () => {
   }, 120_000);
 });
 
+describe('files nobody pays for', () => {
+  it('are on a shelf of their own once a week, and each relay walks it; on other days there is none', async () => {
+    const was = { ...archive }, w = await stored(), [h] = w.held as [World['owner']], day = () => dayOf(Date.now()), on = (r: Relay) => r.pay.shelfOn(N, h.pub, day(), true);
+    try {
+      let free: boolean | undefined;
+      Object.assign(archive, { paysOn: () => false, freeDay: () => free });
+      const asked = vi.spyOn((h.sm as unknown as { payRelays: PayRelays }).payRelays, 'mine'), round = async () => { await h.inner.dayShelf.round(); await h.inner.freeShelf.round(); };
+      await round();
+      expect([h.inner.dayShelf.signedOn(day()), h.inner.freeShelf.signedOn(day())]).toEqual([undefined, undefined]);
+      free = false;
+      await round();
+      asked.mockClear();
+      for (let i = 0; i < 5; i++) await h.inner.freeShelf.round();
+      expect([asked.mock.calls.length, h.inner.freeShelf.signedOn(day())]).toEqual([0, undefined]);       // once it is told, it asks nobody again that day
+
+      w.midnight();
+      free = true;
+      await round();
+      const signed = h.inner.freeShelf.signedOn(day())!;
+      expect(signed).toMatchObject({ free: true, root: { people: 1, bytes: w.bytes } });
+      for (const r of w.relays) expect(on(r)?.root).toEqual(signed.root);
+      // A restart lays the same one again.
+      const again = await w.restart(h), today = day();
+      await again.inner.freeShelf.round();
+      expect(again.inner.freeShelf.signedOn(today)).toEqual(signed);
+      for (let i = 0; i < DAY_SLOTS - 3; i++) { await again.inner.freeCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
+      for (const r of w.relays) expect([r.own.ownPassed(N, today, h.pub, true), r.own.ownPassed(N, today, h.pub)]).toEqual([signed.root.hash, undefined]);
+    } finally { Object.assign(archive, was); delete (archive as { freeDay?: unknown }).freeDay; }
+  }, 120_000);
+
+  it('a drawn person walks that shelf with a seat for it, and the paid one with another', async () => {
+    const was = { ...archive }, w = await stored(), [h, c] = w.held as [World['owner'], World['owner']], day = dayOf(Date.now());
+    try {
+      Object.assign(archive, { paysOn: () => false, freeDay: () => true });
+      await h.inner.dayShelf.round(); await h.inner.freeShelf.round();
+      const told: CheckResult[] = [], deps = (c.inner.dayChecker as unknown as { deps: DayCheckDeps }).deps, seat = (free?: true) => signSeat({ network: N, day, holder: h.pub, checker: c.pub, person: c.pub, ...(free ? { free } : {}) }, TEST_ATTESTERS[0]!);
+      Object.assign(deps, { seats: async () => [[seat(), seat(true)]], report: async (r: CheckResult) => { told.push(r); return true; }, random: () => 0 });
+      await c.inner.dayChecker.round();
+      vi.setSystemTime(Date.now() + 1);
+      await c.inner.dayChecker.round();
+      expect(told.map(r => parseResult(r, N))).toMatchObject([{ verdict: 'pass', free: true, shelf: h.inner.freeShelf.signedOn(day)!.root.hash }]);       // there is no paid one to walk
+    } finally { Object.assign(archive, was); delete (archive as { freeDay?: unknown }).freeDay; }
+  }, 120_000);
+});

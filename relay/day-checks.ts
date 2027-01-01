@@ -15,6 +15,7 @@ import { verify } from '../src/engine/core/keys.js';
 import { heardOn, isRevoked, personsOf, ringOf } from './attendance.js';
 import { DAY_CHECKS_FILE } from './config.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
+import { freeShelvesOn, noteFree, shelfOn } from './day-pay.js';
 import { LATE_DAYS, ownFailed, ownPassed } from './own-checks.js';
 import { durableSaver, readStored } from './persist.js';
 import { checkAndRecordIp, DAY_CHECK_IP_MAX, getClientIp, ipDayCheckLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
@@ -31,7 +32,7 @@ const HEARD_SLOTS = 3;
 /** Results of a day are counted this long after it ended. */
 const COUNT_AFTER_MS = STORAGE_EPOCH_MS / 24;
 
-interface Day { /** `${holder} ${person}` → its result. */ results: Map<string, CheckResult>; counted: boolean; /** Of a counted day: holder → the shelf two people passed it over. */ passed?: Map<Hex, Hex>; /** Those two people caught at a wrong answer. */ failed?: Set<Hex> }
+interface Day { /** seatKey → its result. */ results: Map<string, CheckResult>; counted: boolean; /** Of a counted day: holder → the shelf two people passed it over. */ passed?: Map<Hex, Hex>; /** Those two people caught at a wrong answer. */ failed?: Set<Hex> }
 const days = new Map<string, Day>();                    // `${network} ${day}`
 const seated = new Map<string, { at: number; day: number; byPerson: Map<Hex, Hex[]> }>();
 const saver = durableSaver(DAY_CHECKS_FILE, () => JSON.stringify([...days].map(([k, d]) => [k, d.counted, [...d.results], [...d.passed ?? []], [...d.failed ?? []]])));
@@ -57,11 +58,16 @@ function seats(network: string, now: number): Map<Hex, Hex[]> {
   return byPerson;
 }
 
+/** A holder has a second seat of each person on the day its free files are asked about. */
+const seatKey = (holder: Hex, person: Hex, free: boolean | undefined): string => `${holder} ${person}${free ? ' free' : ''}`;
+
 export function seatsFor(network: string, checker: Hex, attester: { pub: Hex; priv: Hex }, now = Date.now()): Seat[] {
   const person = personOf(network, checker), day = dayOf(now), done = days.get(`${network} ${day}`)?.results;
   if (!person) return [];
-  return (seats(network, now).get(person) ?? []).filter(h => !done?.has(`${h} ${person}`)).slice(0, MAX_SEATS_TOLD)
-    .map(holder => signSeat({ network, day, holder, checker, person }, attester));
+  const holders = seats(network, now).get(person) ?? [], free = holders.filter(h => shelfOn(network, h, day, true)).map(holder => ({ holder, free: true as const }));
+  // What pays comes first: only so many are told at once.
+  return [...holders.map((holder): { holder: Hex; free?: true } => ({ holder })), ...free].filter(s => !done?.has(seatKey(s.holder, person, s.free)))
+    .slice(0, MAX_SEATS_TOLD).map(s => signSeat({ network, day, checker, person, ...s }, attester));
 }
 
 export type ResultAnswer = 'stored' | 'known' | 'malformed' | 'another-day' | 'not-drawn';
@@ -72,7 +78,7 @@ export function acceptResult(network: string, raw: unknown, now = Date.now()): R
   const person = personOf(network, r.checker), holders = personsOf(network, r.holder);
   const heard = [r.day - 1, r.day].some(d => heardOn(network, d).has(r.holder));
   if (!person || !heard || holders.length !== 1 || !ringOf(network, r.day)?.seatsOf(r.holder, holders[0]!).includes(person)) return 'not-drawn';
-  const key = `${network} ${r.day}`, day = days.get(key) ?? { results: new Map<string, CheckResult>(), counted: false }, id = `${r.holder} ${person}`;
+  const key = `${network} ${r.day}`, day = days.get(key) ?? { results: new Map<string, CheckResult>(), counted: false }, id = seatKey(r.holder, person, r.free);
   if (day.counted) return 'another-day';
   if (day.results.has(id)) return 'known';
   day.results.set(id, r);
@@ -91,7 +97,7 @@ export function dayPassed(network: string, day: number, holder: Hex, root: Hex, 
   const d = days.get(`${network} ${day}`);
   if (d?.passed) return d.passed.get(holder) === root;
   let n = 0;
-  for (const r of d?.results.values() ?? []) if (r.holder === holder && r.shelf === root && r.verdict === 'pass') n++;
+  for (const r of d?.results.values() ?? []) if (r.holder === holder && !r.free && r.shelf === root && r.verdict === 'pass') n++;
   return n >= 2;
 }
 
@@ -105,20 +111,20 @@ export function dayFailed(network: string, day: number, holder: Hex): boolean {
 }
 function failedOf(results: Iterable<CheckResult>): Set<Hex> {
   const n = new Map<Hex, number>();
-  for (const r of results) if (r.verdict === 'fail') n.set(r.holder, (n.get(r.holder) ?? 0) + 1);
+  for (const r of results) if (r.verdict === 'fail' && !r.free) n.set(r.holder, (n.get(r.holder) ?? 0) + 1);
   return new Set([...n].filter(([, k]) => k >= 2).map(([h]) => h));
 }
 
 /** Holder → the shelf two people passed it over. Three are drawn, so no two shelves have two. */
-function passedOf(results: Iterable<CheckResult>): Map<Hex, Hex> {
+function passedOf(results: Iterable<CheckResult>, free = false): Map<Hex, Hex> {
   const n = new Map<string, number>(), out = new Map<Hex, Hex>();
-  for (const r of results) if (r.verdict === 'pass') { const k = `${r.holder} ${r.shelf}`; n.set(k, (n.get(k) ?? 0) + 1); if (n.get(k) === 2) out.set(r.holder, r.shelf); }
+  for (const r of results) if (r.verdict === 'pass' && !!r.free === free) { const k = `${r.holder} ${r.shelf}`; n.set(k, (n.get(k) ?? 0) + 1); if (n.get(k) === 2) out.set(r.holder, r.shelf); }
   return out;
 }
 
 /** What the day would have paid: a holder that two drawn people passed over the same shelf. */
 export function countDay(network: string, day: number): string {
-  const results = [...days.get(`${network} ${day}`)?.results.values() ?? []], holders = new Set(results.map(r => r.holder));
+  const results = [...days.get(`${network} ${day}`)?.results.values() ?? []].filter(r => !r.free), holders = new Set(results.map(r => r.holder));
   let silent = 0;
   for (const [pub, h] of heardOn(network, day)) if (h.sig && !holders.has(pub)) silent++;
   const passes = new Map<string, number>(), tally = new Map<string, number>(), paid = new Set<Hex>();
@@ -137,12 +143,29 @@ export function countDay(network: string, day: number): string {
     + `${told ? `: ${told}` : ''}${why.length > 8 ? `; and ${why.length - 8} other reasons` : ''}${ms.length ? `; passes took ${ms[ms.length >> 1]} ms in the middle, ${ms.at(-1)} at most` : ''}`;
 }
 
+/** The shelves of free files signed that day: what passed, and how long they were. Undefined: none. Nothing rests on it yet. */
+export function countFree(network: string, day: number): string | undefined {
+  const shelves = freeShelvesOn(network, day), two = passedOf(days.get(`${network} ${day}`)?.results.values() ?? [], true), mb = (n: number): string => (n / 1_048_576).toFixed(1);
+  if (shelves.length === 0) return undefined;
+  let passed = 0, kept = 0, all = 0, longest = 0;
+  for (const [holder, f] of shelves) {
+    const root = f.shelf.root.hash, ok = ownPassed(network, day, holder, true) === root || two.get(holder) === root;
+    noteFree(network, holder, ok);
+    if (ok) { passed++; kept += f.kept; }
+    all += f.kept;
+    longest = Math.max(longest, f.lines);
+  }
+  return `[Checks] ${network} ${day}: free files of ${passed} of ${shelves.length} holder(s) shown, ${mb(kept)} of ${mb(all)} MB for other people; the longest shelf had ${longest} line(s)`;
+}
+
 /** Every minute: count the day that is over, once, and forget the ones before it. */
 export async function dayChecksTick(network: string, now = Date.now()): Promise<void> {
   const today = dayOf(now), over = today - 1, key = `${network} ${over}`;
   for (const k of days.keys()) if (Number(k.split(' ')[1]) < today - LATE_DAYS) { days.delete(k); saver.mark(); }
   if (now - today * STORAGE_EPOCH_MS >= COUNT_AFTER_MS && !days.get(key)?.counted) {
     if (days.has(key) || heardOn(network, over).size > 0) console.log(countDay(network, over));
+    const free = countFree(network, over);
+    if (free) console.log(free);
     days.set(key, { results: new Map(), counted: true, passed: passedOf(days.get(key)?.results.values() ?? []), failed: failedOf(days.get(key)?.results.values() ?? []) });
     saver.mark();
   }

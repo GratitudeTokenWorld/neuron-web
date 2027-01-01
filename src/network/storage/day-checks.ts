@@ -19,6 +19,9 @@ import { dayAskPayload } from './day-shelf';
 export const MAX_SEATS = 50;
 const KEY = 'neuronchain_day_checks', UNTOLD = 'neuronchain_day_results';
 
+/** A holder is checked for both its shelves on the day of its free files. */
+const seatOf = (s: Seat): string => `${s.holder}${s.free ? ' free' : ''}`;
+
 export interface DayCheckDeps {
   store: Pick<SmokeStore, 'isStarted' | 'askWalk'>;
   network: () => string;
@@ -41,7 +44,7 @@ export class DayChecker {
   private running = false;
   constructor(private readonly deps: DayCheckDeps) {}
 
-  /** Holder → when to check it; 0: its number is given. Of one day and account. */
+  /** Seat → when to check it; 0: its number is given. Of one day and account. */
   private plan(day: number, me: string): Record<string, number> {
     try {
       const p = JSON.parse(this.deps.memory.get(KEY) ?? 'null') as { day?: number; me?: string; at?: Record<string, number> } | null;
@@ -62,7 +65,7 @@ export class DayChecker {
         for (const r of Array.isArray(raw) ? raw.slice(0, MAX_SEATS) : []) {
           if (seats.size >= MAX_SEATS) break;
           const s = parseSeat(r, network, deps.referees());
-          if (s && s.day === day && s.checker === me && !seats.has(s.holder)) seats.set(s.holder, s);
+          if (s && s.day === day && s.checker === me && !seats.has(seatOf(s))) seats.set(seatOf(s), s);
         }
       }
       await this.retell(day);
@@ -70,7 +73,7 @@ export class DayChecker {
       // Rounds are hourly, so nothing is planned for the last hour and a half.
       for (const h of seats.keys()) at[h] ??= now + Math.floor((deps.random ?? Math.random)() * Math.max(0, left - STORAGE_EPOCH_MS / 16));
       this.save(day, me, at);
-      const due = [...seats.values()].filter(s => at[s.holder]! > 0 && at[s.holder]! <= now);
+      const due = [...seats.values()].filter(s => at[seatOf(s)]! > 0 && at[seatOf(s)]! <= now);
       if (due.length > 0) await deps.findAddresses(due.map(s => s.holder)).catch(() => 0);
       let checked = 0;
       for (const s of due) if (await this.check(s, me, at)) checked++;
@@ -98,10 +101,10 @@ export class DayChecker {
     let given: { shelf: DayShelf; pi: string } | undefined;
     const got = await deps.store.askWalk(addr, { ...ask, sig: deps.sign(dayAskPayload(ask), me) }, raw => {
       const shelf = parseDayShelf(raw, network, day, holder);
-      if (!shelf) throw new Error('its shelf of the day is not signed by it');
+      if (!shelf || shelf.free !== seat.free) throw new Error('its shelf of the day is not signed by it');
       const pi = deps.number(shelf, me);
       given = { shelf, pi };
-      at[holder] = 0;
+      at[seatOf(seat)] = 0;
       this.save(day, me, at);
       return pi;
     }).catch((e: unknown) => {
@@ -110,9 +113,9 @@ export class DayChecker {
     });
     if (!got || !given) return false;
     const { shelf: s, pi } = given as { shelf: DayShelf; pi: string }, { verdict, why } = judge(s, me, pi, got);
-    const result = signResult({ network, day, holder, checker: me, verdict, shelf: s.root.hash, ms: Math.round(got.ms), bytes: s.root.bytes, why }, p => deps.sign(p, me));
+    const result = signResult({ network, day, holder, checker: me, verdict, shelf: s.root.hash, ms: Math.round(got.ms), bytes: s.root.bytes, why, ...(seat.free ? { free: seat.free } : {}) }, p => deps.sign(p, me));
     if (!await deps.report(result).catch(() => false)) this.keepUntold([...this.untold(), result]);
-    console.log(`[StorageManager] Drawn check of ${holder.slice(0, 12)}…: ${verdict}${why ? ` (${why})` : ''}, ${(got.ms / 1000).toFixed(2)} s over ${(s.root.bytes / 1_048_576).toFixed(1)} MB for ${s.root.people} people. Only measured`);
+    console.log(`[StorageManager] Drawn check of ${holder.slice(0, 12)}…${seat.free ? ', free files' : ''}: ${verdict}${why ? ` (${why})` : ''}, ${(got.ms / 1000).toFixed(2)} s over ${(s.root.bytes / 1_048_576).toFixed(1)} MB for ${s.root.people} people. Only measured`);
     return true;
   }
 }

@@ -8,8 +8,8 @@ import { lineOnShelf, onShelf, signLines, type HeldLine } from '../src/engine/co
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { pathInGroups, pieceGroups, rootOfGroups, Shelf, type WalkStep } from '../src/engine/content/shelf-root.js';
 import { acceptLines, acceptShelf, clearDayPay } from './day-pay.js';
-import { answerOwn, askOwn, clearOwnChecks, LATE_DAYS, loadOwnChecks, ownPassed, proveOwn } from './own-checks.js';
-import { dayPassed } from './day-checks.js';
+import { answerOwn, askOwn, clearOwnChecks, LATE_DAYS, loadOwnChecks, ownFailed, ownPassed, proveOwn } from './own-checks.js';
+import { dayFailed, dayPassed } from './day-checks.js';
 
 /** A holder with one real block, checked by a relay as in a network of fewer than 20 people. */
 const PART = 'aa'.repeat(4), N = 'testnet', DAY = STORAGE_EPOCH_MS, D = 20_000, NOON = D * DAY + DAY / 2;
@@ -104,3 +104,45 @@ describe('the relay checks by itself while there are few people', () => {
   });
 });
 const dayOf = (t: number) => Math.floor(t / DAY);
+
+describe('the shelf of files nobody pays for', () => {
+  it('has a walk of its own, on its own day, beside the paid one; passing it is no pass of the day, and failing it costs nothing', async () => {
+    const other = generateKeyPair(), unpaid = { ...archive, paysOn: (o: string) => o === owner.pub, freeDay: () => true };
+    const blocks = [{ cid: 'realname', name: 'hidden', size: block.length, pieces: rootOfGroups(groups) }];
+    const mine = new Shelf([{ person: onShelf(salt, other.pub), ...lineOnShelf(N, h.pub, salt, { owner: other.pub, part: PART, number: NOON }), blocks }]);
+    expect(acceptLines(N, signLines({ network: N, owner: other.pub, part: PART, number: NOON, lines: [{ holder: h.pub, filesRoot: mine.lines[0]!.filesRoot, bytes: block.length }] }, p => sign(p, other.priv)), unpaid, NOON)).toBe('stored');
+    const free = signDayShelf({ network: N, day: D, holder: h.pub, root: mine.root, free: true }, p => sign(p, h.priv));
+    expect(acceptShelf(N, { shelf: free, salt, lines: [[other.pub, PART, NOON]] }, unpaid, NOON)).toBe('stored');
+
+    const askFree = (now: number, signedFree = true) => askOwn(N, { holder: h.pub, ts: now, free: true, sig: sign(ownAskPayload(N, relay.pub, h.pub, now, signedFree), h.priv) }, relay, true, now);
+    expect(await askFree(NOON, false)).toEqual({ refused: 'malformed' });
+    const given = async (from: (at: number) => ReturnType<typeof askFree>) => { for (let at = NOON; at < (D + 1) * DAY; at += DAY / 48) { const a = await from(at); if ('pi' in a) return a.pi; } throw new Error('no number'); };
+    const pi = await given(askFree);
+    const number = numberOfWalk(free, relay.pub, pi)!, w = (await mine.walk(number, read))!;
+    const steps = await mine.prove(w.read, async (_, i) => pathInGroups(groups, i, block.slice(Math.floor(i / 64) * 65536, Math.floor(i / 64) * 65536 + 65536)));
+    const answer = { holder: h.pub, hash: w.hash, sig: signAnswer(free, number, w.hash, p => sign(p, h.priv)) };
+    expect(answerOwn(N, answer, NOON + 100)).toEqual({ refused: 'no number is out' });       // for the paid one
+    const got = answerOwn(N, { ...answer, free: true }, NOON + 100) as { token: string };
+    expect(proveOwn(N, h.pub, got.token, encodeWalk(steps), NOON + 200)).toEqual({ passed: true });
+    expect([ownPassed(N, D, h.pub, true), ownPassed(N, D, h.pub)]).toEqual([mine.root.hash, undefined]);
+    expect(dayPassed(N, D, h.pub, mine.root.hash, 5)).toBe(false);
+
+    // The paid one is still open, and is walked as ever.
+    const paid = await given(ask), p = await walk(paid), t = answerOwn(N, p.answer, NOON + 100) as { token: string };
+    expect(proveOwn(N, h.pub, t.token, encodeWalk(steps), NOON + 200)).toEqual({ passed: false });
+    expect([ownFailed(N, D, h.pub), ownPassed(N, D, h.pub, true)]).toEqual([true, mine.root.hash]);
+  });
+
+  it('answered wrong, it is no wrong answer of the day', async () => {
+    const unpaid = { ...archive, paysOn: () => false, freeDay: () => true };
+    const free = signDayShelf({ network: N, day: D, holder: h.pub, root: shelf.root, free: true }, p => sign(p, h.priv));
+    expect(acceptShelf(N, { shelf: free, salt, lines: [[owner.pub, PART, NOON]] }, unpaid, NOON)).toBe('stored');
+    let pi = '';
+    for (let at = NOON; !pi; at += DAY / 48) { const a = await askOwn(N, { holder: h.pub, ts: at, free: true, sig: sign(ownAskPayload(N, relay.pub, h.pub, at, true), h.priv) }, relay, true, at); if ('pi' in a) pi = a.pi; }
+    const number = numberOfWalk(free, relay.pub, pi)!, w = (await shelf.walk(number, async (_, a, b) => new Uint8Array(b - a)))!;
+    const steps = await shelf.prove(w.read, async (_, i) => pathInGroups(groups, i, block.slice(Math.floor(i / 64) * 65536, Math.floor(i / 64) * 65536 + 65536)));
+    const got = answerOwn(N, { holder: h.pub, free: true, hash: w.hash, sig: signAnswer(free, number, w.hash, p => sign(p, h.priv)) }, NOON + 100) as { token: string };
+    expect(proveOwn(N, h.pub, got.token, encodeWalk(steps), NOON + 200)).toEqual({ passed: false });
+    expect([ownPassed(N, D, h.pub, true), ownFailed(N, D, h.pub), dayFailed(N, D, h.pub)]).toEqual([undefined, false, false]);
+  });
+});

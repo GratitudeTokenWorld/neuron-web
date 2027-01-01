@@ -72,6 +72,13 @@ export function dayNumber(input: Hex, values: ReadonlyMap<Hex, Hex>, referees: r
   return betas.length > 0 ? hashHex(utf8ToBytes(`day-number-v1|${input}|${betas.join('|')}`)) : undefined;
 }
 
+/**
+ * Is this the day of the week on which a holder is asked about the files nobody pays it for? Drawn from the day's number, so it is known that morning and not before:
+ * a fixed weekday would let it fetch them for that day.
+ */
+export const FREE_EVERY = 7;
+export const isFreeDay = (number: Hex, holder: Hex): boolean => parseInt(hashHex(utf8ToBytes(`free-day-v1|${number}|${holder}`)).slice(0, 12), 16) % FREE_EVERY === 0;
+
 /** The day's people on a ring; the next {@link SEATS} after a holder's own place check it. On any list is enough. */
 export class CheckerRing {
   private readonly ring: Array<{ at: Hex; person: Hex }>;

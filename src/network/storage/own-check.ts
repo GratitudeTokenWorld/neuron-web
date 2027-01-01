@@ -18,6 +18,8 @@ export interface OwnCheckDeps {
   me: () => string | undefined;
   sign: (payload: string, me: string) => string;
   relays: OwnCheckTransport;
+  /** For the shelf of files nobody pays for (day-check.ts). */
+  free?: true;
 }
 
 export class OwnCheck {
@@ -42,19 +44,19 @@ export class OwnCheck {
   }
 
   private async one(t: OwnCheckTransport, relay: string, me: string, day: number): Promise<boolean> {
-    const { deps } = this, ts = Date.now(), key = t.keyAt(relay);
+    const { deps } = this, ts = Date.now(), key = t.keyAt(relay), free = deps.free ? { free: deps.free } : {};
     if (key === undefined) return false;
-    const said = await t.ask(relay, { holder: me, ts, sig: deps.sign(ownAskPayload(deps.network(), key, me, ts), me) }) as { over?: unknown; refused?: unknown; pi?: unknown; checker?: unknown } | undefined;
+    const said = await t.ask(relay, { holder: me, ts, sig: deps.sign(ownAskPayload(deps.network(), key, me, ts, deps.free), me), ...free }) as { over?: unknown; refused?: unknown; pi?: unknown; checker?: unknown } | undefined;
     if (said?.over === true) this.over.add(relay);
     if (typeof said?.pi !== 'string' || typeof said.checker !== 'string') return false;
     this.over.add(relay);   // it gives one number a day
     const from = Date.now(), walked = await deps.shelf.walkForRelay(day, said.checker, said.pi, (cid, a, b) => deps.store.localRange(cid, a, b), () => Date.now() - from > TIMED_LIMIT_MS);
     if (!walked) { console.warn(`[StorageManager] ${relay} asked for today's check and it could not be walked`); return false; }
     const took = Date.now() - from;
-    const got = await t.answer(relay, { holder: me, hash: bytesToHex(walked.answer.subarray(0, 32)), sig: bytesToHex(walked.answer.subarray(32)) }) as { token?: unknown; refused?: unknown } | undefined;
+    const got = await t.answer(relay, { holder: me, hash: bytesToHex(walked.answer.subarray(0, 32)), sig: bytesToHex(walked.answer.subarray(32)), ...free }) as { token?: unknown; refused?: unknown } | undefined;
     const end = typeof got?.token === 'string' ? await t.prove(relay, me, got.token, await walked.proof()) as { passed?: unknown; refused?: unknown } | undefined : got;
     const ok = (end as { passed?: unknown } | undefined)?.passed === true;
-    console.log(`[StorageManager] Today's check by ${relay}: ${ok ? 'passed' : `not passed (${String((end as { refused?: unknown } | undefined)?.refused ?? 'no answer').slice(0, 80)})`}, walked in ${took} ms`);
+    console.log(`[StorageManager] Today's check${deps.free ? ' of the free files' : ''} by ${relay}: ${ok ? 'passed' : `not passed (${String((end as { refused?: unknown } | undefined)?.refused ?? 'no answer').slice(0, 80)})`}, walked in ${took} ms`);
     return ok;
   }
 }

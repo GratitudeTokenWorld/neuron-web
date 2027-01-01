@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { generateKeyPair, sign } from '../core/keys.js';
 import { STORAGE_EPOCH_MS } from './provider-ledger.js';
-import { attendantError, checkMePayload, CheckerRing, DAY_SLOTS, dayInput, dayNumber, dayOf, dayValue, parseAttendance, signAttendance, slotOf, type Attendance, type Attendant } from './checker-draw.js';
+import { attendantError, checkMePayload, CheckerRing, DAY_SLOTS, dayInput, dayNumber, dayOf, dayValue, isFreeDay, parseAttendance, signAttendance, slotOf, type Attendance, type Attendant } from './checker-draw.js';
 
 const N = 'testnet', D = 20_000, refs = [generateKeyPair(), generateKeyPair()], pubs = refs.map(r => r.pub);
 const device = (person?: string): Attendant => { const k = generateKeyPair(); return { pub: k.pub, person: person ?? k.pub, sig: sign(checkMePayload(N, D, k.pub), k.priv) }; };
@@ -79,5 +79,15 @@ describe('who checks a holder', () => {
     const three = { ...list(0, 0), here: [device('p'), device('p'), device('q')] };
     expect(new CheckerRing('ab', [three]).seatsOf('h', 'q')).toEqual(['p']);
     expect(new CheckerRing('ab', []).seatsOf('h', 'q')).toEqual([]);
+  });
+});
+
+describe('the day of a holder\'s free files', () => {
+  it('comes once a week in the middle, for every holder on days of its own, and follows from the day\'s number alone', () => {
+    const number = (d: number) => d.toString(16).padStart(64, '0'), days = (h: string) => Array.from({ length: 700 }, (_, d) => d).filter(d => isFreeDay(number(d), h));
+    const a = days(`02${'ab'.repeat(32)}`), b = days(`02${'cd'.repeat(32)}`);
+    for (const x of [a, b]) { expect(x.length).toBeGreaterThan(60); expect(x.length).toBeLessThan(145); }
+    expect(a).not.toEqual(b);
+    expect(new Set(a.map(d => d % 7)).size).toBe(7);
   });
 });

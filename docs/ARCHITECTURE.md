@@ -2127,7 +2127,7 @@ without billing people for what they were told was free. Amounts are integers of
 1. *Lines.* Every owner, the free gigabyte included, signs, for each holder and for each of its own devices that publishes, `(number, root over the files, bytes)`,
    and leaves it with every referee (`relay/day-pay.ts`; `network/storage/owner-lines.ts`, `line-book.ts`). Block names in it are made from
    a secret of the pair, so a referee learns who stores with whom and how much, never which files.
-   The lines of an owner whose lock pays nothing that day are free: on no shelf, not checked, not paid. They end after 400 days, so the app signs a line again after 180.
+   The lines of an owner whose lock pays nothing that day are free: not on the shelf that is paid (*The free files*, below). They end after 400 days, so the app signs a line again after 180.
 2. *Shelf.* Each morning a holder signs one root over all its paid lines and gives it to the referees, who make it again from their own lines.
 3. *Checks.* Three people are drawn a day for each holder, by a number nobody can choose (`content/checker-draw.ts`, `day-check.ts`); two
    passes make a paid day. Below 20 people, counted by the accounts opened before that day (`humansOn`), the referees check instead (`relay/own-checks.ts`).
@@ -2141,6 +2141,10 @@ without billing people for what they were told was free. Amounts are integers of
 **What failing costs** (DECISIONS 2026-12-27 and 29). A wrong answer or two shelf roots for one day make a failed day. Seven in a period (`FAILED_DAYS`) burn that device's pay of the period, not the person's
 other devices'. Hanging up proves nothing, so it takes no money: a device that was there most of the day and did not pass, on seven of the last 30 days, puts its person at the end of every
 list of holders for new files, when EVERY referee says so (`MISSED_DAYS`, `intakes.ts` → `isOut`). A day counts only if at least half of the devices that were there passed, so a fault of the relays blames nobody.
+
+**The free files** were looked at by their owner alone. Since 2027-01-01 a holder lays a second shelf, over its free lines, one day a week, and the same people or relays walk it in the same way. The day is drawn from
+the day's number (`isFreeDay`), so it is known that morning and not before: whoever keeps them for that day only must fetch all of them again each week. `free` is under every signature (`day-check.ts`), so neither shelf
+passes for the other. **Nothing is paid or lost by it yet:** each relay keeps the last one of each holder for 30 days and logs how much was shown (`countFree`). It is to become what an offer of space is worth (PROPOSALS D36, 4).
 
 **Made-up files** stored within a group cost it no disk. The swap would pay for them, so it goes before the burn for the first 10 GB only (`SWAP_MILLI`); past that a tenth of what the group pays itself is burned.
 Its other use, thinning out the walk over the strangers' files, is bounded by the owners' own weekly look at each file (DERIVED, `sim/self-made.ts`).

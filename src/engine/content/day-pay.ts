@@ -60,7 +60,7 @@ export function parseLines(raw: unknown, network: string): LinesPost | null {
 
 // ── The day's shelf ──────────────────────────────────────────────────────────
 
-/** A line as it stands on a shelf; `person`: the human behind the owner. `free`: its owner's lock pays nothing today, so it is on no shelf. */
+/** A line as it stands on a shelf; `person`: the human behind the owner. `free`: its owner's lock pays nothing today, so it is not on the shelf that is paid. */
 export interface HeldLine { owner: Hex; part: string; person: Hex; number: number; filesRoot: Hex; bytes: number; free?: true }
 
 /** What a checker sees in place of an owner or a person: a name that changes each day. */
@@ -110,6 +110,8 @@ export interface MyPay {
   held: HeldLine[]; given: Array<{ holder: Hex; part: string; number: number; filesRoot: Hex; bytes: number; stands: number }>;
   /** Since when, on its clock, this relay has kept lines without losing them: before that one may be missing for no fault of its owner's. */
   since?: number;
+  /** Is today the day of its free files (checker-draw.ts → isFreeDay)? Absent: the day has no number yet. */
+  freeDay?: boolean;
   /** Only while the relays take no more: of how many bytes this account may have ten copies listed. */
   may?: number;
   pay?: { through?: number; closed: Array<[period: number, earned: string, back: string]>; open: Array<[period: number, days: number, gross: string, spent: string, back: string]> };
@@ -121,7 +123,7 @@ export function parseMyPay(raw: unknown): MyPay | undefined {
   if (!r.held.every(l => isLine(l) && isKey(l.owner) && isKey(l.person)) || !r.given.every(l => isLine(l) && isKey(l.holder) && isCount(l.stands))) return undefined;
   const row = (x: unknown, counts: number, amounts: number): boolean => Array.isArray(x) && x.length === counts + amounts && x.slice(0, counts).every(isCount) && x.slice(counts).every(a => typeof a === 'string' && AMOUNT.test(a));
   const pay = r.pay && (r.pay.through === undefined || r.pay.through === -1 || isCount(r.pay.through)) && Array.isArray(r.pay.closed) && Array.isArray(r.pay.open) && r.pay.closed.every(x => row(x, 1, 2)) && r.pay.open.every(x => row(x, 2, 3)) ? r.pay : undefined;
-  return { held: r.held, given: r.given, ...(isCount(r.since) ? { since: r.since } : {}), ...(isCount(r.may) ? { may: r.may } : {}), ...(pay ? { pay } : {}) };
+  return { held: r.held, given: r.given, ...(isCount(r.since) ? { since: r.since } : {}), ...(isCount(r.may) ? { may: r.may } : {}), ...(typeof r.freeDay === 'boolean' ? { freeDay: r.freeDay } : {}), ...(pay ? { pay } : {}) };
 }
 
 /** What the next checkpoint of the person's main chain collects, and the oldest period in it. */

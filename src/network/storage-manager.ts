@@ -86,6 +86,7 @@ import { priorityOrder } from '../engine/content/publish-commitment';
 import { storageLockOf } from '../engine/core/storage-lock';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { giveNumber, mySeatsPayload, type CheckResult } from '../engine/content/day-check';
+import type { ShelfPost } from '../engine/content/day-pay';
 import { runTimedChecks, TimedMemory, type TimedCheckDeps } from './storage/timed-checks';
 import { callPayload, Watch, type RelayWord } from './storage/watch';
 import { StandIn } from './storage/stand-in';
@@ -260,8 +261,11 @@ export class StorageManager extends EventEmitter {
   private readonly timedCheckDeps: TimedCheckDeps;
   /** Drawn checks, only measured: this device as a holder, and as a checker. */
   private readonly dayShelf: DayShelfKeeper;
+  /** The files nobody pays for, once a week. */
+  private readonly freeShelf: DayShelfKeeper;
   private readonly dayChecker: DayChecker;
   private readonly ownCheck: OwnCheck;
+  private readonly freeCheck: OwnCheck;
   private readonly ownerLines: OwnerLines;
   private readonly room: Room;
   private readonly ownPieces: OwnPieces;
@@ -477,17 +481,23 @@ export class StorageManager extends EventEmitter {
       me: () => { const me = this.servingPub(), keys = me && this.localKeys.get(me); return keys ? engineKeysFromAppPrivate(keys.priv) : undefined; },
     });
     store.onLineAsk = raw => book.answer(raw);
+    const laid = {
+      ...drawn, book,
+      lines: async (me: string) => (await this.payRelays.mine(me))?.map(p => p.held),
+      post: (p: ShelfPost) => this.payRelays.shelf(p),
+    };
+    this.freeShelf = new DayShelfKeeper({ ...laid, pieces, freeDay: me => this.payRelays.freeDay(me) });
     this.dayShelf = new DayShelfKeeper({
-      ...drawn, pieces, book,
-      lines: async me => (await this.payRelays.mine(me))?.map(p => p.held),
-      post: p => this.payRelays.shelf(p),
+      ...laid,
+      pieces: { path: (cid, i) => pieces.path(cid, i), round: (held, wanted) => pieces.round(held, cid => wanted(cid) || this.freeShelf.has(cid)) },
       listed: (files, doubtful, day) => this.room.round(files, doubtful, day),
     });
     store.onServed = cid => this.room.read(cid);
     store.isOwnBlock = cid => this.ownCids.has(cid);
     store.onDiskFull = () => { void this.room.diskFull().then(() => this.emit('storage:providers-updated')).catch(() => {}); };
-    store.onTodaysShelf = cid => this.dayShelf.has(cid);
+    store.onTodaysShelf = cid => this.dayShelf.has(cid) || this.freeShelf.has(cid);
     this.ownCheck = new OwnCheck({ ...drawn, shelf: this.dayShelf, relays: this.payRelays });
+    this.freeCheck = new OwnCheck({ ...drawn, shelf: this.freeShelf, relays: this.payRelays, free: true });
     this.ownPieces = new OwnPieces(store, (owner, cid, from) => this.readOwnBlocks(owner, cid, from));
     this.ownerLines = new OwnerLines({
       store, network: drawn.network, sign: drawn.sign,
@@ -1065,7 +1075,7 @@ export class StorageManager extends EventEmitter {
       outdated: (asker, list) => { void this.lists.handOver(asker, list); },
     });
     this.store.mayAskTimed = async (q) => mayAskTimed(q, { address: await this.store.getSmokeHostname(), claims: cid => this.store.readClaims(cid) });
-    this.store.onDayAsk = raw => this.dayShelf.admit(raw);
+    this.store.onDayAsk = async raw => await this.dayShelf.admit(raw) ?? this.freeShelf.admit(raw);
     this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
     this.store.onCustodyLost = (files) => { void this.dropLostCustody(files); };
     // Every app read reports here (PROPOSALS D10).
@@ -1122,7 +1132,7 @@ export class StorageManager extends EventEmitter {
     this.statsRefreshInterval = setInterval(() => {
       this.sweepObservations(Date.now());
       void this.repostPresence();
-      void this.ownCheck.round().catch(err => console.warn('[StorageManager] today\'s check by a relay stopped:', err));
+      void this.ownCheck.round().then(() => this.freeCheck.round()).catch(err => console.warn('[StorageManager] today\'s check by a relay stopped:', err));
       this.emit('storage:providers-updated');
     }, statsRefreshMs());
 
@@ -1429,7 +1439,7 @@ export class StorageManager extends EventEmitter {
           if (this.started) runTimedChecks(this.timedCheckDeps).catch(err => console.warn('[StorageManager] a timed check stopped:', err));
           if (this.started) {
             // What stops it as a holder must not stop it as a checker: others wait for that.
-            this.giveLines().then(() => this.dayShelf.round()).catch(err => console.warn('[StorageManager] the shelf of the day is not laid:', err))
+            this.giveLines().then(() => this.dayShelf.round()).then(() => this.freeShelf.round()).catch(err => console.warn('[StorageManager] the shelf of the day is not laid:', err))
               .then(() => this.dayChecker.round()).catch(err => console.warn('[StorageManager] a drawn check stopped:', err));
           }
         });

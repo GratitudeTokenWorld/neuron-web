@@ -5,6 +5,7 @@
 
 import { hashHex, utf8ToBytes } from '../../engine/core/hash';
 import { myPayAnswerPayload, myPayPayload, parseMyPay, type LinesPost, type MyPay, type ShelfPost } from '../../engine/content/day-pay';
+import { dayOf } from '../../engine/content/checker-draw';
 import { verify } from '../../engine/core/keys';
 
 /** One relay, by its address. Each resolves with what it said, or undefined. */
@@ -12,8 +13,8 @@ export interface OwnCheckTransport {
   relays(pub: string): Promise<readonly string[]>;
   /** The referee that answers there. */
   keyAt(relay: string): string | undefined;
-  ask(relay: string, q: { holder: string; ts: number; sig: string }): Promise<unknown>;
-  answer(relay: string, a: { holder: string; hash: string; sig: string }): Promise<unknown>;
+  ask(relay: string, q: { holder: string; ts: number; sig: string; free?: true }): Promise<unknown>;
+  answer(relay: string, a: { holder: string; hash: string; sig: string; free?: true }): Promise<unknown>;
   prove(relay: string, holder: string, token: string, proof: Uint8Array): Promise<unknown>;
 }
 
@@ -37,6 +38,13 @@ export class PayRelays implements OwnCheckTransport {
 
   /** Undefined: no more than its lock says, as far as is known. */
   mayKeep(pub: string): number | undefined { return this.may.get(pub); }
+
+  private free?: { pub: string; day: number; is: boolean };
+  /** Is today the day of this holder's free files? Asked once; undefined: a relay did not answer, or does not know it yet. */
+  async freeDay(pub: string): Promise<boolean | undefined> {
+    const known = () => (this.free?.pub === pub && this.free.day === dayOf(Date.now()) ? this.free.is : undefined);
+    return known() ?? (await this.mine(pub), known());
+  }
 
   /** Since when all of them have; undefined: one has not said. */
   linesSince(): number | undefined {
@@ -78,6 +86,7 @@ export class PayRelays implements OwnCheckTransport {
     if (referees.size === 0 || ![...referees].every(r => got.has(r))) return undefined;
     const said = [...got.values()].map(g => g.answer), may = said.flatMap(a => a.may ?? []);
     if (may.length > 0) this.may.set(pub, Math.min(...may)); else this.may.delete(pub);   // only accounts whose keys are here
+    if (held && said.every(a => a.freeDay !== undefined)) this.free = { pub, day: dayOf(ts), is: said.every(a => a.freeDay) };
     return said;
   }
 
@@ -100,8 +109,8 @@ export class PayRelays implements OwnCheckTransport {
     return Promise.all((await this.relays(post.shelf.holder)).map(async (b): Promise<[string, string | undefined]> => [b, this.result(await this.tell(b, '/shelf', post, 20_000))]));
   }
 
-  ask(relay: string, q: { holder: string; ts: number; sig: string }): Promise<unknown> { return this.tell(relay, '/own-check', q); }
-  answer(relay: string, a: { holder: string; hash: string; sig: string }): Promise<unknown> { return this.tell(relay, '/own-answer', a); }
+  ask(relay: string, q: { holder: string; ts: number; sig: string; free?: true }): Promise<unknown> { return this.tell(relay, '/own-check', q); }
+  answer(relay: string, a: { holder: string; hash: string; sig: string; free?: true }): Promise<unknown> { return this.tell(relay, '/own-answer', a); }
   async prove(relay: string, holder: string, token: string, proof: Uint8Array): Promise<unknown> {
     try {
       const r = await this.fetch(`${relay}/own-proof?${new URLSearchParams({ holder, token })}`, { method: 'POST', headers: { 'x-network': this.deps.network() }, body: proof as Uint8Array<ArrayBuffer> }, 50_000);

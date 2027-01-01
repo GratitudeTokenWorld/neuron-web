@@ -4,9 +4,12 @@ import { Readable } from 'stream';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { checkMePayload } from '../src/engine/content/checker-draw.js';
-import { mySeatsPayload, parseSeat, signResult, type CheckResult } from '../src/engine/content/day-check.js';
+import { mySeatsPayload, parseSeat, signDayShelf, signResult, type CheckResult } from '../src/engine/content/day-check.js';
+import { shelfLines, signLines } from '../src/engine/content/day-pay.js';
+import { shelfRootOf } from '../src/engine/content/shelf-root.js';
+import { acceptLines, acceptShelf, clearDayPay, freeShelvesOn } from './day-pay.js';
 import { attendanceTick, clearAttendance, noteHeard, ringOf } from './attendance.js';
-import { acceptResult, clearDayChecks, countDay, dayChecksTick, dayPassed, handleCheckResult, handleSeats, loadDayChecks, saveDayChecks, seatsFor } from './day-checks.js';
+import { acceptResult, clearDayChecks, countDay, dayChecksTick, dayFailed, dayPassed, handleCheckResult, handleSeats, loadDayChecks, saveDayChecks, seatsFor } from './day-checks.js';
 import { archiveEngineBlock, clearEngineBlocks } from './engine-blocks.js';
 import { encodeBlock } from '../src/engine/core/block.js';
 import { TestChain } from './test-chains.js';
@@ -129,5 +132,45 @@ describe('the drawn checks at a relay', () => {
       for (let i = 0; i < 40; i++) last = await post({});
       expect(last).toBe(429);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('the shelf of files nobody pays for', () => {
+  const PART = 'aa'.repeat(4), salt = 'ab'.repeat(16), free = { personOf: (p: string) => p, humanOf: (p: string) => p, reservedOf: () => 0, paysOn: () => false, freeDay: () => true as boolean | undefined };
+  function signedFree(h: Who, owner: Who): string {
+    const line = { owner: owner.pub, part: PART, person: owner.pub, number: NOON, filesRoot: 'cd'.repeat(32), bytes: 3 * 1_048_576 };
+    acceptLines(N, signLines({ network: N, owner: owner.pub, part: PART, number: NOON, lines: [{ holder: h.pub, filesRoot: line.filesRoot, bytes: line.bytes }] }, p => sign(p, owner.priv)), free, NOON);
+    const root = shelfRootOf(shelfLines(N, h.pub, salt, [line]));
+    expect(acceptShelf(N, { shelf: signDayShelf({ network: N, day: D, holder: h.pub, root, free: true }, p => sign(p, h.priv)), salt, lines: [[owner.pub, PART, NOON]] }, free, NOON)).toBe('stored');
+    return root.hash;
+  }
+  beforeEach(() => { clearDayPay(); });
+
+  it('gives each drawn person a second seat that day; its results pay nobody and fail nobody, and are counted beside', async () => {
+    const all = await people(8), [h, owner] = all as [Who, Who], by = (p: string) => all.find(a => a.pub === p)!, drawn = ringOf(N, D)!.seatsOf(h.pub, h.pub).map(by);
+    const mine = () => seatsFor(N, drawn[0]!.pub, me, NOON).filter(s => s.holder === h.pub).map(s => s.free);
+    expect(mine()).toEqual([undefined]);
+    const shelf = signedFree(h, owner);
+    expect(mine()).toEqual([undefined, true]);
+    for (const p of drawn) expect(acceptResult(N, result(p, h.pub, { shelf, free: true }), NOON)).toBe('stored');
+    expect(mine()).toEqual([undefined]);
+    expect(dayPassed(N, D, h.pub, shelf, 20)).toBe(false);
+    expect(countDay(N, D)).toContain('0 of 0 checked holder(s)');
+    expect(acceptResult(N, result(drawn[0]!, h.pub), NOON)).toBe('stored');         // the paid one is another seat
+    await dayChecksTick(N, (D + 1) * DAY + DAY / 24);
+    expect(said.filter(l => l.includes('free files'))).toEqual([`[Checks] ${N} ${D}: free files of 1 of 1 holder(s) shown, 3.0 of 3.0 MB for other people; the longest shelf had 1 line(s)`]);
+    expect(freeShelvesOn(N, D)).toMatchObject([[h.pub, { kept: 3 * 1_048_576, lines: 1, passed: true }]]);
+    expect(dayPassed(N, D, h.pub, shelf, 20)).toBe(false);
+  });
+
+  it('answered wrong before two people, is not a wrong answer of the day; one person\'s word shows nothing', async () => {
+    const all = await people(8), [h, owner] = all as [Who, Who], drawn = ringOf(N, D)!.seatsOf(h.pub, h.pub).map(p => all.find(a => a.pub === p)!);
+    const shelf = signedFree(h, owner);
+    for (const p of drawn.slice(0, 2)) acceptResult(N, result(p, h.pub, { shelf, free: true, verdict: 'fail', why: 'a piece' }), NOON);
+    acceptResult(N, result(drawn[2]!, h.pub, { shelf, free: true }), NOON);
+    expect(dayFailed(N, D, h.pub)).toBe(false);
+    await dayChecksTick(N, (D + 1) * DAY + DAY / 24);
+    expect(dayFailed(N, D, h.pub)).toBe(false);
+    expect(freeShelvesOn(N, D)).toMatchObject([[h.pub, { passed: false }]]);
   });
 });

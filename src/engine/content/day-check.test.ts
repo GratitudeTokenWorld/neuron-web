@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generateKeyPair, sign } from '../core/keys.js';
-import { answerError, decodeWalk, encodeWalk, giveNumber, MAX_WALK_BYTES, numberOfWalk, parseDayShelf, parseResult, parseSeat, signAnswer, signDayShelf, signResult, signSeat } from './day-check.js';
+import { answerError, decodeWalk, encodeWalk, giveNumber, MAX_WALK_BYTES, numberOfWalk, ownAskPayload, parseDayShelf, parseResult, parseSeat, signAnswer, signDayShelf, signResult, signSeat } from './day-check.js';
 import { filesTree, PIECE, piecePath, piecesRoot, Shelf, walkError, WALK_STEPS } from './shelf-root.js';
 
 const N = 'testnet', holder = generateKeyPair(), checker = generateKeyPair(), referee = generateKeyPair(), DAY = 20_000;
@@ -64,5 +64,26 @@ describe('a walk on the wire', () => {
     for (const x of [null, 5, [], Array(WALK_STEPS).fill(null), Array(WALK_STEPS).fill({ piece: -1 }), Array(WALK_STEPS).fill({ piece: 1e9 })]) expect(decodeWalk(text(x))).toBeNull();
     expect(walkError(shelf.root, number, walked.hash, decodeWalk(text(Array(WALK_STEPS).fill({ piece: 0 })))!)).toMatch(/malformed/);
     expect(filesTree(blocks).root.sum).toBe(bytes.length);
+  });
+});
+
+describe('the shelf of files nobody pays for', () => {
+  const holder = generateKeyPair(), referee = generateKeyPair(), checker = generateKeyPair(), root = { hash: 'ab'.repeat(32), people: 2, bytes: 5_000 };
+  const made = (free?: true) => signDayShelf({ network: 'testnet', day: 7, holder: holder.pub, root, ...(free ? { free } : {}) }, p => sign(p, holder.priv));
+
+  it('cannot pass for the paid one, nor the paid one for it: a seat, a shelf, its number, a result', () => {
+    const paid = made(), free = made(true), parse = (s: unknown) => parseDayShelf(s, 'testnet', 7, holder.pub);
+    expect([parse(paid), parse(free)]).toEqual([paid, free]);
+    expect([parse({ ...free, free: undefined }), parse({ ...paid, free: true }), parse({ ...free, free: 'yes' })]).toEqual([null, null, null]);
+    expect(numberOfWalk(free, checker.pub, giveNumber(paid, checker.priv))).toBeNull();
+
+    const seat = signSeat({ network: 'testnet', day: 7, holder: holder.pub, checker: checker.pub, person: checker.pub, free: true }, referee), known = new Set([referee.pub]);
+    expect(parseSeat(seat, 'testnet', known)).toEqual(seat);
+    expect(parseSeat({ ...seat, free: undefined }, 'testnet', known)).toBeNull();
+
+    const result = signResult({ network: 'testnet', day: 7, holder: holder.pub, checker: checker.pub, verdict: 'pass', shelf: root.hash, ms: 1, bytes: 5, why: '', free: true }, p => sign(p, checker.priv));
+    expect(parseResult(result, 'testnet')).toEqual(result);
+    expect(parseResult({ ...result, free: undefined }, 'testnet')).toBeNull();
+    expect(ownAskPayload('testnet', referee.pub, holder.pub, 1, true)).not.toBe(ownAskPayload('testnet', referee.pub, holder.pub, 1));
   });
 });

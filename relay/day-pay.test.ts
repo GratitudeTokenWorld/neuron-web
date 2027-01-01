@@ -13,7 +13,7 @@ import { gotPayload } from '../src/engine/content/intake.js';
 import { COLLECT_PERIODS, PERIOD_DAYS } from '../src/engine/content/escrow.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { shelfRootOf } from '../src/engine/content/shelf-root.js';
-import type { Closing } from './day-pay.js';
+import type { Archive, Closing } from './day-pay.js';
 import { PayRelays } from '../src/network/storage/pay-relays.js';
 
 /**
@@ -580,5 +580,36 @@ describe('a device asks for its lines and pay', () => {
     // Asking too often is refused, and leaves what earns the pay alone (S89).
     for (let i = 0; i < 30; i++) ask(h1.pub, now, h1);
     expect([ask(h1.pub, now, h1).status, await post()]).toEqual([429, 200]);
+  });
+});
+
+describe('a holder\'s shelf of files nobody pays for', () => {
+  const unpaid = (o: Partial<Archive> = {}) => ({ ...archive, reservedOf: () => 0, paysOn: () => false, freeDay: () => true, ...o });
+  const freeShelf = (h: Key, day: number, held: HeldLine[]) => { const p = shelf(h, day, held), { sig: _, ...s } = p.shelf; return { ...p, shelf: signDayShelf({ ...s, free: true }, x => sign(x, h.priv)) }; };
+
+  it('is taken on its drawn day only, of lines nobody pays for only, beside the paid one; it pays nothing', async () => {
+    const r = relays[0], now = D * DAY + 1000, mixed = unpaid({ paysOn: o => o === owner.pub });
+    lines(D * DAY);
+    expect(r.mod.acceptLines(N, give([[h1, 30]], D * DAY, other), unpaid(), D * DAY)).toBe('stored');
+    const held = r.mod.linesFor(N, h1.pub, mixed, now).held, paid = held.filter(l => !l.free), free = held.filter(l => l.free), good = freeShelf(h1, D, free), take = (p: unknown, a: Archive = mixed) => r.mod.acceptShelf(N, p, a, now);
+    expect([paid.length, free.length]).toEqual([1, 1]);
+    expect([take(good, unpaid({ freeDay: () => false })), take(good, unpaid({ freeDay: () => undefined }))]).toEqual(['not-now', 'not-now']);
+    expect([take(freeShelf(h1, D, held)), take(freeShelf(h1, D, paid)), take(shelf(h1, D, free))]).toEqual(['unknown-line', 'unknown-line', 'unknown-line']);
+    expect([take(good), take(good), take(freeShelf(h1, D, free)), take(shelf(h1, D, paid))]).toEqual(['stored', 'known', 'second', 'stored']);
+    expect([r.mod.shelfOn(N, h1.pub, D)?.root.bytes, r.mod.shelfOn(N, h1.pub, D, true)?.root.bytes]).toEqual([100, 30]);
+    r.mod.noteFree(N, h1.pub, true);
+    r.mod = await restart(r);
+    expect(r.mod.freeShelvesOn(N, D)).toMatchObject([[h1.pub, { kept: 30, lines: 1, passed: true }]]);
+  });
+
+  it('counts one\'s own files for nothing, and is forgotten after a month without another', async () => {
+    const r = relays[0], now = D * DAY + 1000, mine = unpaid({ personOf: p => (p === other.pub ? h1.pub : p), humanOf: p => (p === other.pub ? h1.pub : p) });
+    for (const o of [owner, other]) expect(r.mod.acceptLines(N, give([[h1, 30]], D * DAY, o), mine, D * DAY)).toBe('stored');
+    expect(r.mod.acceptShelf(N, freeShelf(h1, D, r.mod.linesFor(N, h1.pub, mine, now).held), mine, now)).toBe('stored');
+    expect(r.mod.freeShelvesOn(N, D)).toMatchObject([[h1.pub, { kept: 30, lines: 2 }]]);
+    await tick(after(D + 29));
+    expect(r.mod.freeShelvesOn(N, D)).toHaveLength(1);
+    await tick(after(D + 30));
+    expect(r.mod.freeShelvesOn(N, D)).toEqual([]);
   });
 });

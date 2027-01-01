@@ -3,7 +3,7 @@
  * signed shelf, but the holder comes for it: it asks "now?" with each sign of life, and at a moment of the day only the relay knows it is given the relay's one number.
  * Then the hash must be here within the limit, and the pieces with their proofs after it.
  *
- * One number a holder and day; that it was given is on disk before it is, or a restart would give a second try. Gone after LATE_DAYS.
+ * One number a holder, day and shelf (`free`: day-check.ts); that it was given is on disk before it is, or a restart would give a second try. Gone after LATE_DAYS.
  */
 import { randomBytes } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
@@ -27,24 +27,26 @@ const CLOCK_MS = 10 * 60_000, PROOF_WITHIN_MS = 60_000;
 interface Own { /** When it is given the number. */ due: number; given?: true; /** The shelf it passed over. */ passed?: Hex; /** Its own signed answer was wrong. */ failed?: true }
 /** Between the number and the proof; in memory: after a restart the day's one try is gone. */
 interface Going { number: Hex; sent: number; hash?: Hex; ms?: number; token?: string }
-const table = new Map<string, Own>();        // `${network} ${day} ${holder}`
+const table = new Map<string, Own>();        // by keyOf
 const going = new Map<string, Going>();
 const saver = durableSaver(OWN_CHECKS_FILE, () => JSON.stringify([...table]));
-const keyOf = (network: string, day: number, holder: Hex): string => `${network} ${day} ${holder}`;
+const keyOf = (network: string, day: number, holder: Hex, free = false): string => `${network} ${day} ${holder}${free ? ' free' : ''}`;
+const isFree = (q: unknown): boolean => (q as { free?: unknown } | null)?.free === true;
 
-export const ownPassed = (network: string, day: number, holder: Hex): Hex | undefined => table.get(keyOf(network, day, holder))?.passed;
+export const ownPassed = (network: string, day: number, holder: Hex, free = false): Hex | undefined => table.get(keyOf(network, day, holder, free))?.passed;
+/** Of the paid shelf only. */
 export const ownFailed = (network: string, day: number, holder: Hex): boolean => table.get(keyOf(network, day, holder))?.failed === true;
 
 export type OwnAnswer = { wait: true } | { over: true } | { pi: Hex; checker: Hex } | { refused: string };
 /** "Now?" The number is given once. */
 export async function askOwn(network: string, raw: unknown, relay: { pub: Hex; priv: Hex }, few: boolean, now = Date.now()): Promise<OwnAnswer> {
-  const q = raw as { holder?: unknown; ts?: unknown; sig?: unknown } | null, holder = q?.holder, today = dayOf(now);
+  const q = raw as { holder?: unknown; ts?: unknown; sig?: unknown } | null, holder = q?.holder, today = dayOf(now), free = isFree(raw);
   if (typeof holder !== 'string' || typeof q?.ts !== 'number' || !(Math.abs(now - q.ts) <= CLOCK_MS) || typeof q.sig !== 'string') return { refused: 'malformed' };
   if (!few) return { refused: 'people are drawn' };
-  const shelf = shelfOn(network, holder, today);
+  const shelf = shelfOn(network, holder, today, free);
   if (!shelf) return { refused: 'no shelf of today' };                      // its signature was checked then: the key is one
-  if (!verify(q.sig, ownAskPayload(network, relay.pub, holder, q.ts), holder)) return { refused: 'malformed' };
-  const key = keyOf(network, today, holder), left = (today + 1) * STORAGE_EPOCH_MS - now;
+  if (!verify(q.sig, ownAskPayload(network, relay.pub, holder, q.ts, free), holder)) return { refused: 'malformed' };
+  const key = keyOf(network, today, holder, free), left = (today + 1) * STORAGE_EPOCH_MS - now;
   let own = table.get(key);
   if (!own) {
     // It asks once in each part of a day; none is planned for the last two.
@@ -64,28 +66,30 @@ export async function askOwn(network: string, raw: unknown, relay: { pub: Hex; p
   return { pi, checker: relay.pub };
 }
 /** The number has left: the time runs from here. */
-const started = (network: string, holder: Hex, now = Date.now()): void => { const g = going.get(keyOf(network, dayOf(now), holder)); if (g && !g.hash) g.sent = now; };
+const started = (network: string, holder: Hex, free: boolean, now = Date.now()): void => { const g = going.get(keyOf(network, dayOf(now), holder, free)); if (g && !g.hash) g.sent = now; };
 
 export function answerOwn(network: string, raw: unknown, now = Date.now()): { token: string } | { refused: string } {
-  const q = raw as { holder?: unknown; hash?: unknown; sig?: unknown } | null, holder = typeof q?.holder === 'string' ? q.holder : '';
-  const g = going.get(keyOf(network, dayOf(now), holder)), shelf = shelfOn(network, holder, dayOf(now));
+  const q = raw as { holder?: unknown; hash?: unknown; sig?: unknown } | null, holder = typeof q?.holder === 'string' ? q.holder : '', free = isFree(raw), key = keyOf(network, dayOf(now), holder, free);
+  const g = going.get(key), shelf = shelfOn(network, holder, dayOf(now), free);
   if (!g || !shelf || g.hash) return { refused: 'no number is out' };
-  if (now - g.sent > TIMED_LIMIT_MS) { log(network, holder, `too late, ${now - g.sent} ms`); going.delete(keyOf(network, dayOf(now), holder)); return { refused: 'too late' }; }
+  if (now - g.sent > TIMED_LIMIT_MS) { log(network, holder, `too late, ${now - g.sent} ms`); going.delete(key); return { refused: 'too late' }; }
   if (answerError(shelf, g.number, q!.hash, q!.sig)) return { refused: 'malformed' };
   g.hash = q!.hash as Hex; g.ms = now - g.sent; g.token = randomBytes(16).toString('hex');
   return { token: g.token };
 }
 
+/** Where a walk of this holder may be under way. */
+const keysOf = (network: string, holder: Hex, now: number): string[] => [0, 1].flatMap(d => [false, true].map(free => keyOf(network, dayOf(now) - d, holder, free)));
 export function proveOwn(network: string, holder: Hex, token: string, proof: Uint8Array, now = Date.now()): { passed: boolean } | { refused: string } {
   // A walk may end just after midnight: it is of the day its number was given on.
-  const key = [dayOf(now), dayOf(now) - 1].map(d => keyOf(network, d, holder)).find(k => going.get(k)?.token), g = key === undefined ? undefined : going.get(key);
-  if (!g || g.token !== token || now - g.sent > PROOF_WITHIN_MS) return { refused: 'no walk to prove' };
+  const key = keysOf(network, holder, now).find(k => going.get(k)?.token === token), g = key === undefined ? undefined : going.get(key);
+  if (!g || !g.token || now - g.sent > PROOF_WITHIN_MS) return { refused: 'no walk to prove' };
   going.delete(key!);
-  const shelf = shelfOn(network, holder, Number(key!.split(' ')[1]))!, steps = decodeWalk(proof), wrong = steps ? walkError(shelf.root, g.number, g.hash!, steps) : 'not a proof';
+  const free = key!.endsWith(' free'), shelf = shelfOn(network, holder, Number(key!.split(' ')[1]), free)!, steps = decodeWalk(proof), wrong = steps ? walkError(shelf.root, g.number, g.hash!, steps) : 'not a proof';
   if (!wrong) { table.get(key!)!.passed = shelf.root.hash; saver.mark(); }
   // One cut short on its way says nothing of the holder.
   else if (steps) { table.get(key!)!.failed = true; saver.mark(); }
-  log(network, holder, wrong ?? `passed in ${g.ms} ms over ${(shelf.root.bytes / 1_048_576).toFixed(1)} MB for ${shelf.root.people} people`);
+  log(network, holder, (free ? 'its free files, ' : '') + (wrong ?? `passed in ${g.ms} ms over ${(shelf.root.bytes / 1_048_576).toFixed(1)} MB for ${shelf.root.people} people`));
   return { passed: !wrong };
 }
 const log = (network: string, holder: Hex, what: string): void => console.log(`[Checks] ${network}: this relay checked ${holder.slice(0, 12)}…: ${what.replace(/[^\x20-\x7e]/g, '')}`);
@@ -105,7 +109,7 @@ export async function handleOwnCheck(req: IncomingMessage, res: ServerResponse, 
   try {
     if (url.pathname === '/own-proof') {
       const holder = url.searchParams.get('holder') ?? '', token = url.searchParams.get('token') ?? '';
-      if (![0, 1].some(d => going.get(keyOf(network, dayOf(Date.now()) - d, holder))?.token === token)) { req.resume(); send(409, { refused: 'no walk to prove' }); return; }
+      if (!token || !keysOf(network, holder, Date.now()).some(k => going.get(k)?.token === token)) { req.resume(); send(409, { refused: 'no walk to prove' }); return; }
       const proof = await bytesOf(req), out = proof ? proveOwn(network, holder, token, proof) : { refused: 'too large' };
       await saver.save();
       send(200, out);
@@ -115,7 +119,7 @@ export async function handleOwnCheck(req: IncomingMessage, res: ServerResponse, 
     if (url.pathname === '/own-answer') { send(200, answerOwn(network, body)); return; }
     const out = await askOwn(network, body, relay, few(network));
     send(200, out);
-    if ('pi' in out) started(network, body.holder as Hex);
+    if ('pi' in out) started(network, body.holder as Hex, isFree(body));
   } catch (e) { send(400, { refused: (e as Error).message }); }
 }
 

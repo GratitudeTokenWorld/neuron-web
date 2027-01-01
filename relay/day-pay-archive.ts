@@ -3,10 +3,10 @@ import { closedOn, paidOn, paysFor } from '../src/engine/content/escrow.js';
 import { GB_BYTES } from '../src/engine/content/storage-price.js';
 import type { Storer } from '../src/engine/content/day-pay.js';
 import type { Hex } from '../src/engine/core/hash.js';
-import { dayOf, SLOTS_NEEDED } from '../src/engine/content/checker-draw.js';
+import { dayOf, isFreeDay, SLOTS_NEEDED } from '../src/engine/content/checker-draw.js';
 import { anchorBefore } from '../src/engine/core/checkpoint.js';
 import { lockOn } from '../src/engine/core/storage-lock.js';
-import { heardOn, humansOn, isRevoked, personsOf, refereesOf } from './attendance.js';
+import { heardOn, humansOn, isRevoked, numberOf, personsOf, refereesOf } from './attendance.js';
 import { cosignerLedger } from './checkpoints.js';
 import type { Archive, Closing } from './day-pay.js';
 import { dayFailed, dayPassed } from './day-checks.js';
@@ -19,6 +19,7 @@ export const archiveOf = (network: string): Archive => ({
   personOf: pub => (isRevoked(network, pub) ? undefined : onePerson(network, pub)),
   humanOf: pub => onePerson(network, pub),
   paysOn: (owner, day) => { const l = lockOn(cosignerLedger(network as Network).getAccountChain(owner), day); return !!l && paidOn(l, day) > 0n; },
+  freeDay: (holder, day) => { const number = numberOf(network, day); return number === undefined ? undefined : isFreeDay(number, holder); },
   collected: person => anchorBefore(cosignerLedger(network as Network).getAccountChain(person), Infinity)?.paidThrough,
   reservedOn: (owner, day) => { const l = lockOn(cosignerLedger(network as Network).getAccountChain(owner), day); return l ? paysFor(l, day) : 0; },
   offeredBy: holder => (cosignerLedger(network as Network).storageProviders.get(holder)?.capacityGB ?? 0) * GB_BYTES,
