@@ -87,7 +87,7 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**Three since 2027-01-01, 16:25, generation 13** (table below), built by the checklist. Relay program and app at `9bfb171`, which has the face-check changes of 2027-01-01 and adding a device by QR code. `g1-resolve-smoke` and `backfill-smoke` passed, served files compared, all three judge, STUN and TURN answer; relay-1 rebooted for system updates. **Not run:** opening an account with one of the three down; the new head-turn rule with real cameras here.
+**Three since 2027-01-01, 16:25, generation 13** (table below), built by the checklist. Relay program and app at `a37912d` since 17:51: only unclaimed payments are named (S5), no reset; both probes passed again, served files compared, no restarts after the deploy. Before that `9bfb171`, which has the face-check changes of 2027-01-01 and adding a device by QR code: both probes passed, all three judge, STUN and TURN answer; relay-1 rebooted for system updates. **Not run:** opening an account with one of the three down; the new head-turn rule with real cameras here; that a claimed payment is no longer named (unit tests only, the probes claim none).
 
 **Before that there were none since 2027-01-01, 14:33.** The three before these were deleted by the two-hour rule. They held only the probes' own records (one account, no face), and nothing was copied.
 
