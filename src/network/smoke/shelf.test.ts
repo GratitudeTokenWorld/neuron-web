@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createBlockHandler } from './block-server';
 import {
-  GONE, localShelfWord, parseShelfQuestion, SHELF_KEYS_WAITING, SHELF_BODY_MAX, SHELF_BYTES, SHELF_LINES, SHELF_WAITING, shelfAnswerer, shelfRange, shelfWordOf, shelfWords, UNSURE, type ShelfQuestion,
+  askOf, GONE, localShelfWord, parseShelfQuestion, SHELF_KEYS_WAITING, SHELF_BODY_MAX, SHELF_BYTES, SHELF_LINES, SHELF_WAITING, shelfAnswerer, shelfRange, shelfWordOf, shelfWords, UNSURE, type ShelfQuestion,
 } from './shelf';
 
-const NONCE = 'ab'.repeat(16);
+const NONCE = 'ab'.repeat(16), ASKED = askOf('o', NONCE);
 const bytes = (n: number, seed = 1) => Uint8Array.from({ length: n }, (_, i) => (i * 7 + seed) % 251);
 const disk = (held: Record<string, Uint8Array>) => ({
   size: async (c: string) => held[c]?.byteLength,
@@ -98,7 +98,7 @@ describe('one question about many blocks', () => {
       if (cid === 'broken') throw new Error('disk');
       return cid === 'mine';
     });
-    expect(shelfWords(got!, 4)).toEqual([shelfWordOf(NONCE, 'mine', bytes(100)), GONE, GONE, UNSURE]);
+    expect(shelfWords(got!, 4)).toEqual([shelfWordOf(ASKED, 'mine', bytes(100)), GONE, GONE, UNSURE]);
   });
 
   it('over the block server: one word a block; busy is 503; a malformed or oversized question is 400', async () => {
@@ -110,7 +110,10 @@ describe('one question about many blocks', () => {
     const ask = (body: string, h = handler()) => h(new Request('http://peer:5891/shelf', { method: 'POST', body }));
     const q = { ...Q, blocks: ['b1', 'none', 'b2'] };
     const res = await ask(JSON.stringify(q));
-    expect(shelfWords(new Uint8Array(await res.arrayBuffer()), 3)).toEqual([shelfWordOf(NONCE, 'b1', held.b1), GONE, shelfWordOf(NONCE, 'b2', held.b2)]);
+    expect(shelfWords(new Uint8Array(await res.arrayBuffer()), 3)).toEqual([shelfWordOf(askOf('alice', NONCE), 'b1', held.b1), GONE, shelfWordOf(askOf('alice', NONCE), 'b2', held.b2)]);
+    // To the same question of somebody else it says something else: an answer cannot be passed on.
+    const other = await ask(JSON.stringify({ ...q, owner: 'bob' }));
+    expect(shelfWords(new Uint8Array(await other.arrayBuffer()), 3)![0]).not.toBe(shelfWordOf(askOf('alice', NONCE), 'b1', held.b1));
     expect((await ask(JSON.stringify(q), handler(async () => undefined))).status).toBe(503);
     expect((await ask('{')).status).toBe(400);
     expect((await ask(JSON.stringify({ ...q, pad: 'x'.repeat(SHELF_BODY_MAX) }))).status).toBe(400);

@@ -1335,9 +1335,9 @@ export class SmokeStore {
   }
 
   /** What this device itself would answer for a block. */
-  localShelfWord(nonce: string, cid: string): Promise<string> {
+  localShelfWord(ask: string, cid: string): Promise<string> {
     this.assertStarted();
-    return localShelfWord(this.blocks, nonce, cid);
+    return localShelfWord(this.blocks, ask, cid);
   }
 
   /** Bytes [start, end) of a block at one provider, as it sent them: the caller compares them (storage/data-checks.ts). */

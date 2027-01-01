@@ -15,7 +15,7 @@ import { PeerBusy, type SmokeStore } from '../smoke-store';
 import { REDUNDANCY_TARGET } from '../../engine/content/custody';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { listExpired, partsHash, type HolderList } from '../../engine/content/holder-list';
-import { SHELF_LINES, UNSURE, GONE, type ShelfQuestion } from '../smoke/shelf';
+import { askOf, SHELF_LINES, UNSURE, GONE, type ShelfQuestion } from '../smoke/shelf';
 import { shelfBlocks } from './shelf-checks';
 import { LISTS_A_QUESTION } from './shelf-gate';
 import { claimOf } from './claims';
@@ -192,7 +192,7 @@ export class Watch {
       const watched = await this.pick(me, now);
       if (watched.length === 0) return 0;
       const nonce = bytesToHex(randomBytes(16));
-      for (const w of watched) for (const b of w.blocks) w.truth.set(b, await deps.store.localShelfWord(nonce, b).catch(() => UNSURE));
+      for (const w of watched) for (const b of w.blocks) w.truth.set(b, await deps.store.localShelfWord(askOf(me, nonce), b).catch(() => UNSURE));
       // Who does not have it itself is no judge; its own loss is the owner's, or the others', to find.
       let judged = watched.filter(w => [...w.truth.values()].every(t => t !== GONE && t !== UNSURE));
 

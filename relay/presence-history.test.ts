@@ -5,7 +5,7 @@ import type { DeviceKind } from '../src/engine/content/presence.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import type { Heard } from './attendance.js';
 import { PRESENCE_HISTORY_FILE } from './config.js';
-import { clearPresenceHistory, DAYS_KEPT, loadPresenceHistory, presenceHistoryTick, savePresenceHistory, withSlot } from './presence-history.js';
+import { clearPresenceHistory, DAYS_KEPT, loadPresenceHistory, presenceHistoryTick, savePresenceHistory, steadyOn, withSlot } from './presence-history.js';
 
 /** Weeks of half hours, each with a write that waits for the disk, take half a minute: only the restart test writes. */
 const disk = vi.hoisted(() => ({ on: false }));
@@ -41,6 +41,19 @@ describe('when devices are on', () => {
     expect(said.at(-1)).toMatch(/^\[Presence\] testnet: 3 device\(s\) of 2 people over 4\.0 day\(s\); /);
     expect(said.at(-1)).toContain('phone 25 % / 50 % / 50 % (2), server 100 % / 100 % / 100 % (1)');
     expect(said.at(-1)).toContain('12.0 h in the middle, 18.0 h for one in ten');
+  });
+
+  it('steady is who was on for six tenths of a whole week, by people; before a week, and after a week mostly down, it says nothing', async () => {
+    const all = deps({ a: () => true, 'a-2': (_, s) => s < 30, b: (_, s) => s < 29, c: (_, s) => s < 27, late: d => d > D, 'gone-1': d => d < D + 8 }), who = ['a', 'a-2', 'b', 'c', 'late', 'gone-1'], of = () => who.filter(p => steadyOn(N)!.has(p));
+    await days(D, D + 4, all);
+    expect(steadyOn(N)).toBeUndefined();
+    await days(D + 4, D + 8, all);
+    expect([of(), steadyOn(N)!.people]).toEqual([['a', 'a-2', 'b', 'gone-1'], 3]);
+    await days(D + 8, D + 12, all);
+    expect(of()).toEqual(['a', 'a-2', 'b', 'late']);
+    await days(D + 12, D + 20, all, (_, s) => s > 10);
+    expect(steadyOn(N)).toBeUndefined();
+    expect(steadyOn('mainnet')).toBeUndefined();
   });
 
   it('a half hour in which this relay was away counts for nobody, and one word that came late is no absence', async () => {

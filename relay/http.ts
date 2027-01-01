@@ -32,6 +32,7 @@ import { handleVote, handleVotes, handleVoteSync } from './votes.js';
 import { voteDepsOf } from './vote-archive.js';
 import { handleLabel, handleLabels, handleLabelSync, handleMyLabels } from './labels.js';
 import { labelDepsOf } from './label-archive.js';
+import { steadyOn } from './presence-history.js';
 import { handleDayPay, handleLines, handleMyPay, handleShelf, handleShelfDay, gotAnswer } from './day-pay.js';
 import { archiveOf } from './day-pay-archive.js';
 import { handleOwnCheck } from './own-checks.js';
@@ -153,7 +154,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.url?.startsWith('/pending-sends?')) handlePendingSends(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/claims?')) handleClaims(req, res);
       else if (req.method === 'POST' && req.url === '/presence') await handlePresencePost(req, res);
-      else if (req.method === 'GET' && req.url?.startsWith('/presence?')) handlePresenceGet(req, res, (n, pubs) => gotAnswer(n, pubs, archiveOf(n), refereesOf(n), ctx.attester));
+      else if (req.method === 'GET' && req.url?.startsWith('/presence?')) handlePresenceGet(req, res, (n, pubs) => gotAnswer(n, pubs, archiveOf(n), refereesOf(n), ctx.attester, Date.now(), steadyOn(n)));
       else if (req.method === 'GET' && req.url?.startsWith('/day?')) handleDay(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/day-first?')) handleDayFirst(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/seats?')) handleSeats(req, res, ctx.attester);

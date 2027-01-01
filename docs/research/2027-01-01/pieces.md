@@ -158,7 +158,15 @@ Note: from the first piece on the storer pays, but only from the tenth on can th
 | **The hourly question for every file** (`shelf-checks.ts`) | **Breaks.** Today holders of one file give the same 8 bytes, so the owner compares them and needs no copy. Two pieces are never the same |
 
 **The fix.** The 8 bytes become a sum that fits the way pieces are made: from the answers of any ten holders follows what each of the others must say. One wrong answer among 40 was found in the test (MEASURED: 0.15 ms an answer, 8 bytes as now).
-With eleven answers one sees that something is wrong; with more, whose it is. As today nobody loses a place on that alone: the piece is fetched and hashed. With fewer than eleven, pieces are fetched. This word is new and must be attacked on its own before it is built.
+With eleven answers one sees that something is wrong; with more, whose it is. As today nobody loses a place on that alone: the piece is fetched and hashed. With fewer than eleven, pieces are fetched.
+
+**It was attacked on its own before anything used it (2027-01-01), and two things in it were wrong:**
+
+- *A few liars made honest holders look wrong:* 2 of 12 every time, 15 of 40 now and then. They pick another answer that fits nine honest ones too. Now (answers + 10) / 2 must agree, which two different solutions never both
+  reach: up to 15 liars of 40, or 20 of 50, can do nothing. A piece the asker has proven holds the answer fast, and ten of those decide against any number. And if a piece of one called wrong turns out right, the whole word is void.
+- *A holder with nothing answered rightly:* it put the owner's question to ten others, as one of those who watch the file, and added up its answer from 80 bytes. Now who asks is in the word, so an answer given to one is of no use to
+  another. The question for whole copies had the same hole with a single other holder, and is mended too. Reading the real bytes from ten others, or ten friends, remain: only the timed walk answers that.
+- Finding the liars costs milliseconds in place of half a second. The way pieces are made and put together was checked with 42,000 choices of ten: no fault.
 
 **To keep the traffic where it is:** five times as many holders a file means each file is asked about every 5 hours, all its holders in the same round. While the owner is away the holders take turns, one an hour, or 50 would each ask 49.
 
@@ -198,7 +206,7 @@ A circle also means fewer connections for who opens many files of one person. It
 | **Holding back:** passes checks, serves no reader | All 10 must do it | 41 of 50. But those who hold back count as away: a third of them makes 70 % presence 47 % | Yes: count presence by successful reads, not by signs of life |
 | **Deleting a file** | All 10 must obey | Gone once 41 of 50 have deleted | Better than today |
 | **False calls to stand-ins** | One needless copy | One needless reading of the file | Yes, limited: one call a file and hour, and it looks for itself first |
-| **Hiding in the sum of the hourly question** | – | Ten friends know what all others must say. They then know it from real pieces; the walk decides about pay | To be attacked before building |
+| **Hiding in the sum of the hourly question** | – | Ten friends know what all others must say. They then know it from real pieces; the walk decides about pay | Attacked and mended, §4 |
 
 "Stored" means, as today, "can show the bytes in time", not "has them on its own disk". Nothing that runs on a phone can prove more (CUSTODY-PROOFS, attack 1).
 
@@ -267,3 +275,44 @@ each month, a fifth of them cut off for 30 hours. DERIVED; how much people are o
 
 So nothing need be measured for a month. The condition is a number the relays can count every day from the signs of life they keep anyway: **how many people were on for 60 % of the last week.** From 80 on new files go out in pieces,
 below that as whole copies, and the network finds its way by itself in both directions. And repair must not read a file again when nobody can take what it would make.
+
+## 10. How it goes into the app (2027-01-01, night)
+
+Nothing changes for anybody until the relays count 80 steady people, and then only for new files. So each step below can be built, tested and attacked by itself.
+
+**The idea that keeps it small.** What a holder keeps of a file is today a list of blocks under the file's address, and the owner names them in its request. In slices only that list differs from holder to holder:
+
+| Block | Who has it |
+|---|---|
+| The manifest, as today (private: encrypted) | every holder |
+| **The slice list**, new: for each part its size and the names of its 70 slices, each with the root over its pieces. Names of encrypted bytes, so it is open also for a private file | every holder |
+| Slice *n* of each part | the holder with number *n* |
+
+So requests, lines, shelves, the daily walk, the pay and eviction need no word about slices. The number matters in four places only: counting (different numbers at different people), the hourly word, who has what for a reader,
+and who makes lost ones.
+
+**The manifest does not name the slice list** (changed the same night; §5 had it there). A file's address is the hash of its manifest, so an old file could go over to slices, or back, only under a new address, and every link to it
+would break; and a film would have to be cut for minutes before anybody could be told of it. The list follows from the stored parts alone, so the owner adds nothing by it that a reader could not check: it goes by its own name in the
+owner's signed request to each holder and in its signed list of holders, where a reader needs the numbers anyway. A wrong list hurts the owner's own file only: a part put together is held against the name in the manifest.
+
+**How a holder gets its slice.** It asks for the block by its name, as today, and adds where it is from: `/block/<name>?of=<slice list>.<part>.<number>`. Who has the block answers as always; the storer, who has the part, makes it then.
+
+**The slice list is open** because a stand-in must make slices of a private file while its owner is away, and cannot read the manifest. It says how large the file is and nothing else, which the holders know anyway.
+
+**The storer keeps no slices.** Fifty slices of a film would take five times its room. Its device works them out once for their names and again, a part at a time, when a holder fetches one.
+
+| Step | What | Needs a reset |
+|---|---|---|
+| 1 | The relays count steady people and say, under their signature, how many there are and whether the devices asked about are among them | no |
+| 2 | The slice list: its form, its limits, the blocks of a number (`network/smoke/slice-list.ts`) | no |
+| 3 | Cutting a file in a worker; slices made when they are fetched | no |
+| 4 | Reading from ten, with more asked than needed | no |
+| 5 | Placing and counting by number; the numbers in the signed list of holders | no |
+| 6 | The hourly word, for the owner and for holders watching each other | no |
+| 7 | Making lost slices: the owner's device, and the first stand-in for the others | no |
+| 8 | The price: bytes really kept in place of ten times the file; the free gigabyte as 10 GB kept | **yes** |
+| 9 | Old files change over, and back when there are too few people | no |
+
+Until step 8 the switch stays off, for a file in slices would be charged as ten copies.
+
+**What step 1 gives away.** A relay says of a device whether it was on for 60 % of the last week, and no more than that. Who asks for its address learns today whether it is there now.

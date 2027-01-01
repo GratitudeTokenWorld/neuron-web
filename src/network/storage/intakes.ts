@@ -8,6 +8,8 @@
  * How much each person was SHOWN to keep, for how far an offer is believed: the one in the MIDDLE of what the referees say. Neither one that boasts for a friend nor one
  * that hides what an honest device keeps changes it alone (of two, the lower).
  *
+ * How many people are steady, and which devices: the middle one again. A relay that has not watched for a week counts as one that knows of none.
+ *
  * And who is to get nothing new, for not passing its checks while it was there: only as ALL referees say, or one of them could shut people out.
  */
 import { gotPayload, intakeAfter, intakeAt, type GotAnswer, type Intake } from '../../engine/content/intake';
@@ -30,6 +32,8 @@ export class Intakes {
   private readonly out = new Map<string, Map<string, number>>();
   /** Referee → account → what it said its person was shown to keep, and when. */
   private readonly kept = new Map<string, Map<string, { bytes: number; at: number }>>();
+  /** Referee → how many people it said are steady, which of the accounts it was asked about are not or are, and when. */
+  private readonly steady = new Map<string, { people: number; at: number; of: Map<string, number> }>();
   constructor(private readonly deps: IntakesDeps) {}
 
   /** One relay's answer about the accounts it was `asked` for. */
@@ -37,7 +41,13 @@ export class Intakes {
     const a = raw as GotAnswer | null | undefined;
     if (!a || typeof a !== 'object' || typeof a.by !== 'string' || !this.deps.referees().has(a.by) || !(Math.abs(now - a.ts) <= CLOCK_MS)) return;
     if (!Array.isArray(a.of) || a.of.length > asked.length || !Array.isArray(a.out) || !Array.isArray(a.kept) || a.kept.length > asked.length || typeof a.sig !== 'string') return;
-    try { if (!verify(a.sig, gotPayload(this.deps.network(), asked, a.ts, a.of, a.out, a.kept), a.by)) return; } catch { return; }
+    if (a.steady !== null && !(Number.isSafeInteger(a.steady?.people) && a.steady.people >= 0 && Array.isArray(a.steady.of))) return;
+    try { if (!verify(a.sig, gotPayload(this.deps.network(), asked, a), a.by)) return; } catch { return; }
+    const on = this.steady.get(a.by) ?? { people: 0, at: now, of: new Map<string, number>() };
+    this.steady.set(a.by, on);
+    on.people = a.steady?.people ?? 0;
+    on.at = now;
+    for (const pub of asked) if (a.steady?.of.includes(pub)) on.of.set(pub, now); else on.of.delete(pub);
     const counts = (xs: GotAnswer['of']) => new Map(xs.filter(x => Array.isArray(x) && typeof x[1] === 'number' && x[1] > 0));
     const said = counts(a.of), shown = counts(a.kept), kept = this.kept.get(a.by) ?? new Map<string, { bytes: number; at: number }>();
     this.kept.set(a.by, kept);
@@ -65,7 +75,19 @@ export class Intakes {
 
   /** Bytes its person was shown to keep for others. A referee that said nothing for {@link KEPT_MS} counts as one that knows of none. */
   shown(pub: string, now = Date.now()): number {
-    const all = [...this.deps.referees()].map(r => { const k = this.kept.get(r)?.get(pub); return k && now - k.at < KEPT_MS ? k.bytes : 0; }).sort((a, b) => a - b);
+    return this.middle(r => { const k = this.kept.get(r)?.get(pub); return k && now - k.at < KEPT_MS ? k.bytes : 0; });
+  }
+
+  /** How many people have a device that is on most of the time. */
+  steadyPeople(now = Date.now()): number {
+    return this.middle(r => { const s = this.steady.get(r); return s && now - s.at < KEPT_MS ? s.people : 0; });
+  }
+  /** Is this device on most of the time? */
+  isSteady(pub: string, now = Date.now()): boolean { return this.middle(r => +(now - (this.steady.get(r)?.of.get(pub) ?? -Infinity) < KEPT_MS)) === 1; }
+
+  /** Of two referees the lower. */
+  private middle(of: (referee: string) => number): number {
+    const all = [...this.deps.referees()].map(of).sort((a, b) => a - b);
     return all[(all.length - 1) >> 1] ?? 0;
   }
 
@@ -80,5 +102,6 @@ export class Intakes {
     for (const [pub, m] of this.counted) if (!isKnown(pub) || [...m.values()].every(i => intakeAt(i, now) === 0)) this.counted.delete(pub);
     for (const m of this.out.values()) for (const [pub, at] of m) if (!isKnown(pub) || now - at >= STORAGE_EPOCH_MS) m.delete(pub);
     for (const m of this.kept.values()) for (const [pub, k] of m) if (!isKnown(pub) || now - k.at >= KEPT_MS) m.delete(pub);
+    for (const { of: m } of this.steady.values()) for (const [pub, at] of m) if (!isKnown(pub) || now - at >= KEPT_MS) m.delete(pub);
   }
 }

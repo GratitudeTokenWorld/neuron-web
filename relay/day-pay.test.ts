@@ -539,7 +539,11 @@ describe('what a relay tells anybody about who got files', () => {
     r.mod.acceptShelf(N, shelf(h1, D, r.mod.linesFor(N, h1.pub, archive).held), archive, at);
     const a = r.mod.gotAnswer(N, asked, archive, refs, r.key, at)!;
     expect(a).toMatchObject({ by: r.key.pub, ts: at, of: [[h1.pub, 40 * 1024 ** 2]] });
-    expect([verify(a.sig, gotPayload(N, asked, at, a.of, [], []), a.by), verify(a.sig, gotPayload(N, [h1.pub], at, a.of, [], []), a.by)]).toEqual([true, false]);
+    expect([verify(a.sig, gotPayload(N, asked, a), a.by), verify(a.sig, gotPayload(N, [h1.pub], a), a.by)]).toEqual([true, false]);
+    // Who is on most of the time, of those asked about only, and under the same signature; nothing before a week is watched.
+    expect(a.steady).toBeNull();
+    const on = r.mod.gotAnswer(N, asked, archive, refs, r.key, at, { people: 90, has: p => p === h1.pub || p === other.pub })!;
+    expect([on.steady, verify(on.sig, gotPayload(N, asked, on), on.by), verify(on.sig, gotPayload(N, asked, { ...on, steady: { people: 91, of: [h1.pub] } }), on.by)]).toEqual([{ people: 90, of: [h1.pub] }, true, false]);
     expect(r.mod.gotAnswer(N, asked, archive, refs, other, at)).toBeUndefined();
   });
 

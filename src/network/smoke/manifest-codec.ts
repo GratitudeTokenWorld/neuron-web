@@ -38,7 +38,7 @@ const KNOWN_FLAGS = F_ENCRYPTED | F_CHUNKED | F_NAMED;
 /** Short labels: a name or MIME type longer than this is not a manifest this app writes. */
 const MAX_LABEL_BYTES = 1024;
 
-function digestOf(cid: string, what: string): Uint8Array {
+export function digestOf(cid: string, what: string): Uint8Array {
   let parsed: CID;
   try { parsed = CID.parse(cid); } catch { throw new BlockCodecError(`${what}: not a CID`); }
   if (parsed.version !== 1 || parsed.code !== raw.code || parsed.multihash.code !== sha256.code || parsed.multihash.digest.length !== 32) {
@@ -49,12 +49,12 @@ function digestOf(cid: string, what: string): Uint8Array {
   return parsed.multihash.digest;
 }
 
-function cidOfDigest(d: Uint8Array): string {
+export function cidOfDigest(d: Uint8Array): string {
   return CID.createV1(raw.code, Digest.create(sha256.code, d)).toString();
 }
 
 /** The root over a block's pieces, as its 32 bytes. */
-function piecesOf(root: string | undefined, what: string): Uint8Array {
+export function piecesOf(root: string | undefined, what: string): Uint8Array {
   if (typeof root !== 'string' || !/^[0-9a-f]{64}$/.test(root)) throw new BlockCodecError(`${what}: no root over its pieces`);
   return hexToBytes(root);
 }

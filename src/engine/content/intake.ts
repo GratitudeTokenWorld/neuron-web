@@ -15,11 +15,17 @@ export interface Intake { bytes: number; at: number }
 /**
  * What a referee says the people behind the accounts it was asked about got lately; who is not in it got nothing. `out`: those of them who are to get nothing new,
  * for one of their devices was there and did not pass on {@link MISSED_DAYS} of the last thirty days, whatever the reason. `kept`: what the person was lately SHOWN to keep for
- * others, in bytes (relay/day-pay.ts → shownIn); who is not in it, nothing. Signed: anybody may run a relay, and one that adds to it sends whom it likes to the back.
+ * others, in bytes (relay/day-pay.ts → shownIn); who is not in it, nothing. `steady`: how many people have a device that was on for {@link STEADY_PART} of the last week, and which of the accounts asked
+ * about are such devices; null while the relay has not watched for a week. Signed: anybody may run a relay, and one that adds to it sends whom it likes to the back.
  */
-export interface GotAnswer { by: string; ts: number; of: Array<[string, number]>; out: string[]; kept: Array<[string, number]>; sig: string }
-export const gotPayload = (network: string, asked: readonly string[], ts: number, of: ReadonlyArray<readonly [string, number]>, out: readonly string[], kept: ReadonlyArray<readonly [string, number]>): string =>
-  `got-lately-v3|${network}|${ts}|${hashHex(utf8ToBytes(JSON.stringify([asked, of, out, kept])))}`;
+export interface GotAnswer { by: string; ts: number; of: Array<[string, number]>; out: string[]; kept: Array<[string, number]>; steady: { people: number; of: string[] } | null; sig: string }
+export const gotPayload = (network: string, asked: readonly string[], { ts, of, out, kept, steady }: Omit<GotAnswer, 'by' | 'sig'>): string =>
+  `got-lately-v4|${network}|${ts}|${hashHex(utf8ToBytes(JSON.stringify([asked, of, out, kept, steady && [steady.people, steady.of]])))}`;
+/**
+ * Files can be kept in slices only where enough people are on most of the time (docs/research/2027-01-01/pieces.md §9): with fewer, lost ones are made again all day. DERIVED in
+ * sim/slices-network.ts: given to those who were on for 60 % of the last week, it takes some 80 of them.
+ */
+export const STEADY_PART = 0.6, STEADY_DAYS = 7, STEADY_PEOPLE = 80;
 /**
  * An offer of space is only a word, and free space cannot be proven from afar. So where new files go, a person is believed to have room for this much (GB) at first, and then
  * so many times what they were shown to keep besides (D36.4). DERIVED in sim/space-steps.ts: with twice, a server of 1 TB waits over half a year; with nine times, liars take too much.

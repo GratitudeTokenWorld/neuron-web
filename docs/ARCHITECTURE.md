@@ -1247,7 +1247,8 @@ owner per piece of state, each with its own tests).
    `smoke/shelf.ts`, 2026-12-28). The owner sends a fresh number and up to 500 block names; the holder answers 8 bytes a block:
    a digest of 4 KB at a place the number decides, "not here", or "cannot say now". 5,000 files are about 40 KB of answers.
    All holders of a file read the same place, so the owner compares their answers and needs no copy of its own; where they
-   differ it fetches that block whole, at most four a sweep. Nobody loses a place on another's word, a majority's included, only
+   differ it fetches that block whole, at most four a sweep. The place and the digest are made with who asks as well as the number (2027-01-01): with the number alone, a holder that had nothing could put the question to another one as
+   somebody who watches the file, and pass the answer on. Nobody loses a place on another's word, a majority's included, only
    against bytes that hash to the block. A large file's root is asked for each time, each part about daily on average. A holder gets two minutes a sweep; what a very
    full one cannot answer in it is drawn again the next time. The first sweep comes 90 s after the
    app starts, then hourly whatever the size of the network. **"Not here" ends the place at once** (DECISIONS 2026-12-28), in the other checks
@@ -2170,8 +2171,12 @@ worked out from its own key by a chain that many cores do not make faster (`engi
 
 **How long devices are on** (`relay/presence-history.ts`, D36, 2027-01-01) is measured by each relay for itself, before anybody decides whether files can be kept in pieces in place of whole copies.
 For five weeks it keeps the half hours in which each device that offers space was heard, leaves out those in which the relay itself was down, and once a day logs sums: the share of time on by kind of
-device (`kind`, its own word, unsigned), the longest absence, and how often ten copies or fifty pieces on devices drawn at random would have had too few on. Nothing rests on it. The rows say when a
-person's device is on, so no endpoint shows them.
+device (`kind`, its own word, unsigned), the longest absence, and how often ten copies or fifty pieces on devices drawn at random would have had too few on. The rows say when a person's device is on, so no endpoint shows them.
+What it does say, signed and with the answer about who was given files lately (`got-lately-v4`), is how many people have a device that was on for 60 % of the last week (`steadyOn`) and which of the devices asked about are such; the app takes
+the middle relay's word (`storage/intakes.ts` → `steadyPeople`, `isSteady`). Nothing rests on it yet.
+
+**Files in slices** (built in steps, used by nothing yet; docs/research/2027-01-01/pieces.md §10). Each 8 MB part becomes up to 70 slices of a tenth of its size, each at another person, and any ten make the part again (`engine/content/slices.ts`): about five
+times a file's room instead of ten, once some 80 people are steady. A slice list (`smoke/slice-list.ts`) names all slices. It is a block of its own, open, so that a stand-in can make lost ones of a file it cannot read; the manifest does not name it, or an old file could change over only under a new address.
 
 **Made-up files** stored within a group cost it no disk. The swap would pay for them, so it goes before the burn for the first 10 GB only (`SWAP_MILLI`); past that a tenth of what the group pays itself is burned.
 Its other use, thinning out the walk over the strangers' files, is bounded by the owners' own weekly look at each file (DERIVED, `sim/self-made.ts`).

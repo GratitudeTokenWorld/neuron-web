@@ -64,37 +64,43 @@ export function parseShelfQuestion(text: string): ShelfQuestion | null {
 const enc = new TextEncoder();
 const hex = (b: Uint8Array): string => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 
-/** Where in a block of `size` bytes this nonce reads. */
-export function shelfRange(nonce: string, cid: string, size: number): [number, number] {
-  const h = sha256(enc.encode(`${nonce} ${cid} at`));
+/**
+ * What the words below are made with: who asks, and the nonce. With the nonce alone a holder that has nothing could put the owner's question to another holder, as one of those who watch the file,
+ * and pass the answer on (found by attack, 2027-01-01).
+ */
+export const askOf = (owner: string, nonce: string): string => `${owner} ${nonce}`;
+
+/** Where in a block of `size` bytes this question reads. `ask`: {@link askOf}. */
+export function shelfRange(ask: string, cid: string, size: number): [number, number] {
+  const h = sha256(enc.encode(`${ask} ${cid} at`));
   const places = Math.max(1, size - SHELF_BYTES + 1);
   const start = Number(new DataView(h.buffer, h.byteOffset).getBigUint64(0) % BigInt(places));
   return [start, Math.min(size, start + SHELF_BYTES)];
 }
 
 /** The answer for a block of `size` bytes whose asked range holds `bytes`. The size is in it: a cut-off copy differs. */
-export function shelfWord(nonce: string, cid: string, size: number, bytes: Uint8Array): string {
-  const head = enc.encode(`${nonce} ${cid} ${size} `);
+export function shelfWord(ask: string, cid: string, size: number, bytes: Uint8Array): string {
+  const head = enc.encode(`${ask} ${cid} ${size} `);
   const all = new Uint8Array(head.length + bytes.length);
   all.set(head); all.set(bytes, head.length);
   return hex(sha256(all).subarray(0, SHELF_WORD));
 }
 
 /** The same from the whole block. */
-export function shelfWordOf(nonce: string, cid: string, whole: Uint8Array): string {
-  const [start, end] = shelfRange(nonce, cid, whole.byteLength);
-  return shelfWord(nonce, cid, whole.byteLength, whole.subarray(start, end));
+export function shelfWordOf(ask: string, cid: string, whole: Uint8Array): string {
+  const [start, end] = shelfRange(ask, cid, whole.byteLength);
+  return shelfWord(ask, cid, whole.byteLength, whole.subarray(start, end));
 }
 
 /** This device's own answer for one block. */
-export async function localShelfWord(blocks: Pick<LocalBlocks, 'size' | 'read'>, nonce: string, cid: string): Promise<string> {
+export async function localShelfWord(blocks: Pick<LocalBlocks, 'size' | 'read'>, ask: string, cid: string): Promise<string> {
   try {
     const size = await blocks.size(cid);
     if (size === undefined) return GONE;
-    const [start, end] = shelfRange(nonce, cid, size);
+    const [start, end] = shelfRange(ask, cid, size);
     const bytes = await blocks.read(cid, start, end);
     if (!bytes) return GONE;
-    return bytes.byteLength === end - start ? shelfWord(nonce, cid, size, bytes) : UNSURE;
+    return bytes.byteLength === end - start ? shelfWord(ask, cid, size, bytes) : UNSURE;
   } catch { return UNSURE; }   // an outage is not a loss
 }
 
@@ -127,7 +133,7 @@ export function shelfAnswerer(
         for (const [i, cid] of q.blocks.entries()) {
           await quiet();   // a timed check is under way (timed.ts)
           if (now() > until) { out = undefined; break; }
-          const word = await mine(cid).then(yes => (yes ? localShelfWord(blocks, q.nonce, cid) : GONE), () => UNSURE);
+          const word = await mine(cid).then(yes => (yes ? localShelfWord(blocks, askOf(q.owner, q.nonce), cid) : GONE), () => UNSURE);
           out.set(bytesOf(word), i * SHELF_WORD);
         }
         waiting.delete(q.owner);

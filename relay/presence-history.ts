@@ -1,11 +1,13 @@
 /**
- * In which half hours the devices that offer space were on, over the last five weeks. **Only measured, and logged once a day:** whether files can be kept in pieces in
- * place of whole copies (D36.5, docs/research/2027-01-01/pieces.md) depends on how often, and for how long, real devices are away, and nobody has measured that here.
+ * In which half hours the devices that offer space were on, over the last five weeks: logged once a day, and the base of {@link steadyOn}. Whether files can be kept in slices in
+ * place of whole copies (D36.5, docs/research/2027-01-01/pieces.md) depends on how often, and for how long, real devices are away.
  *
- * It says when a person's device is on, so it stays on this relay: no endpoint shows it, the log has sums only, and a day is gone after {@link DAYS_KEPT}.
+ * It says when a person's device is on, so it stays on this relay: no endpoint shows more of it than whether a device was on for most of the last week, the log has sums only, and a day is
+ * gone after {@link DAYS_KEPT}.
  * A half hour in which this relay itself was not up all the time says nothing of anybody and is left out.
  */
 import { dayOf, DAY_SLOTS, slotOf } from '../src/engine/content/checker-draw.js';
+import { STEADY_DAYS, STEADY_PART } from '../src/engine/content/intake.js';
 import type { Hex } from '../src/engine/core/hash.js';
 import type { Heard } from './attendance.js';
 import { PRESENCE_HISTORY_FILE } from './config.js';
@@ -22,7 +24,7 @@ const RULES = [{ name: '10 copies', of: 10, need: 1 }, { name: '50 pieces', of: 
 
 /** `slots`: a bit for each half hour of a day, from day `first` on, without a gap. */
 interface Device { person: Hex; kind?: string; first: number; slots: number[] }
-interface Net { devices: Map<Hex, Device>; /** When this relay was up, by day. */ up: Map<number, number>; /** The last day in it. */ through?: number }
+interface Net { devices: Map<Hex, Device>; /** When this relay was up, by day. */ up: Map<number, number>; /** The last day in it. */ through?: number; /** Made when it is asked for, once a day. */ steady?: { through: number; of: Map<Hex, Hex> } }
 const nets = new Map<string, Net>();
 const netOf = (network: string): Net => { let n = nets.get(network); if (!n) nets.set(network, n = { devices: new Map(), up: new Map() }); return n; };
 const saver = durableSaver(PRESENCE_HISTORY_FILE, () => JSON.stringify([...nets].map(([k, n]) =>
@@ -91,6 +93,26 @@ function line(d: Device, slots: ReadonlyArray<[number, number]>): Uint8Array {
   const out = Uint8Array.from(slots, ([day, slot]) => (day < d.first ? 2 : hasSlot(d.slots[day - d.first] ?? 0, slot) ? 1 : 0)), raw = out.slice();
   for (let i = 1; i < raw.length - 1; i++) if (raw[i] === 0 && raw[i - 1] === 1 && raw[i + 1] === 1) out[i] = 1;
   return out;
+}
+
+/** Of the week's half hours, this relay must have been up in so many to say anything. ASSUMED. */
+const KNOWN_LEAST = STEADY_DAYS * DAY_SLOTS / 2;
+/**
+ * The devices that were on for most of the last week, each with its person; undefined: this relay has not watched long enough. One that began less than a week ago is not among them: anybody is steady for an hour.
+ * It is this relay's own count, and a device's word for being there is a signature every half hour, which costs nothing: what it cannot fake is being another person.
+ */
+export function steadyOn(network: string): { people: number; has: (pub: Hex) => boolean } | undefined {
+  const n = nets.get(network);
+  if (n?.through === undefined) return undefined;
+  const today = n.through + 1, from = today - STEADY_DAYS;
+  if (n.steady?.through !== n.through) {
+    const slots = told(n, today).filter(([day]) => day >= from), of = new Map<Hex, Hex>();
+    if (slots.length < KNOWN_LEAST) return undefined;
+    for (const [pub, d] of n.devices) if (d.first <= from && line(d, slots).reduce<number>((s, x) => s + +(x === 1), 0) >= STEADY_PART * slots.length) of.set(pub, d.person);
+    n.steady = { through: n.through, of };
+  }
+  const { of } = n.steady;
+  return { people: new Set(of.values()).size, has: pub => of.has(pub) };
 }
 
 const at = (sorted: readonly number[], part: number): number => sorted[Math.min(sorted.length - 1, Math.floor(part * sorted.length))]!;

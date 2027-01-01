@@ -15,7 +15,7 @@ import { bytesToHex, randomBytes } from '@noble/hashes/utils';
 import { PeerRefusal, type SmokeStore } from '../smoke-store';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { PauseStanding } from '../../engine/content/presence-pause';
-import { GONE, SHELF_LINES, SHELF_ROOTS, shelfWordOf, UNSURE, type ShelfQuestion } from '../smoke/shelf';
+import { askOf, GONE, SHELF_LINES, SHELF_ROOTS, shelfWordOf, UNSURE, type ShelfQuestion } from '../smoke/shelf';
 import type { TrackedCid } from './types';
 
 /** In each sweep one in this many parts of a large file, drawn anew: each about daily on average. Its root, and a file without parts, in every sweep. */
@@ -60,14 +60,14 @@ export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
   // One draw per file for all its holders: only answers about the same block can be compared. A shelf is what one device
   // has of one owner, since the owner signs the question; two provider accounts on a device are asked together.
   interface Shelf { owner: string; addr: string; roots: Set<string>; blocks: Set<string> }
-  const asked = new Map<string, string[]>(), shelves = new Map<string, Shelf>(), addrOf = new Map<string, string>();
+  const asked = new Map<string, { owner: string; blocks: string[] }>(), shelves = new Map<string, Shelf>(), addrOf = new Map<string, string>();
   for (const [cid, t] of trackedCids) {
     if (!deps.isMine(t.ownerPub)) continue;
     const blocks = shelfBlocks(cid, t.additionalCids, random);
     for (const pub of t.confirmedProviders) {
       const addr = deps.ledger.providerLedger.get(pub)?.smokeAddr;
       if (!addr || deps.pauseStandingOf(pub) !== 'serving') continue;   // a paused holder's pause decides (D33.3)
-      asked.set(cid, blocks);
+      asked.set(cid, { owner: t.ownerPub, blocks });
       addrOf.set(pub, addr);
       const key = `${addr} ${t.ownerPub}`, shelf = shelves.get(key) ?? { owner: t.ownerPub, addr, roots: new Set<string>(), blocks: new Set<string>() };
       shelves.set(key, shelf);
@@ -80,14 +80,14 @@ export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
     return xs;
   };
 
-  /** address → block → its word. */
+  /** Address and who asked it → block → its word: two accounts here that have a block in common get two words for it. */
   const words = new Map<string, Map<string, string>>();
-  const wordOf = (pub: string, block: string) => words.get(addrOf.get(pub)!)?.get(block);
+  const wordOf = (pub: string, owner: string, block: string) => words.get(`${addrOf.get(pub)!} ${owner}`)?.get(block);
   const jobs = [...shelves.values()];
   await Promise.all(Array.from({ length: HOLDERS_AT_ONCE }, async () => {
     for (let job = jobs.shift(); job; job = jobs.shift()) {
-      const { owner, addr, roots, blocks } = job, got = words.get(addr) ?? new Map<string, string>(), until = Date.now() + HOLDER_BUDGET_MS;
-      words.set(addr, got);
+      const { owner, addr, roots, blocks } = job, got = new Map<string, string>(), until = Date.now() + HOLDER_BUDGET_MS;
+      words.set(`${addr} ${owner}`, got);
       // In a random order: what the budget cuts off is another part each time. Each page starts with files it holds for this owner (shelf-gate.ts).
       const first = shuffle([...roots]).slice(0, SHELF_ROOTS), rest = shuffle([...blocks].filter(b => !first.includes(b)));
       for (let i = 0; (i === 0 || i < rest.length) && Date.now() < until; i += SHELF_LINES - SHELF_ROOTS) {
@@ -107,29 +107,30 @@ export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
   /** holder → files to ask it for itself; and files with answers that differ and no fetch left to settle them. */
   const unsaid = new Map<string, string[]>(), open: Array<{ cid: string; pubs: string[] }> = [], caught = new Set<string>(), mute = new Set<string>();
   const note = (pub: string, cid: string) => { const l = unsaid.get(pub); if (l) l.push(cid); else unsaid.set(pub, [cid]); };
-  for (const [cid, blocks] of shuffle([...asked])) {
+  for (const [cid, { owner, blocks }] of shuffle([...asked])) {
+    const ask = askOf(owner, nonce);
     // Read at each use: withdrawn or replaced meanwhile, nobody is judged.
     const holders = () => [...trackedCids.get(cid)?.confirmedProviders ?? []].filter(pub => addrOf.has(pub));
     const lose = (pub: string, why: string) => { if (trackedCids.get(cid)?.confirmedProviders.has(pub)) { gone++; deps.lost(cid, pub, why); } };
     // Nobody answered at all: that is this device's own connection.
     if (answered > 0) for (const pub of holders()) {
-      if (blocks.some(b => (wordOf(pub, b) ?? UNSURE) === UNSURE)) {
+      if (blocks.some(b => (wordOf(pub, owner, b) ?? UNSURE) === UNSURE)) {
         deps.memory.unsaid.add(`${pub} ${cid}`);
         if (before.has(`${pub} ${cid}`)) note(pub, cid);
       }
     }
     for (const block of blocks) {
-      const said = holders().flatMap(pub => { const word = wordOf(pub, block); return word ? [{ pub, word }] : []; });
+      const said = holders().flatMap(pub => { const word = wordOf(pub, owner, block); return word ? [{ pub, word }] : []; });
       for (const { pub, word } of said) if (word === GONE) lose(pub, 'it says it does not have it');
       const digests = said.filter(s => s.word !== GONE && s.word !== UNSURE);
       if (digests.length === 0) continue;
 
       /** Against bytes shown to be the block, and nothing else. */
       const judge = (right: Uint8Array) => {
-        const word = shelfWordOf(nonce, block, right);
+        const word = shelfWordOf(ask, block, right);
         for (const d of digests) if (d.word !== word) { caught.add(d.pub); lose(d.pub, 'what it has is not the file'); }
       };
-      const own = await store.localShelfWord(nonce, block).catch(() => UNSURE);
+      const own = await store.localShelfWord(ask, block).catch(() => UNSURE);
       if (own !== GONE && own !== UNSURE) {
         if (digests.every(d => d.word === own)) continue;
         const mine = await store.getBlock(block).catch(() => null);
@@ -156,7 +157,7 @@ export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
   for (const { cid, pubs } of open) for (const pub of pubs) if (caught.has(pub)) note(pub, cid);
   for (const [pub, cids] of unsaid) deps.doubt(pub, [...new Set(cids)]);
   if (shelves.size > 0) {
-    console.log(`[StorageManager] Shelf check: ${asked.size} file(s) at ${words.size} holder(s), ${answered} answered, `
+    console.log(`[StorageManager] Shelf check: ${asked.size} file(s) at ${new Set(addrOf.values()).size} holder(s), ${answered} answered, `
       + `${gone} cop${gone === 1 ? 'y' : 'ies'} gone`);
   }
 }

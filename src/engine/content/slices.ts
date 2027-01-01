@@ -100,21 +100,24 @@ function stream(seed: string, n: number): Uint8Array {
 }
 
 /** The same for every block of a question, and a question has up to 500: the last one's are kept. */
-let last: { nonce: string; by: Uint8Array } = { nonce: '', by: new Uint8Array(0) };
-function weights(nonce: string, n: number): Uint8Array {
-  if (last.nonce !== nonce || last.by.length < n) last = { nonce, by: stream(`slice-word-v1|${nonce}`, n) };
+let last: { ask: string; by: Uint8Array } = { ask: '', by: new Uint8Array(0) };
+function weights(ask: string, n: number): Uint8Array {
+  if (last.ask !== ask || last.by.length < n) last = { ask, by: stream(`slice-word-v1|${ask}`, n) };
   return last.by;
 }
 
 /**
- * What holder `number` of a part says to `nonce`, over the bytes of the asked range, the same range for every slice. Two slices are never alike, so answers cannot be
- * compared as those of whole copies are; but this is a sum that fits how slices are made, so `slicesFrom` on the answers of any ten says what every other must be.
+ * What holder `number` of a part says, over the bytes of the asked range of its slice, the same range for every slice. Two slices are never alike, so answers cannot be
+ * compared as those of whole copies are; but this is a sum that fits how slices are made, so {@link slicesFrom} on the answers of any ten says what every other must be.
+ *
+ * `ask`: who asks AND the nonce. Without the first, a holder that has nothing puts the same question to ten others as one of those who watch the file, and adds up its answer from
+ * 80 bytes (found by attack, 2027-01-01). `length`: of the slice it has, so that one cut off before zeros says something else.
  *
  * Added to it is a word drawn for the part, which fits in the same way: a slice of zeros would otherwise say "00…", which means "not here".
  */
-export function sliceWord(nonce: string, part: string, number: number, bytes: Uint8Array): Uint8Array {
+export function sliceWord(ask: string, part: string, number: number, length: number, bytes: Uint8Array): Uint8Array {
   if (!isNumber(number)) throw new RangeError('no such slice');
-  const by = weights(nonce, bytes.length * SLICE_WORD), drawn = stream(`slice-add-v1|${nonce}|${part}`, K * SLICE_WORD);
+  const by = weights(ask, bytes.length * SLICE_WORD), drawn = stream(`slice-add-v1|${ask}|${part}|${length}`, K * SLICE_WORD);
   const row = rowOf(number), out = new Uint8Array(SLICE_WORD);
   for (let q = 0; q < SLICE_WORD; q++) {
     let w = 0;
@@ -125,22 +128,44 @@ export function sliceWord(nonce: string, part: string, number: number, bytes: Ui
   return out;
 }
 
-const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+/** What the part's own ten must say for these ten to be right; the words stand beside the matrix, for the tables of `combine` cost more than all of this. */
+function solve(ten: ReadonlyArray<readonly [number: number, word: Uint8Array]>): Uint8Array[] {
+  const W = K + SLICE_WORD, a = ten.map(([n, w]) => { const r = new Uint8Array(W); r.set(rowOf(n)); r.set(w, K); return r; });
+  for (let c = 0; c < K; c++) {
+    const p = a.findIndex((r, i) => i >= c && r[c] !== 0);
+    [a[c], a[p]] = [a[p]!, a[c]!];
+    const top = a[c]!, f = inv(top[c]!);
+    for (let j = c; j < W; j++) top[j] = mul(top[j]!, f);
+    for (let r = 0; r < K; r++) { const g = a[r]![c]!; if (r !== c && g) for (let j = c; j < W; j++) a[r]![j]! ^= mul(g, top[j]!); }
+  }
+  return a.map(r => r.subarray(K));
+}
+function fits(own: readonly Uint8Array[], number: number, word: Uint8Array): boolean {
+  const row = rowOf(number);
+  for (let q = 0; q < SLICE_WORD; q++) { let s = 0; for (let c = 0; c < K; c++) s ^= mul(row[c]!, own[c]![q]!); if (s !== word[q]) return false; }
+  return true;
+}
+
+/** `fit`: all of them, which is proof only if ten of them are honest. */
 export type WordsSay = { all: 'fit' } | { wrong: number[] } | { all: 'unclear' };
 /**
- * Who of those that answered is wrong. Ten always fit each other, so from eleven on one sees that something is wrong, and whose it is only when at least
- * `SLICES_NEEDED + 1` agree and they are more than half, which liars together would have to be. Nobody is blamed on this alone: the slice is fetched and looked at.
+ * Who of those that answered is wrong. Ten always fit each other, so from eleven on one sees that something is wrong; whose it is only when (answers + ten) / 2 of them agree: two
+ * solutions that many agree with share ten answers and are one. With half of the answers, which looks like enough, liars who know the right words pick a solution that nine honest ones fit
+ * as well, and 2 of 12 made honest holders wrong every time (found by attack). Up to 15 liars of 40 or 20 of 50 do nothing now.
+ *
+ * `proven`: numbers whose word the asker made itself, from a slice with the right name; with ten of them the rest is certain. **Nobody is blamed on this alone.** The slice is fetched, and if one of
+ * the wrong has the right one after all, the whole word is void and those who agreed are to be looked at.
  */
-export function wordsSay(words: ReadonlyMap<number, Uint8Array>, random: () => number = Math.random, tries = 200): WordsSay {
-  const numbers = [...words.keys()];
-  if (numbers.length <= K) return { all: 'unclear' };
-  const need = Math.max(K + 1, Math.floor(numbers.length / 2) + 1);
+export function wordsSay(words: ReadonlyMap<number, Uint8Array>, proven: readonly number[] = [], random: () => number = Math.random, tries = 4_000): WordsSay {
+  const all = [...words].filter(([n, w]) => isNumber(n) && w.length === SLICE_WORD), sure = all.filter(([n]) => proven.includes(n)), rest = all.filter(([n]) => !proven.includes(n));
+  if (all.length <= K) return { all: 'unclear' };
+  const need = sure.length >= K ? 0 : Math.ceil((all.length + K) / 2);
   for (let t = 0; t < tries; t++) {
-    const pool = [...numbers], ten: number[] = [];
-    while (ten.length < K) ten.push(...pool.splice(Math.floor(random() * pool.length), 1));
-    const must = slicesFrom(new Map(ten.map(n => [n, words.get(n)!])), numbers), wrong = numbers.filter((n, i) => !same(must[i]!, words.get(n)!));
+    for (let i = 0; i < K - sure.length; i++) { const j = i + Math.floor(random() * (rest.length - i)); [rest[i], rest[j]] = [rest[j]!, rest[i]!]; }
+    const own = solve([...sure, ...rest].slice(0, K)), wrong = all.filter(([n, w]) => !fits(own, n, w)).map(([n]) => n);
     if (wrong.length === 0) return { all: 'fit' };
-    if (numbers.length - wrong.length >= need) return { wrong };
+    if (all.length - wrong.length >= need && !wrong.some(n => proven.includes(n))) return { wrong };
+    if (sure.length >= K) break;
   }
   return { all: 'unclear' };
 }

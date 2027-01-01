@@ -302,12 +302,13 @@ export const shownNow = (network: string, a: Archive, now = Date.now()): Readonl
 export const fullNow = (network: string): number | undefined => { const full = nets.get(network)?.full?.full; return full === undefined ? undefined : full / 100; };
 
 /** The same, signed by a referee. One that has counted nothing at all (just wiped) says nothing: it would say that nobody got anything. */
-export function gotAnswer(network: string, pubs: readonly Hex[], a: Archive, referees: readonly Hex[], me: { pub: Hex; priv: Hex }, now = Date.now()): GotAnswer | undefined {
+export function gotAnswer(network: string, pubs: readonly Hex[], a: Archive, referees: readonly Hex[], me: { pub: Hex; priv: Hex }, now = Date.now(), on?: { people: number; has: (pub: Hex) => boolean }): GotAnswer | undefined {
   const n = nets.get(network);
-  if (!(n?.got.size || n?.missed.size || n?.shelves.size || n?.free.size) || !referees.includes(me.pub)) return undefined;
+  if (!n || !(n.got.size || n.missed.size || n.shelves.size || n.free.size || on) || !referees.includes(me.pub)) return undefined;
   const of = intakesOf(network, pubs, a, now), out = outOf(n, pubs, a, dayOf(now)), shown = shownIn(n, a, dayOf(now)).of;
   const kept = pubs.flatMap((pub): Array<[Hex, number]> => { const person = a.personOf(pub), bytes = person ? shown.get(person) ?? 0 : 0; return bytes > 0 ? [[pub, bytes]] : []; });
-  return { by: me.pub, ts: now, of, out, kept, sig: sign(gotPayload(network, pubs, now, of, out, kept), me.priv) };
+  const said = { ts: now, of, out, kept, steady: on ? { people: on.people, of: pubs.filter(p => on.has(p)) } : null };
+  return { by: me.pub, ...said, sig: sign(gotPayload(network, pubs, said), me.priv) };
 }
 
 /** Bytes on the lines others have for this device, the free gigabyte's included: they take room, too. */

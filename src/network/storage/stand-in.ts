@@ -16,7 +16,7 @@ import type { SmokeStore } from '../smoke-store';
 import { REDUNDANCY_TARGET } from '../../engine/content/custody';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { holderListPayload, listExpired, parseHolderList, partsHash, type HolderList } from '../../engine/content/holder-list';
-import { shelfWordOf } from '../smoke/shelf';
+import { askOf, shelfWordOf } from '../smoke/shelf';
 import { verifyStorageMsg } from '../storage-signing';
 import { claimOf } from './claims';
 import { requestCids } from './payloads';
@@ -145,7 +145,7 @@ export class StandIn {
     for (const b of blocks) {
       const bytes = await deps.store.fetchBlockFromProvider(call.addr, b, 60_000).catch(() => null);
       if (!bytes || !await deps.store.verifyBlockIntegrity(b, bytes)) return 'the caller does not have it';
-      truth.set(b, shelfWordOf(nonce, b, bytes));
+      truth.set(b, shelfWordOf(askOf(me.pub, nonce), b, bytes));
     }
     const { answers, refused } = await askHolders(deps, me.pub, nonce, new Map(others.map(p => [p, [{ at: list().timestamp, blocks }]])));
     if (answers.size === 0) return 'nobody else answered: that may be this device\'s own connection';

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GONE, SHELF_LINES, SHELF_ROOTS, shelfWordOf, UNSURE } from '../smoke/shelf';
+import { askOf, GONE, SHELF_LINES, SHELF_ROOTS, shelfWordOf, UNSURE } from '../smoke/shelf';
 import { PART_SWEEPS, runShelfChecks, SETTLE_FETCHES, ShelfMemory, shelfBlocks, type ShelfCheckDeps } from './shelf-checks';
 import type { TrackedCid } from './types';
 
@@ -15,7 +15,7 @@ function setup(holders: Record<string, Holder>, files: Record<string, string[]>,
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const doubted = new Map<string, string[]>();
   const lost: string[] = [], fetched: string[] = [], pages: Array<{ pub: string; blocks: string[] }> = [];
-  const word = (nonce: string, block: string, b: ReturnType<Has>) => b === null ? GONE : b === 'unsure' ? UNSURE : shelfWordOf(nonce, block, b);
+  const word = (ask: string, block: string, b: ReturnType<Has>) => b === null ? GONE : b === 'unsure' ? UNSURE : shelfWordOf(ask, block, b);
   let seed = 11;
   const deps: ShelfCheckDeps = {
     ledger: { providerLedger: { get: ((pub: string) => ({ pub, smokeAddr: pub })) as never } },
@@ -24,9 +24,9 @@ function setup(holders: Record<string, Holder>, files: Record<string, string[]>,
       askShelf: async (pub, q) => {
         pages.push({ pub, blocks: q.blocks });
         if (holders[pub]!.silent) throw new Error('timeout');
-        return q.blocks.map(b => word(q.nonce, b, holders[pub]!.has(b)));
+        return q.blocks.map(b => word(askOf(q.owner, q.nonce), b, holders[pub]!.has(b)));
       },
-      localShelfWord: async (nonce, block) => word(nonce, block, own(block)),
+      localShelfWord: async (ask, block) => word(ask, block, own(block)),
       getBlock: async block => { const b = own(block); return b === 'unsure' ? null : b; },
       fetchBlockFromProvider: async (pub, block) => {
         fetched.push(pub);
@@ -51,6 +51,13 @@ const names = (n: number) => Array.from({ length: n }, (_, i) => `f${i}`);
 const at = (n: number, holders: string[]) => Object.fromEntries(names(n).map(f => [f, holders]));
 
 describe('every file of every holder, each sweep', () => {
+  it('two accounts of this device have a part in common: its two words are not held against anybody', async () => {
+    const t = setup({ a: { has: truth }, b: { has: truth } }, { f1: ['a', 'b'], f2: ['a', 'b'] }, truth, { f1: ['p'], f2: ['p'] });
+    t.trackedCids.get('f2')!.ownerPub = 'me-too';
+    await t.run();
+    expect([t.lost, t.fetched]).toEqual([[], []]);
+  });
+
   it('one lost file among 5,000 is noticed in the first sweep, without a byte fetched', async () => {
     const t = setup({ a: { has: truth }, b: { has: c => c === 'f4321' ? null : truth(c) } }, at(5000, ['a', 'b']));
     await t.run();
