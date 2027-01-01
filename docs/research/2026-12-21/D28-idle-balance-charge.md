@@ -489,3 +489,47 @@ Nothing here is decided. If Lucian wants the version that is sound at any N:
 6. **Build now, or measure first?** **Recommended: measure first** — the rule
    needs a wipe, and whether 2M is the right line depends on a distribution
    nobody has seen.
+
+---
+
+## 11. Run again with the rates in force (2027-01-01)
+
+Lucian decided on 2026-12-24: `land`, own unresolved sends count, 62,500 UNIT per
+sub-account, **burned**, and build it once the earning rates are set and the model
+is run again. The rates are set since 2026-12-29: the storer's fee goes to those
+who keep the files, and a read creates nothing. §6 tried the burned charge
+with one economy only; the sensitivity tables there are all for the shared one.
+
+Year 50, UNIT, `land`. DERIVED, commerce ASSUMED as in §6
+(`idle-charge.test.ts`, *under the rates in force*):
+
+| α (who sells) | spent per year | more humans per year | top 1 %: no rule / burned / shared | median: no rule / burned / shared | UNIT per human: no rule / burned / shared |
+|---|---|---|---|---|---|
+| 3.0 | 2 % | 0 | 5.1 / 3.1 / 3.0 % | 891,299 / 878,528 / 924,937 | 1,000,000 / 952,458 / 1,000,000 |
+| 3.0 | 10 % | 0 | 4.6 / 2.7 / 2.5 % | 836,070 / 747,346 / 875,101 | 1,000,000 / 866,749 / 1,000,000 |
+| 1.5 | 10 % | 0 | 19.1 / 10.9 / 9.7 % | 544,633 / 322,438 / 724,254 | 1,000,000 / 515,345 / 1,000,000 |
+| 1.5 | 10 % | 5 % | 13.0 / 6.9 / 6.8 % | 760,095 / 682,499 / 853,968 | 1,000,000 / 795,396 / 1,000,000 |
+| 1.5 | 50 % | 0 | 19.2 / 14.8 / 9.4 % | 533,727 / 70,573 / 708,346 | 1,000,000 / 126,420 / 1,000,000 |
+| 1.5 | 50 % | 5 % | 16.8 / 8.8 / 8.3 % | 593,792 / 315,725 / 745,420 | 1,000,000 / 482,458 / 1,000,000 |
+| 1.2 | 50 % | 0 | 35.1 / 29.3 / 16.8 % | 353,315 / 13,050 / 624,510 | 1,000,000 / 35,510 / 1,000,000 |
+
+- **Burned, the charge can empty the network.** The faster money moves and the more
+  unequally it is earned, the more of it is destroyed: up to 19 of 20 UNIT here,
+  and the median person ends with a hundredth of the grant. Storage keeps its price of 10 UNIT, so
+  it gets dearer for everybody as money runs out.
+- **Burned, the charge also does less of what it is for** in those cases: the top 1 % keeps
+  29.3 % instead of 16.8 %.
+- **Shared out equally once a year, nothing is destroyed**, and the median person has more
+  than with no rule in every row.
+
+So it was not built. What sharing costs is §4's: somebody must add it up. The relays do so for
+the 10-year pot (`relay/ubi-pot.ts`), O(people) and for the testnet only.
+
+Two things the code has now that this note did not know of:
+
+- **The storage lock is a place to hide money** (`content/escrow.ts`, 2026-12-29). A checkpoint moves UNIT
+  from the balance into it and back, with no upper limit. What is locked must count
+  towards the level, as the account's own unresolved sends do.
+- **Unresolved sends count every send since the last checkpoint, claimed or not.** A person with 1M
+  who receives and spends 1M within a year would be charged without ever having had 2M. The app must
+  write a checkpoint before any receive that would be charged for that reason alone.

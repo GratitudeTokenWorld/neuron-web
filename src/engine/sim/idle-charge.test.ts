@@ -303,6 +303,23 @@ describe('H-28h — balance distributions over 50 years (ASSUMED commerce)', () 
       .toBeCloseTo(runDynamics({ agents: 500, years: 2, storeUnitPerGiBMonth: 10, mintUnitPerGiB: 1 }).years.at(-1)!.supplyPerHuman, 9);
   });
 
+  it('under the rates in force since 2026-12-29 (the fee goes to those who keep the files, reads create nothing): burned, the charge can empty the network; shared out, it cannot', () => {
+    // What a commit burns, three days of what it adds, is left out: under 1 % of a fee paid for a year and more (ASSUMED).
+    const live = { feeToHolders: 1, mintUnitPerGiB: 0 }, n = (x: number): string => Math.round(x).toLocaleString('en-US');
+    console.log('\n  live rates, year 50                      top 1 %                   median UNIT                 UNIT per human\n  α    spent/yr  humans +/yr    none  burned  shared       none    burned    shared     none    burned    shared    (burned, year 10)');
+    const left: number[] = [];
+    for (const [alpha, spend, grow] of [[3, 0.02, 0], [3, 0.1, 0], [1.5, 0.1, 0], [1.5, 0.1, 0.05], [1.5, 0.5, 0], [1.5, 0.5, 0.05], [1.2, 0.5, 0]] as const) {
+      const of = { ...live, paretoAlpha: alpha, spendPerYear: spend, growthPerYear: grow };
+      const none = run(of).years.at(-1)!, b = run({ ...of, rule: 'land' }).years, burned = b.at(-1)!, shared = run({ ...of, rule: 'land', sink: 'pot' }).years.at(-1)!, all = [none, burned, shared];
+      console.log(`  ${alpha}  ${spend}  ${grow}   ${all.map(y => `${(y.top1Share * 100).toFixed(1)} %`).join('  ')}   ${all.map(y => n(y.medianUnit)).join('  ')}   ${all.map(y => n(y.supplyPerHuman)).join('  ')}   (${n(b[9]!.supplyPerHuman)})`);
+      expect(shared.top1Share).toBeLessThan(none.top1Share * 0.8);
+      expect(shared.supplyPerHuman).toBeCloseTo(none.supplyPerHuman, 0);   // nothing is destroyed
+      left.push(burned.supplyPerHuman / none.supplyPerHuman);
+    }
+    expect(Math.max(...left)).toBeGreaterThan(0.8);    // an even, slow economy hardly notices
+    expect(Math.min(...left)).toBeLessThan(0.05);      // FOUND 2027-01-01: a fast, uneven one loses 19 of 20 UNIT
+  });
+
   it('a pot with no rule (D21 alone): the 10-year pool pays from year 11', () => {
     const r = run({});
     expect(r.years[9]!.ubiPerHuman).toBe(0);
