@@ -1,6 +1,6 @@
 # D36: how the network gets more space before it runs short
 
-> **Status 2027-01-01: a proposal, nothing of it is built or decided.** Lucian, the same day: no rising fee, "because that does not fix the problem, only more space does."
+> **Status 2027-01-01: agreed, all five (DECISIONS), on the condition that free space and stored files can really be checked (§4).** Lucian, earlier the same day: no rising fee, "because that does not fix the problem, only more space does."
 > Numbers: [`space_supply.py`](space_supply.py). DERIVED unless marked; how much people store and offer is ASSUMED.
 
 ## 1. Why it runs short
@@ -40,3 +40,10 @@ Today the free gigabyte asks for nothing in return. "In order to have 1 free GB 
 ## 3. Recommended
 
 1 and 2 now (no rule of the network changes), then 3. 4 after an attack on paper, with the next reset if it touches what the relays list. 5 not now: measure the devices' presence with real people first.
+
+## 4. What can be checked, and what cannot (his condition)
+
+- **Stored files: yes.** Random timed questions over the signed shelf, by drawn checkers and by the relays, that a device without the bytes cannot answer in time; and every read that succeeds (ARCHITECTURE §9).
+- **Free space: no, not from a distance.** A device that says it has 1 TB left and one that has it answer alike until something is written there. The browser's own number helps an honest person only: it is an upper limit, and it says nothing to others.
+  Filling the space with made-up data to prove it wears the disk, costs the traffic, and made-up data that can be computed again proves nothing.
+- **So no rule may pay or trust a number a device states.** What counts is what it was shown to keep. An offer is believed a step at a time: each step taken and proven opens the next. Ideas 3 and 4 are to be built on that, and attacked with devices that state too much.
