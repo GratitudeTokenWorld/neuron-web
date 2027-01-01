@@ -4,7 +4,7 @@ import { EngineLedger } from '../ledger/engine-ledger';
 import type { QuorumPolicy } from '../engine/core/attestation';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
 import {
-  resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchProviderGenesis, fetchFileRecords, fetchPresence, fetchSeats, postCheckResult, postPresence,
+  resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchTakenSends, SENDS_NAMED_MAX, fetchProviders, fetchProviderGenesis, fetchFileRecords, fetchPresence, fetchSeats, postCheckResult, postPresence,
   fetchCalibration, postCalibration, postHolderList, fetchCheckpointStart, fetchEarlierBlock,
 } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
@@ -1228,6 +1228,18 @@ export class NeuronNode extends EventEmitter {
 
   /** Whether a relay can look this account up, whatever this device knows of it. */
   async relaysKnow(pub: string): Promise<boolean> { return !!(await resolveAccountDetailed(this.relayResolveBases(), { pub }, this.ledger.network)).record; }
+
+  /** When each account last asked; one entry for each account asked for here. */
+  private readonly takenAskedAt = new Map<string, number>();
+  /** A sender holds nothing of its recipients' chains, so it asks which of its payments were taken: once a minute at most, the newest 1,000 that still wait. */
+  async lookForTaken(pub: string, now = Date.now()): Promise<void> {
+    const waiting = this.ledger.ownUnclaimedSends(pub).slice(-1_000);
+    if (waiting.length === 0 || now - (this.takenAskedAt.get(pub) ?? -Infinity) < 60_000) return;
+    this.takenAskedAt.set(pub, now);
+    for (let i = 0; i < waiting.length; i += SENDS_NAMED_MAX) {
+      for (const hash of await fetchTakenSends(this.relayResolveBases(), waiting.slice(i, i + SENDS_NAMED_MAX), this.ledger.network)) this.ledger.shownTaken.add(hash);
+    }
+  }
 
   /** Explorer: fetch one verified block by hash from the archives. Display-only — never applied to the ledger. */
   async fetchNetworkBlock(hash: string): Promise<EngineBlock | null> {

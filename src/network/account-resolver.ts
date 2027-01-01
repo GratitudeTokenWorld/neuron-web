@@ -788,6 +788,30 @@ async function firstAccepted<T>(
 }
 
 /**
+ * Which of these sends (at most SENDS_NAMED_MAX) were taken, by what the relays archive (GET /claims). Only the recipient's own signature
+ * says so, so a relay can keep a claim back and cannot make one up.
+ */
+export async function fetchTakenSends(
+  bases: readonly string[], sends: readonly { hash: string; recipient?: string }[], network: string,
+  fetchFn: typeof fetch = (...args) => fetch(...args), timeoutMs = 5_000,
+): Promise<Set<string>> {
+  const open = new Map(sends.slice(0, SENDS_NAMED_MAX).map(s => [s.hash, s.recipient])), taken = new Set<string>();
+  if (open.size === 0) return taken;
+  const of = [...open.keys()].map(h => `&of=${encodeURIComponent(h)}`).join('');
+  const answers = await Promise.allSettled(bases.map(async base => {
+    const res = await fetchFn(`${base}/claims?network=${encodeURIComponent(network)}${of}`, { signal: AbortSignal.timeout(timeoutMs) });
+    return res.ok ? (await res.json() as { claims?: unknown }).claims : undefined;
+  }));
+  for (const a of answers) for (const text of a.status === 'fulfilled' && Array.isArray(a.value) ? a.value.slice(0, SENDS_NAMED_MAX) : []) {
+    try {
+      const b = blockFromBase64(String(text));
+      if ((b.type === 'receive' || b.type === 'nft-receive') && b.sourceHash && !taken.has(b.sourceHash) && b.accountId === open.get(b.sourceHash) && verifyBlock(b)) taken.add(b.sourceHash);
+    } catch { /* malformed: another relay may have it */ }
+  }
+  return taken;
+}
+
+/**
  * Explorer block lookup (GET /block) for blocks outside the local view. Verified
  * here (content hash + signature, and the hash must be the one asked for).
  */

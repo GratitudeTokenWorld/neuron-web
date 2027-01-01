@@ -24,6 +24,11 @@ export function refreshTransfer() {
 
   refreshNFTTransferList();
   refreshPendingSends();
+  // The payments a relay has a receipt for leave the list as it answers; asked once a minute at most, whatever calls this.
+  for (const a of appState.localAccounts) {
+    const before = api.listWaitingSends(a.pub).length;
+    if (before > 0) void api.checkWaitingSends(a.pub).then(l => { if (l.length !== before) refreshPendingSends(); }).catch(() => {});
+  }
 
   const el = $('#unclaimedReceives');
   el.innerHTML = '';
@@ -31,7 +36,7 @@ export function refreshTransfer() {
 
 const DAY_MS = 24 * 3600_000;
 
-/** D21: our own sends nobody has claimed here, with when each becomes recallable. */
+/** D21: our own sends nobody has claimed, with when each becomes recallable. */
 export function refreshPendingSends(now = Date.now()): void {
   const rows: string[] = [];
   for (const acc of appState.localAccounts) {

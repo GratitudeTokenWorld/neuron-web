@@ -24,7 +24,7 @@ export const API_CALLS = [
   'network', 'recallAfterMs', 'storageClock',
   'getStats', 'getLedgerStats', 'listRelays', 'announceRelay', 'forgetRelay', 'resync', 'republish',
   'getAccount', 'resolveAccount', 'listDevices',
-  'send', 'listWaitingSends', 'recallPayment', 'listIncoming',
+  'send', 'listWaitingSends', 'checkWaitingSends', 'recallPayment', 'listIncoming',
   'mintNft', 'transferNft', 'burnNft', 'claimNft', 'listNfts', 'listPendingNfts',
   'publishFile', 'replaceFile', 'removeFile', 'dropLocalCopy', 'redistributeFile', 'estimatePublish', 'waitUntilSafe', 'listMyFiles', 'getMyFile',
   'readFile', 'checkFile', 'lookupFiles', 'countFiles',

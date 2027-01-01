@@ -269,13 +269,15 @@ export class NeuronChainAPI {
 
   /** `amount`: whole milli-UNIT, never rounded (parseUNIT converts what a person typed). `to`: a username or public key. */
   send(o: { from: string; to: string; amount: number | bigint }): Promise<Block> { return this.payments.send(o.from, o.to, o.amount); }
-  /** Payments of this account that nobody has taken yet, with the time from which each can be recalled. */
+  /** Payments of this account that nobody has taken yet, as far as this device knows, with the time from which each can be recalled. */
   listWaitingSends(pub: string): WaitingSend[] {
     const { ledger } = this.node;
     return ledger.ownUnclaimedSends(pub).map(b => ({
       sendHash: b.hash, to: b.recipient ?? '', amount: Number(b.amount), sentAt: b.timestamp, recallableAt: b.timestamp + ledger.checkpointPolicy.recallAfterMs,
     }));
   }
+  /** The same list, once the relays were asked which of them were taken (at most once a minute). */
+  async checkWaitingSends(pub: string): Promise<WaitingSend[]> { await this.node.lookForTaken(pub); return this.listWaitingSends(pub); }
   /** How long a payment waits before it can be recalled. */
   get recallAfterMs(): number { return this.node.ledger.checkpointPolicy.recallAfterMs; }
   /** Takes back such a payment. Too early is NOT_PERMITTED, with the wait in `retryAfterMs`. */

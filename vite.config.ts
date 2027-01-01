@@ -120,6 +120,7 @@ export default defineConfig(({ command }) => {
       '/presence': { target: 'http://localhost:9092' },
       '/calibration': { target: 'http://localhost:9092' },
       '/pending-sends': { target: 'http://localhost:9092' },
+      '/claims': { target: 'http://localhost:9092' },
       '/head-proof': { target: 'http://localhost:9092' },
       '/checkpoint': { target: 'http://localhost:9092' },
       '/recall': { target: 'http://localhost:9092' },

@@ -402,9 +402,11 @@ export class EngineRowStore extends Map<string, EngineRow> {
   }
 
   /** Is a `receive` or `nft-receive` row naming `sendHash` archived on `accountId`'s chain in `network`? O(rows naming it). */
-  claimedBy(network: string, sendHash: string, accountId: string): boolean {
-    for (const k of this.#claims.get(at(network, sendHash))?.keys ?? []) if (super.get(k)!.accountId === accountId) return true;
-    return false;
+  claimedBy(network: string, sendHash: string, accountId: string): boolean { return this.claimOf(network, sendHash, accountId) !== undefined; }
+  /** That row. */
+  claimOf(network: string, sendHash: string, accountId: string): EngineRow | undefined {
+    for (const k of this.#claims.get(at(network, sendHash))?.keys ?? []) { const r = super.get(k)!; if (r.accountId === accountId) return r; }
+    return undefined;
   }
 
   /** The first-archived nft-mint row for `tokenId` in `network`, or null. */

@@ -227,7 +227,15 @@ send(o: { from: string; to: string; amount: number | bigint }): Promise<Block>
 listWaitingSends(pub: string): WaitingSend[]
 ```
 
-Payments of this account that nobody has taken yet, with the time from which each can be recalled.
+Payments of this account that nobody has taken yet, as far as this device knows, with the time from which each can be recalled.
+
+### checkWaitingSends
+
+```ts
+checkWaitingSends(pub: string): Promise<WaitingSend[]>
+```
+
+The same list, once the relays were asked which of them were taken (at most once a minute).
 
 ### recallAfterMs
 

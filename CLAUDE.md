@@ -79,7 +79,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2027-01-01): **4,390 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 374 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2027-01-01): **4,393 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 374 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.

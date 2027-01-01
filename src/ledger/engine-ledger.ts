@@ -892,10 +892,12 @@ export class EngineLedger extends EventEmitter {
   /** Accounts whose chains this node holds (the cosigner's pot scan). */
   heldAccountIds(): string[] { return [...this.held.keys()]; }
 
-  /** Our own sends nobody has claimed here (D21's recall list), oldest first. */
+  /** Own sends whose recipient's receive a relay showed (network/node.ts → lookForTaken). For display only: no rule reads it. At most one for each own send, for as long as the page is open. */
+  readonly shownTaken = new Set<string>();
+  /** Our own sends nobody has claimed, as far as this node knows (D21's recall list), oldest first. */
   ownUnclaimedSends(pub: string): Block[] {
     return (this.held.get(pub)?.chain ?? []).filter(b =>
-      b.type === 'send' && b.amount !== undefined && !this.isSendClaimed(b.hash) && !this.resolvedSends.has(b.hash));
+      b.type === 'send' && b.amount !== undefined && !this.isSendClaimed(b.hash) && !this.resolvedSends.has(b.hash) && !this.shownTaken.has(b.hash));
   }
 
   /**

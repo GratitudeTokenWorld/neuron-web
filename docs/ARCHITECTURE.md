@@ -430,9 +430,11 @@ actually needed (the proven send, and an NFT's mint record) — everything else
 was verification input and is dropped with the proof. So each node holds a
 different, much smaller slice, and the explorer is labelled "Transactions on
 this node" for exactly that reason; a searched block outside the slice is
-fetched from an archive (`GET /block`) and shown as such. A sender still cannot
-see whether the recipient claimed a send without following the recipient's
-shard; a "claimed ✓" indicator needs an inbox ack (§14.5).
+fetched from an archive (`GET /block`) and shown as such. A sender holds nothing
+of its recipient's chain either, so its list of payments still waiting kept the ones
+long taken. Since 2027-01-01 it asks the relays (`GET /claims`, at most 50 sends a
+question, once a minute while the list is on screen) for the recipient's own signed
+receive; a relay can keep one back, not make one up. For display only: no rule reads it.
 
 ---
 
@@ -3477,8 +3479,7 @@ to appeal to.
   fast path.
 - **Key blobs as ordinary leased content** with a replication target, instead of
   a relay-only special case (HISTORY.md → *G3*).
-- **An inbox ack** so a sender can see "claimed ✓" (§4.4), and a **windowed
-  interaction count** in place of a follower count (§11.1).
+- A **windowed interaction count** in place of a follower count (§11.1).
 - **Incentive payouts to super-nodes/relays**, paid for proven, current service
   only.
 - App-layer `loadAccountChainSince(pub, ver)` (§4.1).

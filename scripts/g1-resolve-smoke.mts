@@ -178,6 +178,8 @@ for (const r of RELAYS) {
   // The recipient has no chain, so the claim safety gate must see headIndex −1
   // for them (nothing to be behind of).
   check(headIndex === -1, `${r.name} reports headIndex −1 for a chainless recipient`);
+  const claims = await fetch(`${r.http}/claims?network=testnet&of=${chain.blocks[2]!.hash}`).then(async a => a.ok ? (await a.json() as { claims?: unknown[] }).claims : undefined).catch(() => undefined);
+  check(Array.isArray(claims) && claims.length === 0, `${r.name} shows no receipt for a payment nobody took`);
 }
 const none = await fetchPendingSends(RELAYS.map((r) => r.http), generateKeyPair().pub, 'testnet');
 check(none.sends.length === 0, 'an account with no inbound sends gets an empty pending list');

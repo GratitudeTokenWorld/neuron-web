@@ -2440,7 +2440,8 @@ stop();</pre>
 <thead><tr><th>Method</th><th>Description</th></tr></thead>
 <tbody>
 <tr><td class="mono">send(o: { from: string; to: string; amount: number | bigint }): Promise&lt;Block&gt;</td><td><code>amount</code>: whole milli-UNIT, never rounded (parseUNIT converts what a person typed). <code>to</code>: a username or public key.</td></tr>
-<tr><td class="mono">listWaitingSends(pub: string): WaitingSend[]</td><td>Payments of this account that nobody has taken yet, with the time from which each can be recalled.</td></tr>
+<tr><td class="mono">listWaitingSends(pub: string): WaitingSend[]</td><td>Payments of this account that nobody has taken yet, as far as this device knows, with the time from which each can be recalled.</td></tr>
+<tr><td class="mono">checkWaitingSends(pub: string): Promise&lt;WaitingSend[]&gt;</td><td>The same list, once the relays were asked which of them were taken (at most once a minute).</td></tr>
 <tr><td class="mono">recallAfterMs: number</td><td>How long a payment waits before it can be recalled.</td></tr>
 <tr><td class="mono">recallPayment(o: { from: string; sendHash: string }): Promise&lt;Block&gt;</td><td>Takes back such a payment. Too early is NOT_PERMITTED, with the wait in <code>retryAfterMs</code>.</td></tr>
 <tr><td class="mono">listIncoming(pub: string): Incoming</td><td>What was sent to this account and not taken in yet; the node does that by itself.</td></tr>

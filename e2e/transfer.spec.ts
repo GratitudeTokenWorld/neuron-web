@@ -174,15 +174,8 @@ test.describe('UNIT transfer', () => {
     expect(await recalled).toMatch(/Recalled 3 UNIT/);
     await expect(carolRow).toHaveCount(0);
 
-    // bob's was claimed: if this device still lists it (it may not hold bob's receive), the
-    // referee refuses. Either way alice never gets it back and bob keeps it.
-    const bobRow = alice.page.locator('#pendingSendList tr', { hasText: bob.username! });
-    if (await bobRow.count() > 0) {
-      const refused = clickForToast(alice, `#pendingSendList tr:has-text("${bob.username!}") .btn-recall`, 60_000);
-      await alice.page.waitForTimeout(1_500);
-      if (await pinDialogUp(alice, /Enter your PIN/)) await enterPin(alice, '1234', /Enter your PIN/);
-      expect(await refused).toMatch(/Recall refused: .*claimed/);
-    }
+    // bob's was claimed: a relay shows his receipt, so it is no longer listed as waiting. Alice never gets it back and bob keeps it.
+    await expect(alice.page.locator('#pendingSendList tr', { hasText: bob.username! })).toHaveCount(0, { timeout: 30_000 });
     const [alice1] = await balanceCell(alice);
     expect(alice1).toBe(alice0 - 4);
     const [bob1, bobPending] = await balanceCell(bob);

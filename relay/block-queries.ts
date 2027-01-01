@@ -125,6 +125,14 @@ export function buildHeadProof(store: EngineRowStore, network: string, pub: stri
   };
 }
 
+/** For a sender who holds none of its recipient's chain: the recipients' own signed receives of these sends. O(1) per send named. */
+export function findClaims(store: EngineRowStore, network: string, sends: readonly string[]): string[] {
+  return sends.slice(0, MAX_SENDS_NAMED).flatMap(hash => {
+    const to = store.byHash(network, hash)?.recipient, claim = typeof to === 'string' ? store.claimOf(network, hash, to) : undefined;
+    return claim ? [b64(claim)] : [];
+  });
+}
+
 /**
  * G2 for NFTs: prove the token's nft-mint against the MINTER's chain, as
  * /head-proof does (the transfer packet proves only the send). Null = token

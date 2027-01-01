@@ -15,7 +15,7 @@ import { tlsRelayAddr } from '../src/network/account-resolver.js';
 import { getGeneration, getOperators } from './generation.js';
 import { mintTurnCredentials, readTurnSecret } from './turn.js';
 import {
-  handleProviders, handleFiles, handleResolve, handleBlock, handleHeadProof, handleToken, handlePendingSends, handleCheckpointStart,
+  handleProviders, handleFiles, handleResolve, handleBlock, handleHeadProof, handleToken, handlePendingSends, handleClaims, handleCheckpointStart,
 } from './routes-archive.js';
 import {
   handleRecoveryShareStore, handleRecoveryShareStatus,
@@ -143,6 +143,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.method === 'GET' && req.url?.startsWith('/vote-sync?')) handleVoteSync(req, res, isPeerRelay(req), voteDepsOf(ctx.attester));
       else if (req.url?.startsWith('/token?')) handleToken(req, res);
       else if (req.url?.startsWith('/pending-sends?')) handlePendingSends(req, res);
+      else if (req.method === 'GET' && req.url?.startsWith('/claims?')) handleClaims(req, res);
       else if (req.method === 'POST' && req.url === '/presence') await handlePresencePost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/presence?')) handlePresenceGet(req, res, (n, pubs) => gotAnswer(n, pubs, archiveOf(n), refereesOf(n), ctx.attester));
       else if (req.method === 'GET' && req.url?.startsWith('/day?')) handleDay(req, res);

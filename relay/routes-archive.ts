@@ -2,7 +2,7 @@
  * The verified archive queries (GET, query params only, so no preflight):
  * `/providers`, `/files`, `/resolve`, `/block`, `/head-proof`, `/token`,
  * `/checkpoint-start`, `/checkpoint-earlier`,
- * `/pending-sends`. Every answer is self-certifying — the client re-verifies.
+ * `/pending-sends`, `/claims`. Every answer is self-certifying — the client re-verifies.
  * A miss that is evidence we are behind triggers a (limited) backfill.
  */
 
@@ -14,7 +14,7 @@ import { bytesToHex } from '../src/engine/core/hash.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { archivedRootOf, devicesOf, engineBlockStore } from './engine-blocks.js';
 import {
-  buildEarlierAnswer, buildStartAnswer, selectGenesisBlocks, selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends, wholeThrough,
+  buildEarlierAnswer, buildStartAnswer, selectGenesisBlocks, selectProviderBlocks, buildHeadProof, buildTokenProof, findClaims, findPendingSends, wholeThrough,
 } from './block-queries.js';
 import { fileStore } from './files.js';
 import { holderListsFor } from './holder-lists.js';
@@ -188,6 +188,13 @@ export function handleCheckpointStart(req: IncomingMessage, res: ServerResponse)
     : buildStartAnswer(engineBlockStore, network, String(q.get('pub') || ''), policy);
   res.writeHead(body ? 200 : 404, headers);
   res.end(JSON.stringify(body ?? { error: 'no permanent checkpoint here, or the chain is incomplete' }));
+}
+
+export function handleClaims(req: IncomingMessage, res: ServerResponse) {
+  // Which of these sends (`of`, at most MAX_SENDS_NAMED) their recipients took: the receives themselves, which the client verifies.
+  const q = query(req);
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  res.end(JSON.stringify({ claims: findClaims(engineBlockStore, networkParam(q), q.getAll('of')) }));
 }
 
 export function handlePendingSends(req: IncomingMessage, res: ServerResponse) {

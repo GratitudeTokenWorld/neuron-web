@@ -2,11 +2,12 @@ import './test-data-dir.js';
 import { describe, expect, it } from 'vitest';
 import type { Block } from '../src/engine/core/block.js';
 import { encodeBlock } from '../src/engine/core/block.js';
+import { blockToBase64 } from '../src/engine/core/block-codec.js';
 import { generateKeyPair } from '../src/engine/core/keys.js';
 import { testIdentity } from '../src/engine/core/test-identity.js';
 import { testLedger } from '../src/ledger/test-ledger.js';
-import { fetchHeadProof, fetchPendingSends, SENDS_NAMED_MAX } from '../src/network/account-resolver.js';
-import { buildHeadProof, findPendingSends, MAX_PENDING_SENDS, MAX_SENDS_NAMED } from './block-queries.js';
+import { fetchHeadProof, fetchPendingSends, fetchTakenSends, SENDS_NAMED_MAX } from '../src/network/account-resolver.js';
+import { buildHeadProof, findClaims, findPendingSends, MAX_PENDING_SENDS, MAX_SENDS_NAMED } from './block-queries.js';
 import { EngineRowStore } from './engine-row-store.js';
 
 /** Who is owed what, as relays say it (S5): bounded, and no sender's flood hides another's payment. */
@@ -91,4 +92,52 @@ it('a recovered device has the payments it claimed long ago shown again, through
   const proof = await fetchHeadProof(['http://r'], alice.pub, sent.hash, NET, relay);
   expect(fresh.registerVerifiedSend(proof!, bob.pub)).toEqual({ ok: true });
   expect([fresh.unshownClaims(bob.pub), fresh.getAccountBalance(bob.pub)]).toEqual([[], full]);
+});
+
+describe('a sender asks which of its payments were taken', () => {
+  const world = async () => {
+    const ledger = testLedger(), ann = generateKeyPair(), bob = generateKeyPair(), eve = generateKeyPair(), s = new EngineRowStore(() => true);
+    for (const [k, nid] of [[ann, 'a'], [bob, 'b'], [eve, 'e']] as const) {
+      await ledger.openAccount(k.pub, k, testIdentity(k.pub, `nid-${nid}`));
+      ledger.registerAccount({ pub: k.pub, username: nid, balance: 0, nonce: 0, createdAt: 1, faceMapHash: '' });
+    }
+    return { ledger, ann, bob, eve, s };
+  };
+  const row = (b: Block) => ({ hash: b.hash, accountId: b.accountId, index: b.index, shard: b.shard, network: NET, block: encodeBlock(b), type: b.type, recipient: b.recipient, sourceHash: b.sourceHash });
+  const asked = (claims: string[]) => ((async () => ({ ok: true, json: async () => ({ claims }) })) as unknown as typeof fetch);
+
+  it('its own receipt is shown for one taken, nothing for one that waits, and the sender stops listing it', async () => {
+    const { ledger, ann, bob, s } = await world();
+    const [taken, waits] = [(await ledger.createSend(ann.pub, bob.pub, 5, ann)).block!, (await ledger.createSend(ann.pub, bob.pub, 7, ann)).block!];
+    const got = (await ledger.createReceive(bob.pub, taken!.hash, bob)).block!;
+    for (const b of [taken!, waits!, got]) s.put(row(b));
+    const claims = findClaims(s, NET, [taken!.hash, waits!.hash, 'unknown']);
+    expect(claims).toHaveLength(1);
+    expect(await fetchTakenSends(['a', 'b'], [taken!, waits!], NET, asked(claims))).toEqual(new Set([taken!.hash]));
+
+    // The sender's own ledger, which never saw bob's receive.
+    const own = testLedger();
+    for (const b of ledger.getAccountChain(ann.pub)) own.addBlock(b);
+    expect(own.ownUnclaimedSends(ann.pub).map(b => b.hash)).toEqual([taken!.hash, waits!.hash]);
+    own.shownTaken.add(taken!.hash);
+    expect(own.ownUnclaimedSends(ann.pub).map(b => b.hash)).toEqual([waits!.hash]);
+  });
+
+  it('a relay cannot pass off another person\'s receive, another payment\'s, an altered one, or rubbish', async () => {
+    const { ledger, ann, bob, eve } = await world();
+    const asks = (await ledger.createSend(ann.pub, bob.pub, 5, ann)).block!, other = (await ledger.createSend(ann.pub, bob.pub, 6, ann)).block!, toEve = (await ledger.createSend(ann.pub, eve.pub, 5, ann)).block!;
+    const ofOther = (await ledger.createReceive(bob.pub, other.hash, bob)).block!, eves = (await ledger.createReceive(eve.pub, toEve.hash, eve)).block!;
+    const lies = [ofOther, eves, { ...ofOther, sourceHash: asks.hash }, { ...eves, sourceHash: asks.hash, accountId: bob.pub }, asks].map(b => blockToBase64(b as Block));
+    expect(await fetchTakenSends(['a'], [asks], NET, asked([...lies, 'rubbish']))).toEqual(new Set());
+    expect(await fetchTakenSends(['a'], [other], NET, asked(lies))).toEqual(new Set([other.hash]));   // the honest one among them counts
+  });
+
+  it('names no more than a relay answers, and an account nobody paid asks nothing', async () => {
+    const s = store(), sends = Array.from({ length: 60 }, () => put(s, 'alice', 'send', { recipient: ME }));
+    for (const h of sends) put(s, ME, 'receive', { sourceHash: h });
+    expect(findClaims(s, NET, sends)).toHaveLength(MAX_SENDS_NAMED);
+    let urls = 0;
+    await fetchTakenSends(['a'], [], NET, (async () => { urls++; }) as unknown as typeof fetch);
+    expect(urls).toBe(0);
+  });
 });
