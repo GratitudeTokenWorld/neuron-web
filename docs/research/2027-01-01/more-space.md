@@ -1,4 +1,4 @@
-# How the network gets more space before it runs short
+# D36: how the network gets more space before it runs short
 
 > **Status 2027-01-01: a proposal, nothing of it is built or decided.** Lucian, the same day: no rising fee, "because that does not fix the problem, only more space does."
 > Numbers: [`space_supply.py`](space_supply.py). DERIVED unless marked; how much people store and offer is ASSUMED.
