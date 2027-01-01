@@ -2792,8 +2792,8 @@ device is revoked alone while its person stays one human.
   `delegation` = the main key's signature over `network ‖ parent ‖ child ‖
   label`. Balance 0 (no mint: the human was minted once). Self-contained like an
   open, so it validates in any replay order (`subOpenError`, from `checkGenesis`).
-  The two keys need not meet (`core/join-request.ts`, Accounts → Devices → *Add a server*; no server
-  program prints one yet): the device prints a request, the owner compares a code and the app answers with the delegation, the
+  The two keys need not meet (`core/join-request.ts`, Accounts → Devices → *Add a server*, or the QR
+  code below): the device prints a request, the owner compares a code and the app answers with the delegation, the
   device signs its genesis. The owner's side refuses another network, a name or
   key the main already used (revoked ones too) and a seventeenth device.
 - `sub-revoke` — on the MAIN's chain, signed by the main key: `recipient` = the
@@ -2892,7 +2892,22 @@ device still bears its name there, so a new one needs another label.
 
 **UI** (`ui/devices.ts`): Account tab → Devices — add THIS device as a sub of a
 local main (a new key; it answers to the main's PIN), list, revoke (cut at the
-held head, cosigned by the referees, sweep). Linking another physical device (QR) is not built.
+held head, cosigned by the referees, sweep).
+
+**Another phone or computer** (`app/device-link.ts`, `ui/device-link.ts`, built 2027-01-01). The owner's screen
+shows a QR code: this app's address with the account's public key and a 16-byte secret behind the `#`, which no
+server is sent. The new device makes its own key and sends the join request above, sealed under that secret,
+through a note box on the relays (`relay/link.ts`: in memory, ten minutes, the first note under a name stands).
+Both screens then show the same 80-bit code; the owner compares, approves with the PIN, and the delegation goes
+back the same way. **No private key travels**, and a relay can neither read nor swap a note. What a person who saw
+the QR can do is ask, too: their code differs, which is what the comparison is for. A relay that falsely says the
+code is used stops nobody: only a note that opens under the secret counts.
+
+**An owner learns of devices it does not hold** (`network/node/own-devices.ts`, 2027-01-01). A server, a phone, or a
+device added before the account was recovered elsewhere writes its first block on its own machine, so the owner's
+list was empty there and a lost phone could not be cut off. `/pending-sends`, asked each minute anyway, now names
+the account's devices; each is fetched (`/providers?pub=`) and taken only if the owner's own key signed it. A relay
+can leave one out (all are asked); it cannot add one.
 
 ### 10.8 Apps and the signer (built 2026-12-29)
 
@@ -3449,7 +3464,6 @@ to appeal to.
 - **Quota guard, archival pinning and GC** for media (§8.1).
 - **Server storage nodes** (D33.1): handing copies over before leaving, and an HTTPS
   fast path.
-- **Linking another physical device by QR** (§10.7).
 - **Key blobs as ordinary leased content** with a replication target, instead of
   a relay-only special case (HISTORY.md → *G3*).
 - **An inbox ack** so a sender can see "claimed ✓" (§4.4), and a **windowed

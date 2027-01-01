@@ -24,6 +24,7 @@ import { wireRecovery } from './ui/recovery';
 import { wireUpdateSecurity } from './ui/update-security';
 import { wireTransfer } from './ui/transfer';
 import { wireDevices } from './ui/devices';
+import { wireDeviceLink } from './ui/device-link';
 import { wireExplorer } from './ui/explorer';
 import { wireClearLibrary, wireStorageLibrary } from './ui/storage-library';
 import { wirePublishForm, wireStoreContent } from './ui/storage-publish';
@@ -93,6 +94,7 @@ window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); }
 // ──── Boot ────
 (async () => {
   await wallet.load();
+  wireDeviceLink();
 
   if (savedNetwork !== 'testnet') {
     $('#networkBadge').textContent = savedNetwork.toUpperCase();

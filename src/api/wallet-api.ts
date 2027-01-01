@@ -12,6 +12,7 @@
  * it ({@link Person}). A method returns its result or throws a NeuronError.
  */
 import type { NetworkType } from '../core/dag-ledger';
+import { approveDevice, awaitDevice, type DeviceCode, type DeviceRequest, joinAccount, newDeviceCode, refuseDevice, whoseCode } from '../app/device-link';
 import { addDevice, approveServer, revokeDevice } from '../app/devices';
 import { encodeBackupKey } from '../app/backup-key';
 import type { KV } from '../app/device-seal';
@@ -32,7 +33,7 @@ import { NeuronNode } from '../network/node';
 import { NeuronChainAPI } from './neuronchain-api';
 
 export { FaceCheckError };
-export type { LoginProof, CameraRun, FaceFailure, JudgedCapture, JudgedRebind, JudgedRecovery, KV, Log, NewAccount, Person, PinAnswer, PinState, Refused, Step, EndedVote, HowCounted, OpenVote, VoteOverview, VoteQuestion, WaitingProposal };
+export type { DeviceCode, DeviceRequest, LoginProof, CameraRun, FaceFailure, JudgedCapture, JudgedRebind, JudgedRecovery, KV, Log, NewAccount, Person, PinAnswer, PinState, Refused, Step, EndedVote, HowCounted, OpenVote, VoteOverview, VoteQuestion, WaitingProposal };
 
 export interface OwnAccount { pub: string; username: string; createdAt: number; /** A device of another account of the same person. */ isDevice: boolean }
 /** What a server asks for. `code` is on its screen too: approve only if they are the same. */
@@ -126,6 +127,24 @@ export class WalletAPI {
 
   /** An account of its own for a device, named `label.username`, whose key is made here. Needs the PIN. */
   addDevice(pub: string, label: string): Promise<{ pub: string; username: string }> { return addDevice(this.session, pub, label); }
+  /**
+   * To add another phone or computer: a code it must be shown, as a picture or inside a link. Good for ten minutes. Needs the PIN.
+   * Then {@link awaitDevice}, compare the codes, and {@link approveDevice} or {@link refuseDevice}.
+   */
+  newDeviceCode(pub: string): Promise<DeviceCode> { return newDeviceCode(this.session, pub); }
+  /** What the other device asks for, once it has read the code. Approve only if `code` is on its screen too. */
+  awaitDevice(c: DeviceCode, signal?: AbortSignal): Promise<DeviceRequest> { return awaitDevice(this.session, c, signal); }
+  /** Lets it join. Needs the PIN. Where it cannot, the other device is told no. */
+  approveDevice(c: DeviceCode, r: DeviceRequest): Promise<{ username: string }> { return approveDevice(this.session, c, r); }
+  /** Tells it no. */
+  refuseDevice(c: DeviceCode): Promise<void> { return refuseDevice(this.session, c); }
+  /** On the new device: whose account a code is for, and the names its devices have (`taken`). Without `username`, no relay knows a name for it. */
+  whoseCode(code: string): Promise<{ pub: string; username?: string; taken: string[] }> { return whoseCode(this.session, code); }
+  /**
+   * On the new device: joins that account under `name` (lowercase letters, digits and hyphens), with a key made here and a new PIN. `onCode` is given what this screen must
+   * show while the person approves it on the other one. USER_REJECTED if they say no.
+   */
+  joinAccount(o: { code: string; name: string; person: Pick<Person, 'newPin'>; onCode: (code: string) => void; signal?: AbortSignal }): Promise<{ pub: string; username: string }> { return joinAccount(this.session, o); }
   /** What a server's join request says, before anything is signed. */
   readServerRequest(request: string): ServerRequest {
     const { request: r, error } = parseJoinRequest(request) as { request?: JoinRequest; error?: string };

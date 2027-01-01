@@ -1,4 +1,4 @@
-/** Devices of a person's account: add one here, approve a server's pasted request, list, revoke. What happens is app/devices.ts; linking another physical device (QR) is not built. */
+/** Devices of a person's account: add one here, approve a server's pasted request, list, revoke. What happens is app/devices.ts; another phone or computer: ui/device-link.ts. */
 import { formatUNIT } from '../api/neuronchain-api';
 import { $, cpBtn, escHtml, toast } from './dom';
 import { requirePin } from './pin';

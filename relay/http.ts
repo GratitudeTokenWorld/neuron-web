@@ -27,6 +27,7 @@ import { dayOf } from '../src/engine/content/checker-draw.js';
 import { handleDay, handleDayFirst, humansOn, isPeerRelay, refereesOf } from './attendance.js';
 import { DRAWN_FROM, handleCheckResult, handleSeats } from './day-checks.js';
 import { handleOpenLog } from './open-log.js';
+import { handleLinkGet, handleLinkPost } from './link.js';
 import { handleVote, handleVotes, handleVoteSync } from './votes.js';
 import { voteDepsOf } from './vote-archive.js';
 import { handleDayPay, handleLines, handleMyPay, handleShelf, handleShelfDay, gotAnswer } from './day-pay.js';
@@ -135,6 +136,8 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.method === 'POST' && req.url === '/sub-cut') await handleSubCut(req, res, ctx.attester, relayCheckpointPolicy);
       else if (req.method === 'GET' && req.url?.startsWith('/outcome?')) handleOutcome(req, res, ctx.attester);
       else if (req.method === 'GET' && req.url?.startsWith('/open-log?')) handleOpenLog(req, res, isPeerRelay(req));
+      else if (req.method === 'POST' && req.url === '/link') await handleLinkPost(req, res);
+      else if (req.method === 'GET' && req.url?.startsWith('/link?')) handleLinkGet(req, res);
       else if (req.method === 'POST' && req.url === '/vote') await handleVote(req, res, voteDepsOf(ctx.attester));
       else if (req.method === 'GET' && req.url?.startsWith('/votes?')) handleVotes(req, res, voteDepsOf(ctx.attester));
       else if (req.method === 'GET' && req.url?.startsWith('/vote-sync?')) handleVoteSync(req, res, isPeerRelay(req), voteDepsOf(ctx.attester));

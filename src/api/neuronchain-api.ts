@@ -33,6 +33,7 @@ import type { SpaceNow } from '../network/storage/upload-room';
 import { openStreamUrl } from '../network/stream-sw';
 import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS, STORAGE_TICK_MS, storageTiming } from '../engine/content/provider-ledger';
 import { identifier, keysOf } from '../app/accounts';
+import { untilRelaysKnow } from '../app/devices';
 import { NeuronError, refusal, ERRORS, type ErrorCode } from '../app/errors';
 import { askToKeep, readDeviceSpace, type DeviceSpace } from '../app/device-space';
 import { Files, type OwnFile, type PublishedFile, type PublishEstimate, type PublishOptions, type Visibility } from '../app/files';
@@ -137,7 +138,6 @@ export interface Page { limit?: number; before?: number }
 
 /** Entries a list gives when nothing is said, and at most. */
 const PAGE = 100, PAGE_MAX = 1_000;
-const JOIN_WITHIN_MS = 30_000;
 const NOBODY_ANSWERED = 'No device that has this file answered, or it is private to another account';
 const pageSize = (limit = PAGE): number => {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new NeuronError('INVALID_INPUT', 'limit must be a whole number');
@@ -257,13 +257,7 @@ export class NeuronChainAPI {
       await this.node.submitBlock(block);
     }
     this.registerKey(o.keys);
-    // Sent again while it is awaited: a relay listens for an account's blocks only from the moment somebody follows that account.
-    for (const end = Date.now() + JOIN_WITHIN_MS; !await this.node.relaysKnow(pub);) {
-      if (Date.now() > end) throw new NeuronError('NOT_ENOUGH_RELAYS', 'The account is made, but no relay knows it yet. Call this again');
-      await this.node.nameOwnDevice(pub);
-      await this.node.publishLocalData();
-      await new Promise(ok => setTimeout(ok, 1_000));
-    }
+    await untilRelaysKnow(this.node, pub);
     return pub;
   }
   /** The devices and servers under an account, revoked ones included. */

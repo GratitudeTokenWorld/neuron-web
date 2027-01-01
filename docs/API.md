@@ -960,6 +960,54 @@ addDevice(pub: string, label: string): Promise<{ pub: string; username: string }
 
 An account of its own for a device, named `label.username`, whose key is made here. Needs the PIN.
 
+### newDeviceCode
+
+```ts
+newDeviceCode(pub: string): Promise<DeviceCode>
+```
+
+To add another phone or computer: a code it must be shown, as a picture or inside a link. Good for ten minutes. Needs the PIN. Then `awaitDevice`, compare the codes, and `approveDevice` or `refuseDevice`.
+
+### awaitDevice
+
+```ts
+awaitDevice(c: DeviceCode, signal?: AbortSignal): Promise<DeviceRequest>
+```
+
+What the other device asks for, once it has read the code. Approve only if `code` is on its screen too.
+
+### approveDevice
+
+```ts
+approveDevice(c: DeviceCode, r: DeviceRequest): Promise<{ username: string }>
+```
+
+Lets it join. Needs the PIN. Where it cannot, the other device is told no.
+
+### refuseDevice
+
+```ts
+refuseDevice(c: DeviceCode): Promise<void>
+```
+
+Tells it no.
+
+### whoseCode
+
+```ts
+whoseCode(code: string): Promise<{ pub: string; username?: string; taken: string[] }>
+```
+
+On the new device: whose account a code is for, and the names its devices have (`taken`). Without `username`, no relay knows a name for it.
+
+### joinAccount
+
+```ts
+joinAccount(o: { code: string; name: string; person: Pick<Person, 'newPin'>; onCode: (code: string) => void; signal?: AbortSignal }): Promise<{ pub: string; username: string }>
+```
+
+On the new device: joins that account under `name` (lowercase letters, digits and hyphens), with a key made here and a new PIN. `onCode` is given what this screen must show while the person approves it on the other one. USER_REJECTED if they say no.
+
 ### readServerRequest
 
 ```ts

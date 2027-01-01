@@ -5,7 +5,7 @@ import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { getShard } from '../src/engine/core/partition.js';
 import { createSubOpenBlock, delegationPayload, MAX_SUBS_PER_PARENT } from '../src/engine/core/sub-accounts.js';
-import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
+import { archiveEngineBlock, clearEngineBlocks, devicesOf, engineBlockStore } from './engine-blocks.js';
 import { TestChain } from './test-chains.js';
 
 /** Sub-account genesis at the archive: delegated by an ARCHIVED attested main, depth one, ≤ 16 per main. */
@@ -39,5 +39,10 @@ describe('sub-account admission', () => {
     const over = subOf(main.kp, 'one-too-many');
     archiveEngineBlock(encodeBlock(over.block), 'testnet');
     expect(engineBlockStore.has(`testnet:${over.block.hash}`)).toBe(false);
+    // Its owner may have added one elsewhere: told which there are, and nobody else's.
+    expect(devicesOf('testnet', main.pub)).toHaveLength(MAX_SUBS_PER_PARENT);
+    expect(devicesOf('testnet', main.pub)).toContain(early.child.pub);
+    expect(devicesOf('testnet', early.child.pub)).toEqual([]);
+    expect(devicesOf('mainnet', main.pub)).toEqual([]);
   });
 });

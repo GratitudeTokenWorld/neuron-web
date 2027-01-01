@@ -1,4 +1,4 @@
-import { parseName } from '../engine/core/sub-accounts';
+import { MAX_SUBS_PER_PARENT, parseName } from '../engine/core/sub-accounts';
 import { verify as engineVerify } from '../engine/core/keys';
 import { verifyBlock, type Block } from '../engine/core/block';
 import { blockFromBase64 } from '../engine/core/block-codec';
@@ -232,6 +232,8 @@ export interface PendingSendsResult {
   /** How far the relay that has least of it holds the asking account's chain without a gap; absent if none said. */
   whole?: number;
   sends: PendingSendHint[];
+  /** What the relays name as the asking account's devices; each is to be shown by its first block (node/own-devices.ts). */
+  devices?: string[];
 }
 
 /**
@@ -253,23 +255,25 @@ export async function fetchPendingSends(
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`pending-sends ${res.status}`);
-      return (await res.json()) as { headIndex?: number; whole?: number; sends?: PendingSendHint[] } | PendingSendHint[];
+      return (await res.json()) as { headIndex?: number; whole?: number; sends?: PendingSendHint[]; devices?: unknown } | PendingSendHint[];
     }),
   );
-  const byHash = new Map<string, PendingSendHint>();
+  const byHash = new Map<string, PendingSendHint>(), devices = new Set<string>();
   let headIndex = -1, whole: number | undefined;
   for (const r of results) {
     if (r.status !== 'fulfilled' || !r.value) continue;
     // Tolerate the pre-headIndex relay shape (bare array) during rollout.
-    const body = Array.isArray(r.value) ? { headIndex: -1, whole: undefined, sends: r.value } : r.value;
+    const body = Array.isArray(r.value) ? { headIndex: -1, whole: undefined, sends: r.value, devices: undefined } : r.value;
     headIndex = Math.max(headIndex, Number(body.headIndex ?? -1));
     if (Number.isSafeInteger(body.whole)) whole = Math.min(whole ?? Infinity, Math.max(-1, body.whole!));
     for (const hint of body.sends ?? []) {
       if (!hint || typeof hint.sender !== 'string' || typeof hint.blockHash !== 'string') continue;
       byHash.set(hint.blockHash, hint);
     }
+    // No more than an account may have, of each relay: one that lies crowds out no other.
+    if (Array.isArray(body.devices)) for (const d of body.devices.slice(0, MAX_SUBS_PER_PARENT)) if (typeof d === 'string' && /^0[23][0-9a-f]{64}$/.test(d)) devices.add(d);
   }
-  return { headIndex, ...(whole !== undefined && { whole }), sends: [...byHash.values()] };
+  return { headIndex, ...(whole !== undefined && { whole }), sends: [...byHash.values()], ...(devices.size > 0 && { devices: [...devices] }) };
 }
 
 /**

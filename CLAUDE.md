@@ -79,7 +79,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2027-01-01): **4,360 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 368 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2027-01-01): **4,382 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 372 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -129,7 +129,7 @@ argues from a finding, check the finding is still live.
 src/main.ts       small entry: boots, then wires the UI modules in order
 src/ui/           the browser UI, one module per area; it uses `api` and `wallet` from ui/state.ts and nothing below (boundary.test.ts)
 src/api/          the API: neuronchain-api.ts (any app), wallet-api.ts (a program trusted with the keys), events.ts, examples.ts
-src/app/          what the API does, without a DOM: session, wallet, pins, signup, recovery, security, devices, payments,
+src/app/          what the API does, without a DOM: session, wallet, pins, signup, recovery, security, devices, device-link (QR), payments,
                   files, votes, errors (fixed codes), person.ts (the callbacks that need a human)
 src/connect/      the signer: what another app may ask (protocol, client) and the window that asks the person (connect.html; ARCHITECTURE §10.8)
 src/lib/          the entries of the package: api, wallet, connect, node (+ the loopback program neuron-node)
@@ -388,7 +388,7 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- **No relay runs since 2027-01-01, 14:33** (the last three, generation 12, were deleted when idle; CLOUD.md → *Relay boxes*). When they run there are three, each also serving the app at `https://<a-b-c-d>.nip.io`. Creating these and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01), and they are deleted
+- **Three relays were created again on 2027-01-01, 16:25, and are not finished** (the app does not know their addresses yet; CLOUD.md → *Relay boxes*). When they run there are three, each also serving the app at `https://<a-b-c-d>.nip.io`. Creating these and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01), and they are deleted
   once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01);
   quorum and Shamir k are both 2, so a production client
   needs any **two** up to open an account, and two that hold the share to recover on a fresh device; clients

@@ -145,6 +145,9 @@ function noteFirstArchived(block: Block, network: string): void {
   mainOfSub.set(`${network}:${block.accountId}`, block.parent);
 }
 
+/** The devices of `main` archived here. */
+export const devicesOf = (network: string, main: string): string[] => [...subsByParent.get(`${network}:${main}`) ?? []];
+
 /** The human's account behind `pub`, by its archived genesis: a sub-account's main, else `pub` itself. */
 export function archivedRootOf(network: string, pub: string): string {
   return mainOfSub.get(`${network}:${pub}`) ?? pub;

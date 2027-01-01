@@ -29,6 +29,8 @@ export interface ClaimHost {
   /** `sendHash`: the payment the chain is pulled for. */
   resync(accountId: string, sendHash?: string): void;
   emit(event: string, data: unknown): void;
+  /** Devices of `pub`, as relays name them (own-devices.ts). */
+  learnDevices?(pub: string, named: readonly string[]): void;
   /** D21: has a referee recalled or pooled this send? (asked only for sends past the recall horizon) */
   voidedByReferees?(sendHash: string): Promise<boolean>;
   /** A server's rule for its own chain (own-writes.ts); none in the browser. */
@@ -147,6 +149,7 @@ export class Claims {
     try {
       let pending = await fetchPendingSends(this.host.bases(), pub, ledger.network);
       this.sendWhatRelaysLack(pub, pending.whole);
+      if (pending.devices) this.host.learnDevices?.(pub, pending.devices);
       // A server counts a head only from enough relays (ownChainIsCurrent): asked once here, for every send below.
       const gate = this.host.ownWriteGate?.();
       if (gate && pending.sends.length > 0) {

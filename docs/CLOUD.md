@@ -87,7 +87,17 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**None since 2027-01-01, 14:33.** The three in the table were deleted by the two-hour rule. They held only the probes' own records (one account, no face), and nothing was copied. Their addresses are still baked into the app until the next rebuild replaces them.
+**Being rebuilt since 2027-01-01, 16:25, generation 13.** Done: the boxes, the setup script, certificates, and each box's `PEER_RELAYS` (written to
+`~/.relay-env`, not restarted since). They run `ff4293f`. **Left:** the baked addresses and attester keys (checklist step 5), then this repository's newest
+`main` on all three together with the app, a restart, and steps 6 and 7.
+
+| Box | IPv4 | peerId | attester key |
+|---|---|---|---|
+| `neuron-relay-1` | 185.104.183.48 | `12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW` | `0310958e4029847c97e4f7f3397bf5d6bd68718fd6438e195987773639d2914334` |
+| `neuron-relay-2` | 185.104.181.133 | `12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y` | `03bbf58ad0c12697ab6608db0c380e6f4b2be7d5bfcdd592b2179a8dbca94483c5` |
+| `neuron-relay-3` | 185.104.181.67 | `12D3KooWFb6H4auzkQYNpZQG4ycAs9iyLaYicCkymAG7USKqrzuu` | `02c952bf04d7f23e3add7afccdda2fe7db4a0944a6468922a399a1185b5dd16851` |
+
+**Before that there were none since 2027-01-01, 14:33.** The three in the table further down were deleted by the two-hour rule. They held only the probes' own records (one account, no face), and nothing was copied. Their addresses are still baked into the app until the next rebuild replaces them.
 
 **They were rebuilt 2027-01-01** by the checklist below (relay program and app at `bccd351`; 136 checks and `backfill-smoke` passed, served files compared, all three judge). The three before them were deleted that night at 03:08 by the two-hour rule,
 last at `907e74a`, generation 11; they held only the probes' own records, and nothing was copied. Their story, for the record:
@@ -166,6 +176,8 @@ box. Lucian authorised cheapest-box rebuilds; still confirm before creating.
 Run from the repo root in Git Bash unless marked PowerShell. Before the setup script runs, write the new generation (one above
 the last) into each box's `~/neuron-web/.relay-data/.relay-generation.json`. Substitute the
 IPs/peerIds you get.
+
+   Run the setup script from the box's own clone (`sudo bash ~/neuron-web/scripts/setup-relay-box.sh`): a copy from a Windows checkout has CRLF and stops at once.
 
    In Git Bash read consoles with `os.ps1`: `os.sh console log show` printed nothing (2026-12-26).
 

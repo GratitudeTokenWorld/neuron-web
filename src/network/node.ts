@@ -31,6 +31,7 @@ import {
   sweepWithdrawn, requireAnswer, WITHDRAWAL_FULL_CHECK_KEY, PER_CID_RECORD_LIMIT, RECENT_WITHDRAWALS_LIMIT,
 } from './node/withdrawal-sweep';
 import { Claims } from './node/claims';
+import { OwnDevices } from './node/own-devices';
 import { gated, type OwnWriteGate } from './node/own-writes';
 import { ClaimEvidence } from './node/claim-evidence';
 import { ChainStarts } from './node/chain-starts';
@@ -82,6 +83,7 @@ export class NeuronNode extends EventEmitter {
   /** Every claim path behind the own-head safety gate (node/claims.ts). */
   private readonly claims: Claims;
   private readonly claimEvidence: ClaimEvidence;
+  private readonly ownDevices: OwnDevices;
   private readonly starts: ChainStarts;
   /** A server's rule for its own chain (node/own-writes.ts); never set in the browser. */
   private ownWriteGate: OwnWriteGate | undefined;
@@ -150,9 +152,16 @@ export class NeuronNode extends EventEmitter {
       recordRelaySeen: (addr) => this.net.recordRelaySeen(addr),
       markRelayFailed: (addr) => this.net.markRelayFailed(addr),
     });
+    this.ownDevices = new OwnDevices({
+      ledger: this.ledger, isLocal: (pub) => this.localKeys.has(pub),
+      genesis: (pubs) => fetchProviderGenesis(this.relayResolveBases(), this.ledger.network, pubs),   // at most GENESIS_QUERY_MAX, those the baked relays named first
+      take: (block) => this.handleIncomingEngineBlock(block),
+      follow: (pub) => this.engineResyncAccount(pub),
+    });
     this.claims = new Claims({
+      learnDevices: (pub, named) => { void this.ownDevices.learn(pub, named).catch(() => {}); },
       ledger: this.ledger, net: this.net, localKeys: this.localKeys,
-      bases: () => this.relayResolveBases(),
+      bases: () => this.relays.bakedFirst(),
       resync: (accountId, sendHash) => this.engineResyncAccount(accountId, sendHash),
       emit: (event, data) => this.emit(event, data),
       ownWriteGate: () => this.ownWriteGate,
@@ -488,6 +497,12 @@ export class NeuronNode extends EventEmitter {
     if (!username) return;
     this.ledger.updateAccountFields(pub, { username, createdAt: open.timestamp, faceMapHash: '' });
     this.net.saveAccount(signAccountData(ownAccountRecord(acc), keys));
+  }
+
+  /** A device just approved writes its first block itself, on its own machine: asked for until it is here, for two minutes. The minute's check finds a later one. */
+  expectDevice(main: string, device: string, tries = 24): void {
+    if (this.status !== 'running' || tries <= 0 || this.ledger.isSubAccount(device)) return;
+    void this.ownDevices.learn(main, [device], true).catch(() => {}).finally(() => this.later(() => this.expectDevice(main, device, tries - 1), 5_000));
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────

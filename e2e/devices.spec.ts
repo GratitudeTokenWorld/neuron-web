@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { generateKeyPair } from '../src/engine/core/keys';
 import { acceptJoinAnswer, encodeJoinRequest, joinFingerprint, newJoinRequest } from '../src/engine/core/join-request';
-import { newAccountDevice, testFaceAvailable, TEST_FACE_HINT, enterPin, pinDialogUp, clickForToast, closeAllDevices, type Device } from './device';
+import { newAccountDevice, testFaceAvailable, TEST_FACE_HINT, enterPin, pinDialogUp, clickForToast, openDevice, profileDir, closeAllDevices, type Device } from './device';
 
 /**
  * Devices = sub-accounts (Lucian 2026-12-20): create one on this device, see
@@ -46,11 +46,57 @@ test.describe('device sub-accounts', () => {
     await expect(p.locator('#joinAnswerText')).toHaveCount(0);
   });
 
+  test('add another computer by its code: both show the same one, and the owner sees it and can cut it off', async () => {
+    test.setTimeout(240_000);
+    const p = luci.page;
+    await p.click('[data-tab="account"]');
+    await p.click('#btnLinkDevice');
+    await p.waitForTimeout(1_500);
+    if (await pinDialogUp(luci, /Enter your PIN/)) await enterPin(luci, '1234', /Enter your PIN/);
+    await expect(p.locator('.link-qr')).toBeVisible();
+    await p.screenshot({ path: test.info().outputPath('code.png') });
+    const link = (await p.locator('#linkText').textContent())!, other = await openDevice('other', { headless: true, fresh: true, userDataDir: profileDir(`other${Date.now()}`) }), q = other.page;
+    await q.goto('about:blank');
+    await q.goto(link);
+    await expect(q.locator('#linkBody')).toContainText(`Add this device to ${luci.username}?`, { timeout: 60_000 });
+    expect(q.url()).not.toContain('link=');                         // the secret is not left in the address
+    await q.screenshot({ path: test.info().outputPath('join.png') });
+    await q.fill('#linkName', 'Not a name!');
+    await q.click('#linkJoin');
+    await expect(q.locator('#linkStatus')).toContainText('lowercase letters');
+    await q.fill('#linkName', 'laptop');
+    await q.click('#linkJoin');
+    await enterPin(other, '4321', /Set a 4-digit PIN/);
+    await enterPin(other, '4321', /Confirm your PIN/);
+    await expect(q.locator('#linkBody')).toContainText('Approve it on your other device');
+    await expect(p.locator('#linkBody')).toContainText(`Add laptop to ${luci.username}?`, { timeout: 30_000 });
+    expect(await p.locator('#linkCode').textContent()).toBe(await q.locator('#linkCode').textContent());
+    await p.screenshot({ path: test.info().outputPath('approve.png') });
+    await p.click('#linkYes');
+    await p.waitForTimeout(1_000);
+    if (await pinDialogUp(luci, /Enter your PIN/)) await enterPin(luci, '1234', /Enter your PIN/);
+    await expect(q.locator('#toasts')).toContainText(`This device is laptop.${luci.username}`, { timeout: 60_000 });
+    await expect(q.locator('#linkModal')).toBeHidden();
+    await q.click('[data-tab="account"]');
+    await expect(q.locator('#myAccounts')).toContainText(`laptop.${luci.username}`);
+    await expect(p.locator('#deviceList tr', { hasText: `laptop.${luci.username}` })).toContainText('active', { timeout: 60_000 });
+    // It is still there after a reload.
+    await q.reload();
+    await q.click('[data-tab="account"]', { timeout: 60_000 });
+    await expect(q.locator('#myAccounts')).toContainText(`laptop.${luci.username}`, { timeout: 60_000 });
+    const cut = clickForToast(luci, `#deviceList tr:has-text("laptop.${luci.username}") .btn-revoke-device`, 60_000);
+    await p.waitForTimeout(1_500);
+    if (await pinDialogUp(luci, /Enter your PIN/)) await enterPin(luci, '1234', /Enter your PIN/);
+    expect(await cut).toMatch(/Device revoked/);
+    await expect(p.locator('#deviceList tr', { hasText: `laptop.${luci.username}` })).toContainText(/revoked at #\d+/);
+  });
+
   test('add a device, list it as label.main, revoke it: its NFT comes back to the main', async () => {
     test.setTimeout(300_000);
     const p = luci.page;
     await p.click('[data-tab="account"]');
     await expect(p.locator('#devicesCard')).toBeVisible();
+    await p.click('#devicesCard summary:has-text("Another account on this device")');
     await p.fill('#deviceLabel', 'home');
     const added = clickForToast(luci, '#btnAddDevice', 60_000);
     await p.waitForTimeout(1_500);

@@ -73,6 +73,10 @@ export const ipOpenLogLog = new Map<string, WindowEntry>();         // per PRESE
 export const VOTE_IP_MAX = 60, VOTES_IP_MAX = 60;
 export const ipVoteLog = new Map<string, WindowEntry>();            // per PRESENCE_IP_WINDOW_MS
 export const ipVotesLog = new Map<string, WindowEntry>();           // per PRESENCE_IP_WINDOW_MS
+/** Notes while a device is added (link.ts): each side writes one, and asks every two seconds, maybe from one home. */
+export const LINK_POST_IP_MAX = 20, LINK_GET_IP_MAX = 150;
+export const ipLinkPostLog = new Map<string, WindowEntry>();        // per PRESENCE_IP_WINDOW_MS
+export const ipLinkGetLog = new Map<string, WindowEntry>();         // per PRESENCE_IP_WINDOW_MS
 export const ipHolderListPostLog = new Map<string, WindowEntry>();  // per PRESENCE_IP_WINDOW_MS
 /** Checkpoint cosign requests per IP per minute: each may cost the relay a ledger rebuild (relay/checkpoints.ts). */
 export const CHECKPOINT_IP_MAX = 10;
@@ -106,6 +110,8 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipOpenLogLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipVoteLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipVotesLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipLinkPostLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipLinkGetLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipHolderListPostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCheckpointLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipHeldLog, PRESENCE_IP_WINDOW_MS)

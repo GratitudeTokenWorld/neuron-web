@@ -79,8 +79,9 @@ export class Wallet {
     const have = this.find(acc.pub);
     if (have) Object.assign(have, acc, { openBlock: acc.openBlock ?? have.openBlock });
     else this.accounts.push(acc);
-    this.node.addLocalKey(acc.pub, acc.keys);
-    await this.save();
+    // Saved first: the node publishes for every key it is given, and one that could not be kept would be an account nobody holds.
+    try { await this.save(); } catch (e) { if (!have) this.accounts = this.accounts.filter(a => a !== acc); throw e; }
+    if (this.find(acc.pub)) this.node.addLocalKey(acc.pub, acc.keys);   // else removed or cleared meanwhile
   }
 
   async remove(pub: string): Promise<void> {

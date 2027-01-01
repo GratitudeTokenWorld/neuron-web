@@ -595,6 +595,9 @@
     /* The question of a vote: under the camera, over everything else. */
     .vote-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 1500; align-items: center; justify-content: center; padding: 16px; overflow-y: auto; }
     .vote-modal.active { display: flex; }
+    .link-qr { display: block; width: min(260px, 100%); margin: 12px auto; border-radius: 8px; }
+    .link-code { font-family: monospace; font-size: 20px; text-align: center; letter-spacing: 1px; margin: 12px 0; overflow-wrap: anywhere; }
+    #linkText { overflow-wrap: anywhere; }
     .vote-modal-inner { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; width: 100%; max-width: 560px; max-height: 100%; overflow-y: auto; }
     .vote-name { font-size: 16px; font-weight: 600; margin-bottom: 8px; overflow-wrap: anywhere; }
     .vote-text { font-size: 13px; color: var(--text-dim); margin: 0 0 10px; white-space: pre-line; overflow-wrap: anywhere; }
@@ -1183,6 +1186,10 @@
 <body>
   <div class="toast-container" id="toasts"></div>
 
+  <div class="vote-modal" id="linkModal" role="dialog" aria-modal="true" aria-labelledby="linkBody">
+    <div class="vote-modal-inner" id="linkBody"></div>
+  </div>
+
   <div class="vote-modal" id="voteModal" role="dialog" aria-modal="true" aria-labelledby="voteQuestion">
     <div class="vote-modal-inner">
       <div id="voteQuestion"></div>
@@ -1454,11 +1461,13 @@
       <div class="card" id="devicesCard" style="display:none;">
         <div class="card-title">Devices</div>
         <p style="color:var(--text-dim);font-size:12px;margin-bottom:12px;">Each device gets its own key and chain, named <code>device.you</code>; you still count as one person. Revoking a lost device cuts it off and moves its balance back to your main account.</p>
-        <div class="row">
-          <div class="form-group"><label class="form-label">Main account</label><select class="form-select" id="deviceMain"></select></div>
-          <div class="form-group"><label class="form-label">Device name</label><input type="text" class="form-input" id="deviceLabel" placeholder="home" /></div>
-        </div>
-        <button class="btn btn-outline" id="btnAddDevice">Add this device as a sub-account</button>
+        <div class="form-group"><label class="form-label" for="deviceMain">Main account</label><select class="form-select" id="deviceMain"></select></div>
+        <button class="btn btn-primary" id="btnLinkDevice">Add a phone or another computer</button>
+        <details style="margin-top:12px;">
+          <summary style="cursor:pointer;font-size:13px;">Another account on this device</summary>
+          <div class="form-group" style="margin-top:8px;"><label class="form-label" for="deviceLabel">Name</label><input type="text" class="form-input" id="deviceLabel" placeholder="home" /></div>
+          <button class="btn btn-outline" id="btnAddDevice">Add it</button>
+        </details>
         <details id="joinServer" style="margin-top:12px;">
           <summary style="cursor:pointer;font-size:13px;">Add a server</summary>
           <p style="color:var(--text-dim);font-size:12px;margin:8px 0 12px;">For a server that stores files for you. It prints a request when you set it up; paste it here, compare the code, and give the server the answer. Your main key stays on this device. The server program is new and runs on Linux; its guide is docs/STORAGE-NODE.md in the source code.</p>
@@ -2764,6 +2773,12 @@ interface PublishEstimate {
 <thead><tr><th>Method</th><th>Description</th></tr></thead>
 <tbody>
 <tr><td class="mono">addDevice(pub: string, label: string): Promise&lt;{ pub: string; username: string }&gt;</td><td>An account of its own for a device, named <code>label.username</code>, whose key is made here. Needs the PIN.</td></tr>
+<tr><td class="mono">newDeviceCode(pub: string): Promise&lt;DeviceCode&gt;</td><td>To add another phone or computer: a code it must be shown, as a picture or inside a link. Good for ten minutes. Needs the PIN. Then <code>awaitDevice</code>, compare the codes, and <code>approveDevice</code> or <code>refuseDevice</code>.</td></tr>
+<tr><td class="mono">awaitDevice(c: DeviceCode, signal?: AbortSignal): Promise&lt;DeviceRequest&gt;</td><td>What the other device asks for, once it has read the code. Approve only if <code>code</code> is on its screen too.</td></tr>
+<tr><td class="mono">approveDevice(c: DeviceCode, r: DeviceRequest): Promise&lt;{ username: string }&gt;</td><td>Lets it join. Needs the PIN. Where it cannot, the other device is told no.</td></tr>
+<tr><td class="mono">refuseDevice(c: DeviceCode): Promise&lt;void&gt;</td><td>Tells it no.</td></tr>
+<tr><td class="mono">whoseCode(code: string): Promise&lt;{ pub: string; username?: string; taken: string[] }&gt;</td><td>On the new device: whose account a code is for, and the names its devices have (<code>taken</code>). Without <code>username</code>, no relay knows a name for it.</td></tr>
+<tr><td class="mono">joinAccount(o: { code: string; name: string; person: Pick&lt;Person, 'newPin'&gt;; onCode: (code: string) =&gt; void; signal?: AbortSignal }): Promise&lt;{ pub: string; username: string }&gt;</td><td>On the new device: joins that account under <code>name</code> (lowercase letters, digits and hyphens), with a key made here and a new PIN. <code>onCode</code> is given what this screen must show while the person approves it on the other one. USER_REJECTED if they say no.</td></tr>
 <tr><td class="mono">readServerRequest(request: string): ServerRequest</td><td>What a server's join request says, before anything is signed.</td></tr>
 <tr><td class="mono">approveServer(pub: string, request: string): Promise&lt;{ answer: string; username: string }&gt;</td><td>Lets a server join as a device; the answer goes to that server. Needs the PIN.</td></tr>
 <tr><td class="mono">revokeDevice(pub: string, device: string): Promise&lt;{ cutAt: number }&gt;</td><td>Cuts a device off for good; what it holds goes to the account. Needs the PIN. <code>cutAt</code>: its last block that counts.</td></tr>

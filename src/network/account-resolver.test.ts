@@ -143,12 +143,13 @@ describe('G1 — on-demand account resolution', () => {
   it('pending-send discovery: unions relays, dedups by hash, reports the freshest head', async () => {
     const hintA: PendingSendHint = { sender: '02' + 'a'.repeat(64), blockHash: 'h1', shard: 7, type: 'send' };
     const hintB: PendingSendHint = { sender: '02' + 'b'.repeat(64), blockHash: 'h2', shard: 9, type: 'nft-send' };
+    const dev = (i: number) => '02' + String(i).padStart(64, '0');
     const result = await fetchPendingSends(
       ['http://r1:9092', 'http://r2:9092', 'http://dead:9092'],
       '02' + 'c'.repeat(64),
       'testnet',
       fakeFetch({
-        'http://r1:9092': () => ({ status: 200, body: { headIndex: 4, whole: 2, sends: [hintA, hintB] } }),
+        'http://r1:9092': () => ({ status: 200, body: { headIndex: 4, whole: 2, sends: [hintA, hintB], devices: [dev(1), 'junk', 7, ...Array.from({ length: 30 }, (_, i) => dev(i + 1))] } }),
         // r2: pre-headIndex relay shape (bare array) still accepted mid-rollout
         'http://r2:9092': () => ({ status: 200, body: [hintA, { garbage: true }] }), // overlap + junk row
         // http://dead:9092 unreachable
@@ -158,6 +159,8 @@ describe('G1 — on-demand account resolution', () => {
     // The freshest archive view of OUR chain wins — the claim safety gate.
     expect(result.headIndex).toBe(4);
     expect(result.whole).toBe(2);   // an older relay says nothing of it
+    // As many devices as an account may have, of one relay; junk is dropped.
+    expect(result.devices).toEqual(Array.from({ length: 13 }, (_, i) => dev(i + 1)));
 
     // All relays down / empty ⇒ empty result, never a throw.
     expect(await fetchPendingSends(['http://dead:9092'], 'x', 'testnet', fakeFetch({})))
