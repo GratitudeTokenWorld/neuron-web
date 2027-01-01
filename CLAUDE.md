@@ -79,7 +79,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2027-01-01): **4,302 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 362 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2027-01-01): **4,313 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 364 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -146,7 +146,7 @@ src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-s
 src/ledger/       EngineLedger — app↔engine bridge (+ engine/ pure rules) + integration tests
 src/engine/       pure, tested core (`@noble/*` only, no browser):
   core/           hashing, keys, blocks, accumulator, attestations, identity,
-                  open-identity, trusted-attesters, counterparty-proof, key-blob-sig, nft, sub-accounts,
+                  open-identity, open-log (who was judged, counted), trusted-attesters, counterparty-proof, key-blob-sig, nft, sub-accounts,
                   sub-cut, checkpoint, anchor-state, send-outcome, ubi, pruning (rule only), stale-source
   node/           partial replication, delta sync, archival, snapshots
   consensus/      VRF, sortition, committees, weight, slashing, fraud

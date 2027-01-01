@@ -2,8 +2,8 @@
  * Counting verified, or active, humans at 10⁹–10¹⁰ accounts without any node
  * scanning the network — D29 research, the sub-problem shared by the UBI pot
  * (pot ÷ verified humans), the 2M charge's payout bar and the governance
- * quorum (50 % + 1 of active humans). NOTHING HERE IS DECIDED and no production
- * path is changed. Write-up: docs/research/2026-12-21/D29-counting-humans.md.
+ * quorum (50 % + 1 of active humans). Decided 2026-12-24; the log is built in
+ * core/open-log.ts and relay/open-log.ts, the sampling is not. Write-up: docs/research/2026-12-21/D29-counting-humans.md.
  *
  * Today (CODE): the count is `PotTable` (ubi.ts), one entry per account a
  * cosigner archives — O(archive), testnet only (ARCHITECTURE §4.6, §13 S34).
@@ -57,9 +57,10 @@
  * active share, committee size. DERIVED — every 10⁹ / 10¹⁰ figure.
  */
 
-import { hash, hexToBytes, bytesToHex, utf8ToBytes, concatBytes, type Hex } from '../core/hash.js';
-import { generateKeyPair, sign, verify, type KeyPair } from '../core/keys.js';
-import { merkleRoot, merkleProof, verifyMerkleProof } from '../core/accumulator.js';
+import { hash, utf8ToBytes, type Hex } from '../core/hash.js';
+import { generateKeyPair, type KeyPair } from '../core/keys.js';
+import { merkleRoot, merkleProof } from '../core/accumulator.js';
+import { countFromHeads, headBytes, headsEquivocate, headValid, inLog, signHead, type LogHead } from '../core/open-log.js';
 
 /** mulberry32 — seeded, so every table is reproducible. */
 export function rng(seed: number): () => number {
@@ -75,26 +76,8 @@ export function rng(seed: number): () => number {
 
 // ── 1. The attester's open log and its signed head ─────────────────────────────
 
-const HEAD_DOMAIN = 'neuron-open-log-v1';
-
-export interface LogHead { network: string; attester: Hex; period: number; size: number; root: Hex; sig: Hex }
-
-function uvarint(n: number): Uint8Array {
-  const out: number[] = [];
-  let v = n;
-  do { const b = v % 128; v = Math.floor(v / 128); out.push(v > 0 ? b | 0x80 : b); } while (v > 0);
-  return Uint8Array.from(out);
-}
-
-function headMessage(h: Omit<LogHead, 'sig'>): Uint8Array {
-  const net = utf8ToBytes(h.network);
-  return concatBytes(utf8ToBytes(HEAD_DOMAIN), uvarint(net.length), net, hexToBytes(h.attester), uvarint(h.period), uvarint(h.size), hexToBytes(h.root));
-}
-
-/** The wire form a client fetches: the signed fields + the 64-byte signature (the domain string is not sent). */
-export function headBytes(h: LogHead): number {
-  return headMessage(h).length - HEAD_DOMAIN.length + 64;
-}
+// The heads and their sum are the built ones (core/open-log.ts).
+export { headBytes, headValid, inLog, countFromHeads, headsEquivocate, type LogHead };
 
 /** An attester's append-only log of the opens it judged (leaf = the open block's hash). */
 export class OpenLog {
@@ -102,45 +85,9 @@ export class OpenLog {
   constructor(readonly network: string, readonly key: KeyPair) {}
   append(openHash: Uint8Array): number { this.leaves.push(openHash); return this.leaves.length - 1; }
   head(period: number): LogHead {
-    const h = { network: this.network, attester: this.key.pub, period, size: this.leaves.length, root: bytesToHex(merkleRoot(this.leaves)) };
-    return { ...h, sig: sign(headMessage(h), this.key.priv) };
+    return signHead(this.network, period, this.leaves.length, merkleRoot(this.leaves), this.key);
   }
   prove(index: number): Uint8Array[] { return merkleProof(this.leaves, index); }
-}
-
-export function headValid(h: LogHead, network: string, trusted: ReadonlySet<Hex>): boolean {
-  if (h.network !== network || !trusted.has(h.attester)) return false;
-  if (!Number.isSafeInteger(h.size) || h.size < 0 || !Number.isSafeInteger(h.period) || h.period < 0) return false;
-  const { sig, ...rest } = h;
-  return verify(sig, headMessage(rest), h.attester);
-}
-
-/** Is `openHash` leaf `index` of the log this head commits to? */
-export function inLog(h: LogHead, openHash: Uint8Array, index: number, proof: Uint8Array[]): boolean {
-  return verifyMerkleProof(hexToBytes(h.root), openHash, index, h.size, proof);
-}
-
-/**
- * The verified-human count of `period`: one valid head per trusted attester,
- * summed. Undefined unless EVERY trusted attester's head is present — a
- * missing head is not zero (never render the unmeasured as fact).
- */
-export function countFromHeads(heads: readonly LogHead[], network: string, trusted: ReadonlySet<Hex>, period: number): number | undefined {
-  const seen = new Map<Hex, number>();
-  for (const h of heads) {
-    if (h.period !== period || !headValid(h, network, trusted) || seen.has(h.attester)) return undefined;
-    seen.set(h.attester, h.size);
-  }
-  if (seen.size !== trusted.size) return undefined;
-  let total = 0;
-  for (const s of seen.values()) total += s;
-  return total;
-}
-
-/** Two heads by one attester for one (period, size) with different roots: self-incriminating, like a forked chain. */
-export function headsEquivocate(a: LogHead, b: LogHead, network: string, trusted: ReadonlySet<Hex>): boolean {
-  return headValid(a, network, trusted) && headValid(b, network, trusted)
-    && a.attester === b.attester && a.period === b.period && a.size === b.size && a.root !== b.root;
 }
 
 export interface LogMeasure { size: number; proofHashes: number; proofBytes: number; headBytes: number; verified: boolean }

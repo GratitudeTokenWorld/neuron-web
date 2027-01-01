@@ -66,6 +66,9 @@ export const DAY_PAY_IP_MAX = 30;
 export const ipDayPayLog = new Map<string, WindowEntry>();          // per PRESENCE_IP_WINDOW_MS
 /** `GET /my-pay`, as many but counted apart: looking at one's pay must not use up what earns it (S89). */
 export const ipMyPayLog = new Map<string, WindowEntry>();           // per PRESENCE_IP_WINDOW_MS
+/** `GET /open-log`: an auditor asks for some tens of leaves. Other relays are not counted (open-log.ts). */
+export const OPEN_LOG_IP_MAX = 60;
+export const ipOpenLogLog = new Map<string, WindowEntry>();         // per PRESENCE_IP_WINDOW_MS
 export const ipHolderListPostLog = new Map<string, WindowEntry>();  // per PRESENCE_IP_WINDOW_MS
 /** Checkpoint cosign requests per IP per minute: each may cost the relay a ledger rebuild (relay/checkpoints.ts). */
 export const CHECKPOINT_IP_MAX = 10;
@@ -96,6 +99,7 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipDayCheckLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipDayPayLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipMyPayLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipOpenLogLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipHolderListPostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCheckpointLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipHeldLog, PRESENCE_IP_WINDOW_MS)

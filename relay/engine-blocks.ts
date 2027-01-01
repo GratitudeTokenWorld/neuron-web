@@ -20,6 +20,8 @@ import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
 import type { QuorumPolicy } from '../src/engine/core/attestation.js';
 import { noteArchivedBlock } from './send-outcomes.js';
 import { notePotBlock } from './ubi-pot.js';
+import { noteJudgedOpen } from './open-log.js';
+import { judgeOf } from '../src/engine/core/open-log.js';
 import { checkpointPolicyFrom } from '../src/engine/core/checkpoint.js';
 import { mintsItsToken } from '../src/engine/core/nft.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
@@ -72,6 +74,12 @@ export function attestedOpenFor(openText: unknown, accountId: string, network: s
 
 /** The open policy admission applies on `network` — also who may cosign a checkpoint there (checkpoints.ts). */
 export function admissionPolicyFor(network: string): QuorumPolicy { return admissionPolicy(network); }
+
+/** In whose log an archived open stands (open-log.ts). */
+export function judgedBy(network: string, openHash: string): string | undefined {
+  const row = engineBlockStore.byHash(network, openHash);
+  return row && judgeOf(decodeBlock(row.block), admissionPolicy(network));
+}
 
 /** An index-0 block must pass the shared open rule for the network it is filed under. */
 function admissibleOpen(block: Block, network: string): boolean {
@@ -234,6 +242,7 @@ export async function loadEngineBlocks() {
       const policy = checkpointPolicyFrom(admissionPolicy(r.network));
       noteArchivedBlock(r.network, block, engineBlockStore, policy);
       notePotBlock(r.network, block, policy);
+      noteJudgedOpen(r.network, block, admissionPolicy(r.network));
       noteFirstArchived(block, r.network);
       if (block.index === 0) noteOpenArchived(r.network, block.accountId);
     } catch { dropped++; continue; }
@@ -268,6 +277,7 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   archiveVersion++;
   const policy = checkpointPolicyFrom(admissionPolicy(network));
   notePotBlock(network, block, policy);
+  noteJudgedOpen(network, block, admissionPolicy(network));
   noteArchivedBlock(network, block, engineBlockStore, policy, now);   // D21 referee: first sight of a send, its recipient's claim
   noteFirstArchived(block, network);
   // Settle on the DATA arriving, never a peer's acknowledgement.

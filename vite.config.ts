@@ -125,6 +125,7 @@ export default defineConfig(({ command }) => {
       '/recall': { target: 'http://localhost:9092' },
       '/sub-cut': { target: 'http://localhost:9092' },
       '/outcome': { target: 'http://localhost:9092' },
+      '/open-log': { target: 'http://localhost:9092' },
       '/token': { target: 'http://localhost:9092' },
       '/block': { target: 'http://localhost:9092' },
       // Storage pay and the daily checks (relay/dev-proxy.test.ts fails on a path that is missing here).
