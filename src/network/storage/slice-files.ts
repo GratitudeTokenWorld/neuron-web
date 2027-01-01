@@ -31,6 +31,8 @@ export const GIVING_MS = 6 * 3_600_000;
 
 export interface SliceFilesDeps {
   store: Pick<SmokeStore, 'getBlock' | 'blockSize'> & { slices: Pick<SmokeStore['slices'], 'list'> };
+  /** A list of an own file that is not here any more: its holders have it. */
+  fetchList?: (cid: string) => Promise<Uint8Array | undefined>;
   on: () => boolean;
   steadyPeople: () => number;
 }
@@ -96,7 +98,7 @@ export class SliceFiles {
   }
 
   private async read(cid: string): Promise<SliceList | undefined> {
-    const known = this.open.get(cid) ?? this.deps.store.getBlock(cid).then(b => b ? tryDecodeSliceList(b) : undefined, () => undefined);
+    const known = this.open.get(cid) ?? this.deps.store.getBlock(cid).then(async b => b ?? await this.deps.fetchList?.(cid)).then(b => b ? tryDecodeSliceList(b) : undefined, () => undefined);
     this.open.delete(cid);
     this.open.set(cid, known);
     while (this.open.size > LISTS_OPEN) this.open.delete(this.open.keys().next().value!);

@@ -22,6 +22,8 @@ export async function proveCustody(
     addrOf: (pub: string) => string | undefined;
     fetch: (addr: string, cid: string) => Promise<Uint8Array>;
     verify: (cid: string, bytes: Uint8Array) => Promise<boolean>;
+    /** Has it also what the root lists? Asked of who served that. */
+    also?: (addr: string) => Promise<boolean>;
   },
 ): Promise<string[]> {
   const live = [...confirmed].filter(pub => deps.isLive(pub));
@@ -29,7 +31,7 @@ export async function proveCustody(
     .map(pub => ({ pub, addr: deps.addrOf(pub) }))
     .filter((h): h is { pub: string; addr: string } => !!h.addr);
   const results = await Promise.all(asked.map(h => deps.fetch(h.addr, cid)
-    .then(bytes => bytes.length > 0 && deps.verify(cid, bytes))
+    .then(async bytes => bytes.length > 0 && await deps.verify(cid, bytes) && (!deps.also || await deps.also(h.addr)))
     .catch(() => false)));
   const proven = asked.filter((_, i) => results[i]).map(h => h.pub);
   // Distinguish "no address" from "asked and got nothing".

@@ -157,6 +157,10 @@ export interface TrackedCid {
   slices?: SlicedFile;
   /** It is changing over from whole copies to slices or back, and these hold it the old way (change-over.ts). Gone once a list names the new ones. */
   was?: HeldBefore;
+  /** When it last changed over, or was given up on. */
+  changedAt?: number;
+  /** This device has let the parts of a file in slices go. Not set again before it has brought one back: the same bytes here later are another file's. */
+  letGo?: boolean;
 }
 
 /** The blocks besides the root that every holder of the file has alike, so their answers about them can be compared. */

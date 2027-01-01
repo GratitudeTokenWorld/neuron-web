@@ -6,7 +6,8 @@ import { HOUR, net, world, type World } from './test-world';
 import { holderListPayload, numbersIn, partsHash } from '../../engine/content/holder-list';
 import { verifyStorageMsg } from '../storage-signing';
 import { giveNumbers } from '../../engine/content/slice-plan';
-import { isChanging } from './change-over';
+import { isChanging, type ChangeOver } from './change-over';
+import type { OwnerLinesDeps } from './owner-lines';
 import { isSliced, type SlicedFile, type SliceFiles } from './slice-files';
 import { runShelfChecks } from './shelf-checks';
 import { runDataChecks, type DataCheckDeps } from './data-checks';
@@ -34,6 +35,10 @@ async function placed(size: number) {
   await w.owner.inner.retryUnconfirmedDistributions();
   return w;
 }
+type Insides = { sliceFiles: SliceFiles; changeOver: ChangeOver; probeNominee(cid: string, pub: string, n: { bound: boolean }): Promise<void>; letPartsGo(cid: string, shown: string[]): Promise<void>; releasePublisherCopy(cid: string): Promise<void>; ownerLines: { deps: OwnerLinesDeps } };
+const insideOf = (d: World['owner']) => d.sm as unknown as Insides;
+const blocksOn = (d: World['owner']) => (d.store as unknown as { blocks: LocalBlocks }).blocks;
+const hereOf = async (d: World['owner'], cids: readonly string[]) => (await Promise.all(cids.map(c => d.store.hasLocalBlock(c)))).filter(Boolean).length;
 const blocksHere = async (w: World, d: World['others'][number]) => (await d.store.listCached()).filter(c => c !== w.root).sort();
 
 describe('a file in slices', () => {
@@ -50,6 +55,8 @@ describe('a file in slices', () => {
     }
     expect(w.owner.sm.isHandedOff(w.root)).toBe(true);
     expect(await w.owner.store.hasLocalBlock(w.cids[1]!)).toBe(true);
+    // Everybody has theirs: for who asks now no slice is made, and the places for real holders stay free.
+    expect(await w.owner.store.slices.serve({ list: lists[0]!.cid, part: 0, number: [...numbers.values()][0]! })).toBeUndefined();
 
     expect(await w.owner.inner.holderLists.publishDue()).toBe(1);
     const list = w.relay.lists.get(w.root)!, said = numbersIn(list)!;
@@ -222,6 +229,86 @@ describe('a file in slices', () => {
     await vi.waitFor(() => expect(live(w)).toBe(50), { timeout: 60_000, interval: 200 });
     expect(new Set([...t.confirmedProviders].map(p => t.slices.numbers.get(p))).size).toBe(50);
     expect([...t.confirmedProviders].filter(p => !first.includes(p))).toHaveLength(10);
+  }, 180_000);
+
+  it('on the way back who has only a slice is no whole copy, by its receipt or any other way; the old holders keep their lines', async () => {
+    const w = await placed(54), t = fileOf(w), { owner } = w, was = t.slices, holders = [...t.confirmedProviders], { changeOver, ownerLines } = insideOf(owner);
+    vi.spyOn(owner.inner, 'retryUnconfirmedDistributions').mockResolvedValue();
+    await changeOver.start(w.root, t);
+    expect([t.slices, t.confirmedProviders.size, isChanging(t)]).toEqual([undefined, 0, true]);
+    for (const p of holders.slice(0, 12)) await insideOf(owner).probeNominee(w.root, p, { bound: true });
+    expect(t.confirmedProviders.size).toBe(0);
+    for (const p of holders.slice(0, 12)) t.confirmedProviders.add(p);          // as if believed all the same
+    t.was!.settled = true;
+    await insideOf(owner).releasePublisherCopy(w.root);
+    expect(await hereOf(owner, w.cids)).toBe(3);
+
+    t.was!.settled = undefined;
+    t.confirmedProviders.clear();
+    const [old, now] = ownerLines.deps.filesOf(owner.pub);
+    expect([old!.holders, old!.numbers, now!.holders, now!.numbers]).toEqual([holders, was.numbers, [], undefined]);
+    const mine = await blocksHere(w, w.others.find(d => d.pub === holders[3])!);
+    expect((await ownerLines.deps.blocksOf(owner.pub, old!, holders[3]!))!.map(b => b.cid).filter(c => c !== w.root).sort()).toEqual(mine);
+    expect(owner.sm.dropsHere(w.root)).toEqual([]);                             // the new copies are made from this one
+    const again = await w.restart(owner);
+    expect([...again.inner.trackedCids.get(w.root)!.was!.slices!.numbers]).toEqual([...was.numbers]);
+  }, 180_000);
+
+  it('a damaged part of the owner\'s own is not cut into slices: it is fetched from a whole holder first', async () => {
+    const w = await world(13), { owner } = w, part = w.cids[1]!;
+    await w.publish();
+    vi.spyOn(owner.inner, 'retryUnconfirmedDistributions').mockResolvedValue();
+    const right = (await owner.store.mended(w.root, part, 0, 5_000))!, t = owner.inner.trackedCids.get(w.root)!, bad = right.map((x, i) => (i === 500 ? x ^ 1 : x)), spoil = async () => { await blocksOn(owner).delete(part); await blocksOn(owner).write(part, bad); };
+    await spoil();
+    expect(await owner.store.slices.list(w.root, w.cids.slice(1))).toBeUndefined();
+    await insideOf(owner).changeOver.start(w.root, t);
+    expect(isSliced(t)).toBe(true);
+    expect(await owner.store.getBlock(part)).toEqual(right);
+    // With nobody who has a better one it stays as it was, and so does the file.
+    await spoil();
+    for (const d of w.others) net.off.add(d.addr);
+    expect(await owner.store.mended(w.root, part, 0, 500)).toBeUndefined();
+    expect(await owner.store.getBlock(part)).toEqual(bad);
+  }, 120_000);
+
+  it('the owner drops its copy, or loses a list: lost slices are still made again', async () => {
+    const w = await placed(64), t = fileOf(w), { owner } = w, list = t.slices.lists[0]!.cid, first = [...t.confirmedProviders];
+    for (const c of owner.sm.dropsHere(w.root)) await owner.store.deleteBlock(c);
+    expect([await hereOf(owner, w.cids.slice(1)), await hereOf(owner, [w.root, list])]).toEqual([0, 2]);
+    await blocksOn(owner).delete(list);
+    (insideOf(owner).sliceFiles as unknown as { open: Map<string, unknown> }).open.clear();
+    await owner.inner.holderLists.publishDue();
+    for (const p of first.slice(0, 11)) net.off.add(w.others.find(d => d.pub === p)!.addr);
+    vi.spyOn((owner.sm as unknown as { ledger: { isProviderLive(p: string): boolean } }).ledger, 'isProviderLive').mockImplementation(p => !first.slice(0, 11).includes(p));
+    t.lastDistributed = 0;
+    await vi.waitFor(async () => { await owner.inner.retryUnconfirmedDistributions(); vi.setSystemTime(Date.now() + 60_000); expect(live(w)).toBe(50); }, { timeout: 90_000, interval: 1_000 });
+    expect(t.letGo).toBeUndefined();                                            // it has brought the parts back for them
+  }, 180_000);
+
+  it('the same bytes stored again stay, though the file before let its copy go; of two such files in slices neither keeps them for the other', async () => {
+    const w = await placed(56), t = fileOf(w), { owner } = w, parts = w.cids.slice(1), go = () => insideOf(owner).letPartsGo(w.root, [...t.confirmedProviders]), bytes = await Promise.all(parts.map(async c => (await owner.store.getBlock(c))!));
+    vi.spyOn(owner.inner, 'retryUnconfirmedDistributions').mockResolvedValue();
+    vi.spyOn((owner.sm as unknown as { ledger: { isProviderLive(p: string): boolean } }).ledger, 'isProviderLive').mockReturnValue(true);
+    const later = (h: number) => vi.setSystemTime(Date.now() + h * HOUR);
+    for (const b of bytes) await owner.store.store(b);
+    await go();
+    expect([await hereOf(owner, parts), t.letGo]).toEqual([2, undefined]);      // stored just now: whose, nobody knows yet
+    later(7);
+    await go();
+    expect([await hereOf(owner, parts), t.letGo]).toEqual([0, true]);
+    for (const b of bytes) await owner.store.store(b);
+    later(7);
+    await go();
+    expect(await hereOf(owner, parts)).toBe(2);
+
+    const inside = owner.sm as unknown as { track(cid: string, t: TrackedCid): void };
+    t.letGo = undefined;
+    const twin: TrackedCid = { ...t, confirmedProviders: new Set(t.confirmedProviders), slices: { ...t.slices, numbers: new Map(t.slices.numbers) } };
+    inside.track('twin', twin);
+    await go();
+    expect([await hereOf(owner, parts), t.letGo]).toEqual([2, true]);
+    await insideOf(owner).letPartsGo('twin', [...t.confirmedProviders]);
+    expect(await hereOf(owner, parts)).toBe(0);
   }, 180_000);
 
   it('a holder given another number lets the old slices go; a deletion takes all of it', async () => {

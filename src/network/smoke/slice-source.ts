@@ -27,7 +27,10 @@ const MAKING_MAX = 8;
 const IDLE_MS = 60_000;
 
 export interface SliceSourceDeps {
+  /** Only what bears its name: slices of a damaged part would all fit each other, and nobody would notice. */
   read: (cid: string) => Promise<Uint8Array | null>;
+  /** Was this slice given to somebody who may be fetching it? Nobody else needs one from here, and each costs 8 MB of reading. */
+  wanted?: (ref: SliceRef) => boolean;
   /** The part is not here any more, for others have its slices: put together again, if this slice is one its owner has just given to somebody (storage/slice-files.ts). */
   again: (ref: SliceRef) => Promise<Uint8Array | undefined>;
   store: (bytes: Uint8Array) => Promise<string>;
@@ -90,6 +93,7 @@ export class SliceSource {
 
   /** Undefined: not of a file here. Whoever asked sees by the name whether it is the one it wanted. */
   async serve({ list, part, number }: SliceRef): Promise<Uint8Array | undefined> {
+    if (this.deps.wanted?.({ list, part, number }) === false) return undefined;
     const first = Math.floor(number / SLICES_AT_ONCE) * SLICES_AT_ONCE, key = `${list}.${part}.${first}`;
     let group = this.groups.get(key);
     if (!group) {

@@ -120,6 +120,8 @@ export interface ListedSources { addrs: readonly string[]; served?: string }
 interface ReadCtx { root: string; part?: number }
 /** A holder of a slice that sends nothing for this long is not waited for. Two dial windows. ASSUMED. */
 const SLICE_SILENT_MS = 15_000;
+/** ASSUMED: longer than an upload takes from its first part to being sent out. */
+const STORED_LATELY_MS = 3_600_000;
 
 /** A Range to the end: every server then states the length (Content-Range), so readBody ends at the last byte. */
 const WHOLE_RANGE = { Range: `bytes=0-${Number.MAX_SAFE_INTEGER}` };
@@ -172,6 +174,8 @@ export class SmokeStore {
   readObserver?: ReadObserver;
   /** {@link SliceSourceDeps.again}, wired by the storage manager. */
   partAgain?: (ref: SliceRef) => Promise<Uint8Array | undefined>;
+  /** {@link SliceSourceDeps.wanted}. */
+  sliceWanted?: (ref: SliceRef) => boolean;
 
   /** Set by StorageManager: prove which provider accounts run here (storage/provider-proof.ts). */
   onProviderProof?: (nonce: string) => Promise<unknown>;
@@ -568,8 +572,15 @@ export class SmokeStore {
       throw err;
     }
     await this.stays(cid);
+    const now = Date.now();
+    for (const [c, at] of this.stored) { if (now - at < STORED_LATELY_MS) break; this.stored.delete(c); }
+    this.stored.delete(cid);
+    this.stored.set(cid, now);
     return cid;
   }
+  private readonly stored = new Map<string, number>();
+  /** Stored by this app within the last hour: it may belong to a file that is not sent out yet. */
+  storedLately(cid: string, now = Date.now()): boolean { return now - (this.stored.get(cid) ?? -Infinity) < STORED_LATELY_MS; }
 
   /**
    * Retrieve raw bytes by CID: smoke FS → OPFS → peer fetch (cache mesh, then
@@ -1375,8 +1386,9 @@ export class SmokeStore {
 
   /** What others keep of an own file in slices; it goes with the file. */
   readonly slices = new SliceSource({
-    read: cid => this.getBlock(cid),
+    read: async cid => { const b = await this.getBlock(cid); return b && await verifyCID(cid, b) ? b : null; },
     store: bytes => this.store(bytes),
+    wanted: ref => this.sliceWanted?.(ref) ?? true,
     again: async ref => this.partAgain?.(ref),
     notes: this.notes,
     file: async (root, lists) => this.saveChunkIndex(root, [...new Set([...await this.loadChunkIndex(root) ?? [], ...lists])]),
@@ -1387,6 +1399,16 @@ export class SmokeStore {
   async bringBack(root: string, cid: string, index: number | undefined, timeoutMs: number): Promise<Uint8Array | undefined> {
     const data = await this.readBlock(cid, { root, part: index }, timeoutMs).catch(() => undefined);
     return data && await this.hasLocalBlock(cid) ? data : undefined;
+  }
+
+  /** The same, also when it is here and damaged. The damaged one stays if nobody has a better one: of a film it is still most. */
+  async mended(root: string, cid: string, index: number | undefined, timeoutMs: number): Promise<Uint8Array | undefined> {
+    const here = await this.getBlock(cid).catch(() => null);
+    if (here && await verifyCID(cid, here)) return here;
+    if (here) await this.blocks.delete(cid);
+    const data = await this.bringBack(root, cid, index, timeoutMs);
+    if (here && !data) await this.blocks.write(cid, here);
+    return data;
   }
 
   /** Bytes of a block held here; undefined when it is not. */

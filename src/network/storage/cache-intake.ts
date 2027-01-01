@@ -324,8 +324,9 @@ export class CacheIntake {
       if (asked.has(c) || this.deps.isOwnUpload(c) || await store.listedByAnotherRoot(c, root, owner.uploaderPub)) continue;
       const set = await store.getClaims(c);
       if (heldForSomeone(set) && !claimOf(set, owner.uploaderPub)) continue;   // another claimant's part of the same file
+      if (heldForSomeone(set) && !await store.releaseClaim(c, owner.uploaderPub)) continue;   // theirs too: it stays filed for them
       gone.push(c);
-      if (await store.releaseClaim(c, owner.uploaderPub)) await store.deleteHeld(c);
+      await store.deleteHeld(c);
     }
     if (gone.length > 0) await store.dropFromGroup(root, gone);
   }
@@ -456,6 +457,11 @@ export class CacheIntake {
     }
 
     if (!store.isStarted()) { console.warn('[StorageManager] SmokeStore not started, cannot cache'); return; }
+    // Of a file that changed its form it would fetch the old one again, which its line does not count.
+    if ((claimOf(await store.getClaims(req.cid).catch(() => null), req.uploaderPub)?.publishedAt ?? -Infinity) > req.timestamp) {
+      console.warn(`[StorageManager] Rejected cache request for ${req.cid.slice(0, 16)}…: its owner has asked for it anew since`);
+      return;
+    }
 
     let absent = 0;
     for (const c of allCids) if (!await store.isCached(c).catch(() => false)) absent++;

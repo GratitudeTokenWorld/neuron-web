@@ -148,7 +148,7 @@ function node(
     getBlock: async () => null,
     pushBlock: async () => {},
     // The owner's own probe of a nominated holder (D7): it serves the right bytes.
-    fetchBlockFromProvider: async () => new Uint8Array([1]),
+    fetchBlockFromProvider: async () => new Uint8Array([1]), fetchRangeFromProvider: async () => new Uint8Array([1]), blockSize: async () => undefined,
     verifyBlockIntegrity: async () => true,
   };
   const forgotten: string[] = [];
@@ -291,6 +291,23 @@ describe('holder: a captured request works nowhere but where its owner sent it',
     await other.cacheRequest(asked({ lists: 1, number: 70 }));
     expect([other.held.size, other.receipts.length]).toEqual([0, 0]);
     expect(await taken(r => ({ ...r, slices: { lists: 1, number: 3 } }))).toBe(false);
+  });
+
+  it('one who changes to slices keeps what another owner has of the same file, and an older request brings nothing back', async () => {
+    const all = ['file', 'p0', 'p1', 'list', 's0', 's1'], { store } = realStore(all), h = node({ pub: holderPub, keys: holder }, [], { store });
+    const whole = cacheReq(['file', 'p0', 'p1'], alice, alicePub, 1_000), here = async () => (await store.partsOf('file')).sort();
+    await h.cacheRequest(whole);
+    await h.cacheRequest(cacheReq(['file', 'p0', 'p1'], bob, bobPub, 1_000));
+    await h.cacheRequest(cacheReq(['file', 'list', 's0', 's1'], alice, alicePub, 2_000, [holderPub], NET, { slices: { lists: 1, number: 12 } }));
+    expect(await here()).toEqual(['list', 'p0', 'p1', 's0', 's1']);
+    expect((await store.getClaims('p0'))!.claims.map(c => c.uploaderPub)).toEqual([bobPub]);
+    const n = h.receipts.length;
+    await h.cacheRequest(whole);                          // anyone it was sent to can send it again
+    expect((await store.getClaims('p0'))!.claims.map(c => c.uploaderPub)).toEqual([bobPub]);
+    expect(h.receipts).toHaveLength(n);
+    await h.del(deleteReq(['file', 'p0', 'p1'], bob, bobPub, 3_000));
+    await h.del(deleteReq(['file', 'p0', 'p1'], alice, alicePub, 3_000));
+    expect((await Promise.all(all.map(c => store.hasLocalBlock(c)))).filter(Boolean)).toEqual([]);
   });
 
   it('after 15 days it is a replay, long before the withdrawal of the file may be forgotten', async () => {

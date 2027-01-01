@@ -309,7 +309,15 @@ fifty people a number each, asks a new holder for one of its own slices before i
 
 **9, changing over** (`storage/change-over.ts`): an old file goes over when 80 people are steady, one file at a time, and back to whole copies when thirty slices or fewer are left and nobody can take more. The owner fetches what it has let go. The old list
 stands until fifty have a slice, or ten a whole copy: readers go by it, the old holders look after the file if the owner leaves half-way, and none of them is given a slice before that. Then the new list goes to them too, and what they have becomes a spare.
-If fifty do not take one within a day, the file stays as it was for a week.
+If fifty do not take one within a day, the file stays as it was for a week. Going back waits for no week and for no other file, the one with the fewest slices left first; and when nobody is left to ask, two whole copies or more count after a day.
+
+**Attacked on 2027-01-02** by somebody who had not written it, with whole devices. Three ways to lose a file were found, and are closed (each has a test in `slices-devices.test.ts`, `change-over.test.ts` or `delete-replace.test.ts`):
+
+- On the way back, holders of a slice were counted as whole copies, for everybody has the root, and the owner let the only whole copy go. Now a holder of a whole file shows a few bytes at a random place of a random part too, before it counts and before the owner lets go.
+- A damaged part of the owner's own was cut into slices that all fit each other. Now only a part that bears its name is cut; a damaged one is fetched from a whole holder first.
+- "Drop my copy" took the slice lists too, and lost slices were never made again. Now the root and the lists stay, and a lost list is fetched from the holders.
+
+And: one file that could not finish going back stopped all others; a failed try cost a week; the old holders lost their pay lines during a change; the same bytes stored again could be deleted for the older file; two files of the same bytes kept them for each other for ever; a change to slices hid another owner's parts of the same file; an older request, sent again by anybody, had a holder fetch the whole file. All closed. A slice is now made only for whom it was given to and who has not shown it: strangers could hold all eight places.
 
 Tested between 56 whole devices and two relays' own code
 (`slices-devices.test.ts`, `relay/day-pay-devices.test.ts`), not in a browser.

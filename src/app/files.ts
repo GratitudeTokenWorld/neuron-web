@@ -92,7 +92,7 @@ export class Files {
 
   async dropHere(cid: string): Promise<void> {
     if (!this.node.store.isStarted()) throw new NeuronError('NOT_STARTED', 'The node is not started');
-    for (const c of this.node.storage.notShared([cid, ...this.node.storage.partsOf(cid) ?? []])) await this.node.store.deleteBlock(c);
+    for (const c of this.node.storage.dropsHere(cid)) await this.node.store.deleteBlock(c);
   }
 
   /** Sends a file that is stored here to its holders again. */
