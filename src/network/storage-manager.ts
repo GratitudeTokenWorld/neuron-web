@@ -71,6 +71,7 @@ import { timedPayload } from './smoke/timed';
 import { DayShelfKeeper } from './storage/day-shelf';
 import { DayChecker } from './storage/day-checks';
 import { LineBook } from './storage/line-book';
+import { nextOffer, OfferGrowth } from './storage/offer-growth';
 import { OwnCheck } from './storage/own-check';
 import { Room } from './storage/room';
 import { OwnerLines, OwnPieces, type GivenLine } from './storage/owner-lines';
@@ -106,6 +107,7 @@ import { HolderListPublisher, type HolderListTransport } from './storage/holder-
 import { ListedHolders, pickAcrossLists } from './storage/listed-holders';
 import type { HolderList } from '../engine/content/holder-list';
 import { kv } from './kv';
+import { GB_BYTES } from '../engine/content/storage-price';
 
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
@@ -494,7 +496,11 @@ export class StorageManager extends EventEmitter {
     });
     store.onServed = cid => this.room.read(cid);
     store.isOwnBlock = cid => this.ownCids.has(cid);
-    store.onDiskFull = () => { void this.room.diskFull().then(() => this.emit('storage:providers-updated')).catch(() => {}); };
+    store.onDiskFull = () => {
+      const pub = this.servingPub();
+      if (pub) this.growth.set(pub, undefined);
+      void this.room.diskFull().then(() => this.emit('storage:providers-updated')).catch(() => {});
+    };
     store.onTodaysShelf = cid => this.dayShelf.has(cid) || this.freeShelf.has(cid);
     this.ownCheck = new OwnCheck({ ...drawn, shelf: this.dayShelf, relays: this.payRelays });
     this.freeCheck = new OwnCheck({ ...drawn, shelf: this.freeShelf, relays: this.payRelays, free: true });
@@ -704,6 +710,16 @@ export class StorageManager extends EventEmitter {
     try { return !!pub && kv().get(LEAVING_KEY) === pub; } catch { return false; }
   }
   private goesSoon(): boolean { return this.leaving || this.leavingAs(this.servingPub()); }
+
+  /** How large the offer on this device may grow by itself (offer-growth.ts). */
+  readonly growth = new OfferGrowth(kv);
+  /** What to offer instead, when the offer here is nearly full and may grow. */
+  async outgrown(): Promise<{ pub: string; capacityGB: number } | undefined> {
+    const pub = this.servingPub(), limit = this.growth.limitOf(pub), offered = this.ledger.storageProviders.get(pub ?? '')?.capacityGB ?? 0;
+    if (!pub || limit === undefined || this.paused !== undefined || this.goesSoon() || this.room.fullAt() !== undefined) return undefined;
+    const capacityGB = nextOffer(offered, await this.room.usedBytes() / GB_BYTES, limit);
+    return capacityGB === undefined ? undefined : { pub, capacityGB };
+  }
 
   /** The people whose files are paid for here, and how much that is, as the relay with the most has it; undefined: they did not all say. */
   async countedOn(pub: string): Promise<{ people: number; bytes: number } | undefined> {

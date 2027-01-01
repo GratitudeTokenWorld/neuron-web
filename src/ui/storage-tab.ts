@@ -6,7 +6,7 @@
 import type { StorageOffer } from '../api/neuronchain-api';
 import { loadContentLibrary } from './content-library';
 import { $, escHtml } from './dom';
-import { deviceSpaceText, leavingText, libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, spaceNoticeText, storageStatBarHtml } from './storage-view';
+import { deviceSpaceText, growthText, leavingText, libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, spaceNoticeText, storageStatBarHtml } from './storage-view';
 import { api, appState } from './state';
 
 export function setStorageTypeFields(type: string): void {
@@ -113,6 +113,10 @@ export function refreshStorage() {
     $('#myProviderStatsRow').innerHTML = myProviderStatsRowHtml(offer);
     $('#btnLeaveStorage').textContent = offer.leaving ? 'Keep Serving' : 'Prepare to Stop';
     $('#leaveStorageStatus').textContent = leavingText(offer.leaving, counted);
+    $('#growStorageStatus').textContent = growthText(offer.growToGB);
+    // Filled in when it changed, or what a person types would be taken away at the next drawing.
+    const grows = $<HTMLInputElement>('#adjustGrowToGB'), limit = String(offer.growToGB ?? '');
+    if (grows.dataset.shown !== limit) { grows.dataset.shown = limit; grows.value = limit; }
   } else {
     serveForm.style.display = 'block';
     statsDiv.style.display = 'none';

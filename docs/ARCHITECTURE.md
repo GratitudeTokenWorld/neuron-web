@@ -1402,6 +1402,8 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
 - **What a browser does with the files** (`app/device-space.ts`, D36, 2027-01-01). An offer asks the browser to keep what is stored (`persist()`); without that it may delete everything when the disk gets tight, and the
   Storage tab says so. How much a browser says it allows is no measure (Chromium plans one fixed answer), so it only helps to suggest a number and refuses no offer. When a write fails for want of room, the device counts as no larger than
   what it held then, for a day, whatever it offered (`Room.diskFull`), and its person is told. A new person is asked for space once, under the account just made.
+- **An offer may grow by itself** (`storage/offer-growth.ts`, D36, 2027-01-01) up to a limit its person set, kept on the device alone. It doubles when four fifths of it are in use, so a whole life of growing is a handful of blocks. What counts is what the
+  device itself holds, never what others say of the network. A write that finds the disk full ends it, for the limit was wrong then. A server has no such setting: its operator gives what the disk has.
 - **Selection skips the lease filter for one `STORAGE_TICK_MS` after start**
   (`selectProviders`): providers loaded from IDB look lapsed until a tick of
   service has been observed, and excluding live providers on stale state is

@@ -47,6 +47,17 @@ test.describe('storage tab renders only what it measured', () => {
     await expect.poll(async () => await notice.isHidden()).toBe(await d.page.evaluate(() => navigator.storage.persisted()));
   });
 
+  test('an offer may be told to grow by itself, without a change of what is offered now', async () => {
+    await expect(d.page.locator('#growStorageStatus')).toContainText('stays as large as it is');
+    await d.page.fill('#adjustGrowToGB', '40');
+    await d.page.click('#btnAdjustCapacity');
+    await expect(d.page.locator('#growStorageStatus')).toContainText('up to 40 GB');
+    await expect(d.page.locator('#myProviderStatsRow')).toContainText('5 GB');
+    await d.page.fill('#adjustGrowToGB', '');
+    await d.page.click('#btnAdjustCapacity');
+    await expect(d.page.locator('#growStorageStatus')).toContainText('stays as large as it is');
+  });
+
   test('every provider row has exactly one cell per column', async () => {
     const shape = await d.page.evaluate(() => {
       const table = document.getElementById('storageProvidersList')?.closest('table');

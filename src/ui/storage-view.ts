@@ -42,6 +42,10 @@ export function deviceSpaceText(s: { kept: boolean | null; fullAtGB: number | nu
   return { text: '', ask: false };
 }
 
+/** Beside an offer: may it grow by itself? */
+export const growthText = (growToGB: number | null): string =>
+  (growToGB === null ? 'This offer stays as large as it is. Give a second number to let it grow when it is nearly full.' : `When this offer is nearly full it grows by itself, up to ${growToGB} GB.`);
+
 const dash = (why: string) => `<span style="color:var(--text-muted)" title="${why}">&mdash;</span>`;
 const NO_CHAIN = dash('not measured — we hold none of this provider’s chain');
 const NO_PROBE = dash('not measured — no content has been fetched from this provider yet');

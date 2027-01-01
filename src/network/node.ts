@@ -1064,6 +1064,7 @@ export class NeuronNode extends EventEmitter {
         // Piggybacked on this poll rather than adding another cadence.
         .then(() => this.sweepWithdrawnContent())
         .then(() => this.syncOwnFiles())
+        .then(() => this.growOffer())
         .catch(() => 0)
         // Not after a stop() (even one followed by a start(), which armed its own poll).
         .finally(() => { if (this.net.running && epoch === this.lifecycleEpoch) this.scheduleProviderDiscovery(); });
@@ -1087,6 +1088,15 @@ export class NeuronNode extends EventEmitter {
     const r = await this.writeOffer(pub, keys, () => this.ledger.createStorageRegister(pub, capacityGB, engineKeysFromAppPrivate(keys.priv), getDeviceId()));
     if (r.success && anew) this.storage.leaveAs(pub, false);
     return r;
+  }
+
+  /** An offer that is nearly full, and may grow by itself, does (storage/offer-growth.ts). */
+  private async growOffer(): Promise<void> {
+    const next = await this.storage.outgrown(), keys = next && this.localKeys.get(next.pub);
+    if (!keys) return;
+    const r = await this.registerStorage(next.pub, next.capacityGB, keys);
+    console.log(`[Node] The offer of space is nearly full: ${r.success ? `now ${next.capacityGB} GB` : `it could not grow (${r.error})`}`);
+    if (r.success) this.emit('storage:providers-updated');
   }
 
   /** A server's program asks again by itself (storage-node/headless-node.ts), so there it is one try and no request of its own. */

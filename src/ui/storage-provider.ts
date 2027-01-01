@@ -10,6 +10,9 @@ import { api, appState } from './state';
 import { refreshDeviceSpace, refreshLeaving, refreshStorage, servingOffer } from './storage-tab';
 import { visiting } from './visit-bar';
 
+/** A second number, if the person gave one. */
+const growTo = (field: string): { growToGB?: number } => { const gb = parseFloat($<HTMLInputElement>(field).value); return gb > 0 ? { growToGB: gb } : {}; };
+
 /**
  * Asked once, under a new account: the network needs about ten times the space that its people fill, and few find the Storage tab. Not a window in the
  * way: the backup key is on the screen and has to be saved first. Not for who came from another app, or whose device has no room to give.
@@ -23,7 +26,8 @@ export async function offerAfterSignUp(el: HTMLElement, pub: string): Promise<vo
   box.innerHTML = `<strong>Keep files for others, and be paid for it</strong>
     <p style="font-size:12px;color:var(--text-dim);margin:6px 0 10px;line-height:1.6;">Everybody's files are kept on the devices of people like you. Offer some space on this one: you are paid for each day it keeps files of people who pay. Offer only what is really free, and keep this page open often. You can change or stop it under Storage.</p>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-      <input type="number" class="form-input" id="offerSpaceGB" aria-label="Space to offer, in GB" min="1" max="10000" value="${space.suggestedGB}" style="width:110px;" /> GB
+      <input type="number" class="form-input" id="offerSpaceGB" aria-label="Space to offer, in GB" min="1" max="10000" value="${space.suggestedGB}" style="width:110px;" /> GB, and when that is nearly full up to
+      <input type="number" class="form-input" id="offerGrowToGB" aria-label="The most it may grow to by itself, in GB" min="1" max="10000" placeholder="no more" style="width:110px;" /> GB
       <button class="btn btn-primary" id="btnOfferSpace">Offer Space</button>
       <button class="btn btn-outline" id="btnOfferSpaceNo">Not Now</button>
     </div>`;
@@ -35,7 +39,7 @@ export async function offerAfterSignUp(el: HTMLElement, pub: string): Promise<vo
     if (!(capacityGB > 0)) { toast('Enter a valid capacity in GB', 'error'); return; }
     yes.disabled = true;
     try {
-      await api.serveStorage({ account: pub, capacityGB });
+      await api.serveStorage({ account: pub, capacityGB, ...growTo('#offerGrowToGB') });
       box.textContent = `Thank you: this device now offers ${capacityGB} GB. You find it under Storage.`;
       refreshStorage();
     } catch (e) { toast(`Error: ${(e as Error).message}`, 'error'); yes.disabled = false; }
@@ -59,7 +63,7 @@ export function wireStorageProvider(): void {
     if (!acc) { toast('Account not found', 'error'); return; }
 
     try {
-      await api.serveStorage({ account: pub, capacityGB });
+      await api.serveStorage({ account: pub, capacityGB, ...growTo('#storageGrowToGB') });
       toast(`Registered as storage provider: ${capacityGB} GB`, 'success');
       addLog(`Storage registered: ${capacityGB} GB for ${acc.username}`, 'success');
       refreshStorage();
@@ -95,10 +99,11 @@ export function wireStorageProvider(): void {
     const offer = servingOffer();
     if (!offer) { toast('Not currently serving storage', 'error'); return; }
 
-    const newGB = parseInt($<HTMLInputElement>('#adjustCapacityGB').value, 10);
+    // Only the second number given: the offer itself stays.
+    const newGB = parseInt($<HTMLInputElement>('#adjustCapacityGB').value, 10) || offer.capacityGB;
     if (!newGB || newGB <= 0) { toast('Enter a valid capacity in GB', 'error'); return; }
 
-    try { await api.serveStorage({ account: offer.pub, capacityGB: newGB }); toast(`Capacity updated to ${newGB} GB`, 'success'); refreshStorage(); }
+    try { await api.serveStorage({ account: offer.pub, capacityGB: newGB, ...growTo('#adjustGrowToGB') }); toast(`Capacity updated to ${newGB} GB`, 'success'); refreshStorage(); }
     catch (e) { toast(`Error: ${(e as Error).message}`, 'error'); }
   });
 

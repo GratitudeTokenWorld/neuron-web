@@ -454,10 +454,10 @@ Asks the browser not to delete what is stored here when the disk gets tight. Bes
 ### serveStorage
 
 ```ts
-serveStorage(o: { account: string; capacityGB: number }): Promise<void>
+serveStorage(o: { account: string; capacityGB: number; growToGB?: number }): Promise<void>
 ```
 
-Offers space on this device to others under `account`, or changes how much. Paid from the storers' fees for each day the checks are passed. Also asks the browser to keep what is stored (`askToKeepStorage`). Offer what the device has: one that runs out takes in no more.
+Offers space on this device to others under `account`, or changes how much. Paid from the storers' fees for each day the checks are passed. Also asks the browser to keep what is stored (`askToKeepStorage`). Offer what the device has: one that runs out takes in no more. `growToGB`: when four fifths of it are in use it doubles by itself, up to this. Without it, it stays as it is, whatever was said before; it also ends when the disk turns out to be full.
 
 ### announceStorage
 
@@ -742,6 +742,8 @@ interface StorageOffer extends Provider {
   onThisDevice: boolean;
   /** Set by NeuronChainAPI.leaveStorage: it still serves and is paid, but takes in nothing new. */
   leaving: boolean;
+  /** How large it may grow by itself, in GB. Null: it stays as it is. Known to the device that serves. */
+  growToGB: number | null;
 }
 
 interface StorageClock {

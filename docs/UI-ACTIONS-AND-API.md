@@ -472,7 +472,7 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 | # | Action | What happens | Key | API today | Kind | Change |
 |---|---|---|---|---|---|---|
 | A54 | Offer storage | `serveStorage`; `storage-register` block, `/presence` | account | yes | Limit | C8 |
-| A55 | Change the offered space | `serveStorage` again | account | yes | Limit | C8 |
+| A55 | Change the offered space, or let it grow by itself up to a limit | `serveStorage` again (`growToGB`: a block for each step, none for the limit) | account | yes | Limit | C8 |
 | A55b | See whether the browser keeps the files and how much to offer; ask it to keep them | `getDeviceSpace`, `askToKeepStorage`; nothing leaves the device | - | yes | Safe | - |
 | A56 | Stop offering | `stopServing`; `storage-deregister` block; PIN | account | yes | Limit | C8 |
 | A56b | Prepare to stop: others copy the files first | `leaveStorage`, `getStorageCounted`; the presence beacon, `/my-pay` | account | yes | Safe | - |

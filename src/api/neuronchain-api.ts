@@ -123,6 +123,8 @@ export interface StorageOffer extends Provider {
   onThisDevice: boolean;
   /** Set by {@link NeuronChainAPI.leaveStorage}: it still serves and is paid, but takes in nothing new. */
   leaving: boolean;
+  /** How large it may grow by itself, in GB. Null: it stays as it is. Known to the device that serves. */
+  growToGB: number | null;
 }
 export interface StorageClock {
   /** 'normal', or a faster one in development; all devices must have the same. */
@@ -401,11 +403,17 @@ export class NeuronChainAPI {
   /**
    * Offers space on this device to others under `account`, or changes how much. Paid from the storers' fees for each day the checks are passed.
    * Also asks the browser to keep what is stored ({@link askToKeepStorage}). Offer what the device has: one that runs out takes in no more.
+   *
+   * `growToGB`: when four fifths of it are in use it doubles by itself, up to this. Without it, it stays as it is, whatever was said before; it
+   * also ends when the disk turns out to be full.
    */
-  async serveStorage(o: { account: string; capacityGB: number }): Promise<void> {
+  async serveStorage(o: { account: string; capacityGB: number; growToGB?: number }): Promise<void> {
     void askToKeep();   // not waited for: a person may leave the question open
-    const r = await this.node.registerStorage(o.account, o.capacityGB, keysOf(this.node, o.account));
+    const keys = keysOf(this.node, o.account), now = this.getStorageOffer(o.account);
+    // Nothing of it is on the chain but its size: no block for the same one again.
+    const r = now?.onThisDevice && now.capacityGB === o.capacityGB ? { success: true } : await this.node.registerStorage(o.account, o.capacityGB, keys);
     if (!r.success) throw refusal(r.error);
+    this.node.storage.growth.set(o.account, o.growToGB !== undefined && o.growToGB > o.capacityGB ? o.growToGB : undefined);
   }
   /** Tells the network where this device is, so it can be asked for files. The node does it by itself, soon after {@link serveStorage} too. */
   async announceStorage(account: string): Promise<void> { await this.node.storage.broadcastStorageStats(account, keysOf(this.node, account)); }
@@ -427,11 +435,12 @@ export class NeuronChainAPI {
   async stopServing(account: string): Promise<void> {
     const r = await this.node.deregisterStorage(account, keysOf(this.node, account));
     if (!r.success) throw refusal(r.error);
+    this.node.storage.growth.set(account, undefined);
   }
   /** What an account offers. Null: nothing, as far as this device knows. */
   getStorageOffer(account: string): StorageOffer | null {
     const { ledger, storage } = this.node, p = ledger.storageProviders.get(account);
-    return p && p.capacityGB > 0 ? { ...this.provider(p), onThisDevice: !storage.registeredOnAnotherDevice(account), leaving: storage.leavingAs(account) } : null;
+    return p && p.capacityGB > 0 ? { ...this.provider(p), onThisDevice: !storage.registeredOnAnotherDevice(account), leaving: storage.leavingAs(account), growToGB: storage.growth.limitOf(account) ?? null } : null;
   }
   /** Providers this device knows, best first. `live`: only those seen serving now, the ones that count as copies. */
   listStorageProviders(o: { live?: boolean; limit?: number } = {}): Provider[] {

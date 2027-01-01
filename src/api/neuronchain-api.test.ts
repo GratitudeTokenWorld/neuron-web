@@ -5,6 +5,7 @@
  * stubbed as in node/lifecycle.test.ts; the ledger is the real one.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { OfferGrowth } from '../network/storage/offer-growth';
 
 vi.mock('../network/libp2p-network', async () => {
   const { EventEmitter } = await import('../core/events');
@@ -90,6 +91,8 @@ import { testIdentity, testIdentityPolicy } from '../engine/core/test-identity';
 import type { Block } from '../engine/core/block';
 import { generateKeyPair as generateKeyPairEngine } from '../engine/core/keys';
 import { testLedger } from '../ledger/test-ledger';
+
+const memory = () => { const m = new Map<string, string>(), kv = { get: (k: string) => m.get(k) ?? null, set: (k: string, v: string) => { m.set(k, v); } }; return () => kv; };
 
 describe('NeuronChainAPI — declared events reach dApps', () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -339,8 +342,8 @@ describe('NeuronChainAPI — what the screens needed beside it (C3, C11, C12)', 
     expect(api.getStorageOffer('p')).toBeNull();
     node.ledger.storageProviders.set('p', p as never);
     vi.spyOn(node.ledger, 'isProviderLive').mockReturnValue(true);
-    Object.assign(node.storage, { registeredOnAnotherDevice: () => true, leavingAs: () => false, getReceipts: () => [] });
-    expect(api.getStorageOffer('p')).toEqual({ ...p, live: true, measured: false, onThisDevice: false, leaving: false });
+    Object.assign(node.storage, { registeredOnAnotherDevice: () => true, leavingAs: () => false, getReceipts: () => [], growth: new OfferGrowth(memory()) });
+    expect(api.getStorageOffer('p')).toEqual({ ...p, live: true, measured: false, onThisDevice: false, leaving: false, growToGB: null });
     expect(api.listStorageProviders()).toMatchObject([{ pub: 'p', live: true, measured: false }]);
     p.capacityGB = 0;
     expect(api.getStorageOffer('p')).toBeNull();
@@ -350,7 +353,7 @@ describe('NeuronChainAPI — what the screens needed beside it (C3, C11, C12)', 
     let left = '';
     const { api, node } = withNode(), p = { pub: 'p', capacityGB: 5, score: 1 }, keys = { pub: 'p', priv: '1'.repeat(64) };
     Object.assign(node, { localKeys: new Map([['p', keys]]) });
-    Object.assign(node.storage, { registeredOnAnotherDevice: () => false, getReceipts: () => [], leaveAs: (pub: string, on: boolean) => { left = on ? pub : ''; }, leavingAs: (pub: string) => left === pub });
+    Object.assign(node.storage, { registeredOnAnotherDevice: () => false, getReceipts: () => [], leaveAs: (pub: string, on: boolean) => { left = on ? pub : ''; }, leavingAs: (pub: string) => left === pub, growth: new OfferGrowth(memory()) });
     expect(() => api.leaveStorage('p')).toThrow();                       // it offers nothing
     node.ledger.storageProviders.set('p', p as never);
     api.leaveStorage('p');
@@ -362,6 +365,26 @@ describe('NeuronChainAPI — what the screens needed beside it (C3, C11, C12)', 
     await node.registerStorage('p', 7, keys as never);
     p.capacityGB = 7;
     expect(api.getStorageOffer('p')?.leaving).toBe(false);
+  });
+
+  it('an offer may grow by itself up to a limit; saying only that writes no block, and without it the limit is gone', async () => {
+    const { api, node } = withNode(), p = { pub: 'p', capacityGB: 15, score: 1 }, keys = { pub: 'p', priv: '1'.repeat(64) }, offered: number[] = [];
+    Object.assign(node, { localKeys: new Map([['p', keys]]), registerStorage: async (_: string, gb: number) => { offered.push(gb); p.capacityGB = gb; return { success: true }; }, deregisterStorage: async () => ({ success: true }) });
+    Object.assign(node.storage, { registeredOnAnotherDevice: () => false, getReceipts: () => [], leavingAs: () => false, growth: new OfferGrowth(memory()) });
+    node.ledger.storageProviders.set('p', p as never);
+    const limit = () => api.getStorageOffer('p')?.growToGB;
+    await api.serveStorage({ account: 'p', capacityGB: 15, growToGB: 50 });
+    expect([offered, limit()]).toEqual([[], 50]);
+    Object.assign(node.storage, { outgrown: async () => ({ pub: 'p', capacityGB: 30 }) });
+    await (node as unknown as { growOffer(): Promise<void> }).growOffer();
+    expect([offered, limit()]).toEqual([[30], 50]);                      // it grew, and may again
+    await api.serveStorage({ account: 'p', capacityGB: 20 });
+    expect([offered, limit()]).toEqual([[30, 20], null]);
+    await api.serveStorage({ account: 'p', capacityGB: 20, growToGB: 20 });
+    expect(limit()).toBeNull();                                          // no larger than it is
+    await api.serveStorage({ account: 'p', capacityGB: 20, growToGB: 90 });
+    await api.stopServing('p');
+    expect(limit()).toBeNull();
   });
 
   it('a stream address is for a large file; for a small, a hidden or an absent one it says so', async () => {
