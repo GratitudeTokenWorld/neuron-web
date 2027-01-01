@@ -14,7 +14,7 @@ import { dayOf } from '../src/engine/content/checker-draw.js';
 import type { DayShelf } from '../src/engine/content/day-check.js';
 import {
   myPayAnswerPayload, myPayPayload,
-  addDay, agreedHolders, closedPayload, closeMonth, isShelfOf, LINE_DAYS, parseLines, parseShelfPost, parseStatement, signStatement, statementToWire,
+  addDay, agreedFull, agreedHolders, fullOf, closedPayload, closeMonth, isShelfOf, LINE_DAYS, parseLines, parseShelfPost, parseStatement, signStatement, statementToWire,
   type DayStatement, type Devices, type HeldLine, type Month, type MyPay, type Rows, type ShelfPost, type Storer,
 } from '../src/engine/content/day-pay.js';
 import { COLLECT_PERIODS, collectable, PAID_COPIES, payPeriodOf, PERIOD_DAYS } from '../src/engine/content/escrow.js';
@@ -77,12 +77,14 @@ interface Net {
   /** Person → what came onto their devices' shelves lately: whose turn it is to get a file. */
   got: Map<Hex, Intake>;
   missed: Map<Hex, Missed>;                       // device →
+  /** How full the network was on the newest day all referees stated, in hundredths, and the day this relay learned that it is too full for more. */
+  full?: { day: number; full?: number; since?: number };
 }
 const nets = new Map<string, Net>();
 const fresh = (): Net => ({ lines: new Map(), owners: new Map(), changes: { day: 0, by: new Map() }, shelves: new Map(), statements: new Map(), months: new Map(), closed: new Map(), shown: new Set(), got: new Map(), missed: new Map() });
 const netOf = (network: string): Net => { let n = nets.get(network); if (!n) nets.set(network, n = fresh()); return n; };
 
-const TABLES = ['first', 'since', 'lines', 'shelves', 'statements', 'months', 'closed', 'got', 'missed'] as const;
+const TABLES = ['first', 'since', 'lines', 'shelves', 'statements', 'months', 'closed', 'got', 'missed', 'full'] as const;
 type Table = typeof TABLES[number];
 let disk: Journal | undefined, written: Promise<void> = Promise.resolve(), failed = false;
 const openDisk = (): Journal => (disk ??= Journal.open(path.dirname(DAY_PAY_FILE), path.basename(DAY_PAY_FILE, '.json'), () => true, { log: m => console.error(`[Pay] ${m}`) }));
@@ -111,11 +113,29 @@ export interface Archive {
   reservedOf: (owner: Hex) => number;
   /** Does the owner's lock pay for this day? The same all day long: the checkpoint before it says so. */
   paysOn: (owner: Hex, day: number) => boolean;
+  /** The same as of a day gone by: what the lock then in force pays for. */
+  reservedOn?: (owner: Hex, day: number) => number;
+  /** Bytes a device's chain offers. */
+  offeredBy?: (holder: Hex) => number;
   /** The last period a person's main chain has collected. */
   collected?: (person: Hex) => number | undefined;
 }
 /** Bytes an owner may have kept ten times: what it pays for, or the free gigabyte. */
-const mayHave = (a: Pick<Archive, 'reservedOf'>, owner: Hex): number => Math.max(a.reservedOf(owner), FREE_TIER_BYTES);
+const mayHave = (a: Pick<Archive, 'reservedOf' | 'reservedOn'>, owner: Hex, since?: number): number =>
+  Math.max(Math.min(a.reservedOf(owner), since === undefined ? Infinity : a.reservedOn?.(owner, since + 1) ?? 0), FREE_TIER_BYTES);
+/**
+ * Too full for more: from here on an owner lists no more than it paid for when that began, until the network is below the second mark again. A file on no line is
+ * an unpaid spare and the first to go (network/storage/room.ts), so an app that does not ask whether there is room (storage/upload-room.ts) gains nothing that lasts.
+ * It ends sooner than at 80 %, where who gives space may store more there: that is the way out. On what ALL referees stated, so they refuse alike: a line only some show would only age slower.
+ */
+const TOO_FULL = 90, ROOM_AGAIN = 85;
+function noteFull(network: string, n: Net, day: number, full: number | undefined, today: number): void {
+  if (n.full && n.full.day >= day) return;
+  // A day that says nothing neither begins it nor ends it. From today, not that day: what was listed in between stays, and could else never be repaired.
+  const since = full === undefined ? n.full?.since : full >= TOO_FULL ? n.full?.since ?? today : full < ROOM_AGAIN ? undefined : n.full?.since;
+  n.full = { day, ...(full === undefined ? {} : { full }), ...(since === undefined ? {} : { since }) };
+  put(network, 'full', '-', n.full);
+}
 /** The most a line was over in any version that a shelf may still name. */
 const standing = (versions: readonly Version[] | undefined, today: number): number =>
   (versions ?? []).reduce((n, v) => (v.gone === undefined || v.gone >= today - GONE_DAYS ? Math.max(n, v.bytes) : n), 0);
@@ -134,7 +154,7 @@ export function acceptLines(network: string, raw: unknown, a: Archive, now = Dat
   const before = [...mine.values()].reduce((s, v) => s + standing(v, today), 0), fresh = post.lines.filter(l => (mine.get(key(l))?.[0]?.number ?? -1) < post.number);
   const after = before + fresh.reduce((s, l) => s + Math.max(0, l.bytes - standing(mine.get(key(l)), today)), 0);
   // A message that only takes away stands, or an owner over its bound could never come under it.
-  if (after > before && after > PAID_COPIES * mayHave(a, post.owner)) return 'more-than-reserved';
+  if (after > before && after > PAID_COPIES * mayHave(a, post.owner, n.full?.since)) return 'more-than-reserved';
   const persons = personsIn(n, a, today), added = fresh.filter(l => l.bytes > 0 && !mine.has(key(l))).length, all = [...persons.get(person) ?? []].reduce((s, o) => s + (n.lines.get(o)?.size ?? 0), 0);
   if (added > 0 && (mine.size + added > MAX_HOLDERS || all + added > MAX_PERSON_LINES)) return 'more-than-reserved';
   const changes = fresh.filter(l => l.bytes > 0 && mine.has(key(l))).length, changed = (n.changes.by.get(person) ?? 0) + changes;
@@ -219,6 +239,16 @@ export function gotAnswer(network: string, pubs: readonly Hex[], a: Archive, ref
   if (!(n?.got.size || n?.missed.size) || !referees.includes(me.pub)) return undefined;
   const of = intakesOf(network, pubs, a, now), out = outOf(n, pubs, a, dayOf(now));
   return { by: me.pub, ts: now, of, out, sig: sign(gotPayload(network, pubs, now, of, out), me.priv) };
+}
+
+/** Bytes on the lines others have for this device, the free gigabyte's included: they take room, too. */
+function keptFor(n: Net, holder: Hex, person: Hex, a: Pick<Archive, 'personOf'>): number {
+  let sum = 0;
+  for (const owner of n.owners.get(holder) ?? []) {
+    if ((a.personOf(owner) ?? person) === person) continue;
+    for (const [key, [v]] of n.lines.get(owner) ?? []) if (key.startsWith(`${holder} `)) sum += v!.bytes;
+  }
+  return sum;
 }
 
 /** The lines a holder has now, and the ones an owner gave. */
@@ -348,7 +378,8 @@ async function step(network: string, t: Closing): Promise<void> {
         const shelf = shelfOn(network, holder, day), person = shelf && t.personOf(holder);
         return shelf && person && t.passed(day, holder, shelf.root.hash) ? [{ holder, person, root: shelf.root.hash }] : [];
       });
-      const s = signStatement({ network, day, holders, storers: t.storers(day), failed: [...n.shelves.keys()].filter(h => t.failed(day, h)) }, me);
+      const full = fullOf(holders.map(({ holder, person }) => ({ person, kept: keptFor(n, holder, person, t), offered: t.offeredBy?.(holder) ?? 0 })));
+      const s = signStatement({ network, day, holders, storers: t.storers(day), failed: [...n.shelves.keys()].filter(h => t.failed(day, h)), ...(full === undefined ? {} : { full }) }, me);
       noteMissed(network, n, day, new Set(holders.map(h => h.holder)), t);
       n.statements.set(day, (n.statements.get(day) ?? new Map<Hex, DayStatement>()).set(me.pub, s));
       putStatement(network, s);
@@ -369,6 +400,7 @@ async function step(network: string, t: Closing): Promise<void> {
     if (!here) continue;
     // A day that cannot be added up must cost that day, at every referee alike: thrown from here it would stop every close after it.
     try { addDay(month.sums, all, (holder, root) => { const r = runOn(n, holder, day); return r?.days.get(day)?.shelf.root.hash === root ? r.lines : []; }, month.devices); } catch (e) { console.error(`[Pay] ${network} ${day}: pays nobody:`, e); }
+    noteFull(network, n, day, agreedFull(all), today);
     month.days.add(day);
     n.months.set(p, month);
     putMonth(network, p, month);
@@ -540,9 +572,9 @@ export function handleMyPay(req: IncomingMessage, res: ServerResponse, archive: 
     return;
   }
   const a = archive(network), person = a.personOf(pub);
-  const lines = linesFor(network, pub, a), since = nets.get(network)?.since;
+  const lines = linesFor(network, pub, a), since = nets.get(network)?.since, { since: short } = nets.get(network)?.full ?? {};
   const through = person && a.collected?.(person);
-  const body = JSON.stringify({ ...lines, ...(q.get('held') === '0' ? { held: [] } : {}), ...(since === undefined ? {} : { since }), shelf: shelfOn(network, pub, dayOf(Date.now()))?.root.hash ?? null, ...(person ? { pay: { ...(through === undefined ? {} : { through }), ...payView(network, person, referees(network)) } } : {}) });
+  const body = JSON.stringify({ ...lines, ...(q.get('held') === '0' ? { held: [] } : {}), ...(since === undefined ? {} : { since }), ...(short === undefined ? {} : { may: mayHave(a, pub, short) }), shelf: shelfOn(network, pub, dayOf(Date.now()))?.root.hash ?? null, ...(person ? { pay: { ...(through === undefined ? {} : { through }), ...payView(network, person, referees(network)) } } : {}) });
   res.writeHead(200, {
     ...json, 'Access-Control-Expose-Headers': 'x-referee, x-referee-sig', 'x-referee': me.pub, 'x-referee-sig': sign(myPayAnswerPayload(sig, hashHex(utf8ToBytes(body))), me.priv),
   });
@@ -598,6 +630,7 @@ export async function loadDayPay(): Promise<void> {
   for (const [n, [p], [closed, sigs]] of rows<[Array<[Hex, string, string]>, Array<[Hex, Hex]>]>('closed')) n.closed.set(Number(p), { rows: rowsFromWire(closed), sigs: new Map(sigs) });
   for (const [n, [person], i] of rows<Intake>('got')) n.got.set(person!, i);
   for (const [n, [holder], m] of rows<Missed>('missed')) n.missed.set(holder!, m);
+  for (const [n, , f] of rows<NonNullable<Net['full']>>('full')) n.full = f;
   for (const n of nets.values()) n.owners = ownersOf(n.lines);
 }
 /** When the relay stops. */

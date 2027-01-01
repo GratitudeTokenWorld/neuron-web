@@ -61,20 +61,20 @@ describe('G1 — on-demand account resolution', () => {
   it('derives relay HTTP bases from multiaddrs (dns → https, bare ip → PORT+2)', () => {
     expect(relayHttpBase('/dns4/neuronweb.org/tcp/443/wss/http-path/relay-ws/p2p/12D3KooW'))
       .toBe('https://neuronweb.org');
-    expect(relayHttpBase('/ip4/185.104.181.231/tcp/9090/ws/p2p/12D3KooW'))
-      .toBe('http://185.104.181.231:9092');
+    expect(relayHttpBase('/ip4/185.104.183.48/tcp/9090/ws/p2p/12D3KooW'))
+      .toBe('http://185.104.183.48:9092');
     expect(relayHttpBase(undefined)).toBe('');
     expect(relayHttpBase('/ip4/10.0.0.1/tcp/9091/p2p/12D3KooW')).toBe(''); // tcp, not ws
   });
 
   it('a TLS-fronted relay address maps back to its https base and its wss endpoint', async () => {
-    const addr = `${tlsRelayAddr('185-104-181-231.nip.io')}/p2p/12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8`;
-    expect(relayHttpBase(addr)).toBe('https://185-104-181-231.nip.io');
-    expect(peerRelayHttpBase(addr)).toBe('https://185-104-181-231.nip.io');
+    const addr = `${tlsRelayAddr('185-104-183-48.nip.io')}/p2p/12D3KooWMawuZnCVxwjmY16rUGf3rsrUxBvGmiMsXuViQQdsPTU3`;
+    expect(relayHttpBase(addr)).toBe('https://185-104-183-48.nip.io');
+    expect(peerRelayHttpBase(addr)).toBe('https://185-104-183-48.nip.io');
     // What the browser's websocket transport actually opens — the proxy routes
     // /relay-ws to the libp2p port and everything else to the HTTP API.
     const { multiaddrToUri } = await import('@multiformats/multiaddr-to-uri');
-    expect(multiaddrToUri(addr)).toBe('wss://185-104-181-231.nip.io/relay-ws');
+    expect(multiaddrToUri(addr)).toBe('wss://185-104-183-48.nip.io/relay-ws');
   });
 
   it('derives PEER HTTP bases from tcp multiaddrs, which the client helper refuses', () => {
@@ -82,12 +82,12 @@ describe('G1 — on-demand account resolution', () => {
     // archive fan-out, where every extra base is another request on every
     // lookup, so it ignores tcp addresses. Relays have the opposite need: their
     // peers ARE configured as tcp multiaddrs.
-    expect(peerRelayHttpBase('/ip4/185.104.181.58/tcp/9091/p2p/12D3KooW'))
-      .toBe('http://185.104.181.58:9092');
+    expect(peerRelayHttpBase('/ip4/185.104.181.231/tcp/9091/p2p/12D3KooW'))
+      .toBe('http://185.104.181.231:9092');
     expect(peerRelayHttpBase('/ip4/10.0.0.5/tcp/9091')).toBe('http://10.0.0.5:9092');
     // ws is two past, tcp is one past — both land on the same HTTP port.
-    expect(peerRelayHttpBase('/ip4/185.104.181.231/tcp/9090/ws/p2p/12D3KooW'))
-      .toBe('http://185.104.181.231:9092');
+    expect(peerRelayHttpBase('/ip4/185.104.183.48/tcp/9090/ws/p2p/12D3KooW'))
+      .toBe('http://185.104.183.48:9092');
     expect(peerRelayHttpBase('/p2p/12D3KooW')).toBe('');
     expect(peerRelayHttpBase(undefined)).toBe('');
     // And the client helper still refuses tcp, or every client would silently

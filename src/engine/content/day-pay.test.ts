@@ -5,7 +5,7 @@ import { COLLECT_PERIODS } from './escrow.js';
 import { signDayShelf } from './day-check.js';
 import { shelfRootOf } from './shelf-root.js';
 import {
-  addDay, agreedStorers, closedPayload, closeMonth, isShelfOf, MAX_LINES, parseLines, parseShelfPost, parseStatement, paySoFar, readyPay, shelfLines, signLines, signStatement, statementToWire,
+  addDay, agreedFull, agreedStorers, closedPayload, FULL_FROM_PEOPLE, fullOf, closeMonth, isShelfOf, MAX_LINES, parseLines, parseShelfPost, parseStatement, paySoFar, readyPay, shelfLines, signLines, signStatement, statementToWire,
   type DayStatement, type Devices, type HeldLine, type Month, type MyPay, type PaidHolder, type Storer,
 } from './day-pay.js';
 
@@ -94,6 +94,44 @@ describe('a day', () => {
     expect(burned).toBe(60n);
     expect(closedPayload(N, 3, rows)).not.toBe(closedPayload(N, 3, new Map([...rows].slice(1))));
     expect(closedPayload(N, 3, rows)).not.toBe(closedPayload(N, 4, rows));
+  });
+});
+
+describe('how full the network is', () => {
+  const GiB = 1024 ** 3, people = (n: number, kept: number, offered: number, from = 0) => Array.from({ length: n }, (_, i) => ({ person: `p${from + i}`, kept: kept * GiB, offered: offered * GiB }));
+  it('is how full the person in the middle is; below twenty people nobody can say', () => {
+    expect([fullOf([]), fullOf(people(FULL_FROM_PEOPLE - 1, 9, 10)), fullOf(people(FULL_FROM_PEOPLE, 9, 10))]).toEqual([undefined, undefined, 90]);
+    expect([fullOf([...people(21, 5, 10), ...people(10, 10, 10, 21)]), fullOf([...people(19, 5, 10), ...people(10, 10, 10, 21)])]).toEqual([50, 100]);   // by what each keeps
+    expect(fullOf(people(20, 12, 10))).toBe(100);
+  });
+  it('is not moved by offers of space nobody has, by many devices of one person, or by a person who keeps very much', () => {
+    const honest = people(40, 9, 10);
+    expect(fullOf([...honest, ...people(10, 1, 1e6, 40)])).toBe(90);
+    expect(fullOf([...honest, ...Array.from({ length: 500 }, () => ({ person: 'x', kept: 9 * GiB, offered: 1e4 * GiB }))])).toBe(90);
+    expect(fullOf(Array.from({ length: 500 }, () => ({ person: 'x', kept: GiB, offered: GiB })))).toBeUndefined();
+    expect(fullOf([...honest, ...people(1, 1e5, 1e6, 40)])).toBe(90);
+  });
+  it('counts nobody who keeps nothing, offers nothing or names no number', () => {
+    const bad = [[0, 10], [10, 0], [NaN, 10], [10, NaN], [Infinity, 10], [10, Infinity], [-1, 10]].map(([kept, offered], i) => ({ person: `b${i}`, kept: kept!, offered: offered! }));
+    expect(fullOf([...people(19, 9, 10), ...bad])).toBeUndefined();
+    expect(fullOf([...people(20, 9, 10), ...bad])).toBe(90);
+  });
+  it('is the least the referees state: one alone hides a shortage and never pretends one', () => {
+    const say = (...full: Array<number | undefined>) => agreedFull(full.map(f => ({ ...both([[], []])[0]!, full: f })));
+    expect([say(90, 70), say(70, 100, 90), say(90, undefined), say()]).toEqual([70, 70, undefined, undefined]);
+  });
+  it('is under the referee\'s signature, and a number of hundredths', () => {
+    const wire = statementToWire({ ...signStatement({ network: N, day: 5, holders: [], storers: [], failed: [], full: 90 }, R1) }) as DayStatement;
+    expect(parseStatement(wire, N, [R1.pub])?.full).toBe(90);
+    for (const full of [undefined, 0, 89, 101, -1, 1.5, '90', null]) expect(parseStatement({ ...wire, full: full as never }, N, [R1.pub])).toBeNull();
+    const none = signStatement({ network: N, day: 5, holders: [], storers: [], failed: [] }, R1);
+    expect(parseStatement(JSON.parse(JSON.stringify(statementToWire(none))), N, [R1.pub])).toEqual(none);
+    expect(parseStatement({ ...statementToWire(none) as DayStatement, full: 90 }, N, [R1.pub])).toBeNull();
+  });
+  it('changes nothing of what a day pays', () => {
+    const month = (full?: number) => { const m: Month = new Map(); addDay(m, both([[holder(H1)], [storer(A, 999n)]]).map(s => ({ ...s, ...(full === undefined ? {} : { full }) })), () => [{ owner: A.pub, bytes: 100 }]); return m; };
+    for (const full of [0, 75, 100]) expect(month(full)).toEqual(month());
+    expect(month(100).get(H1.pub)!.gross).toBe(99n);
   });
 });
 

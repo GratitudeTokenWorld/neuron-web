@@ -6,7 +6,16 @@
 import { hashHex, utf8ToBytes } from '../../engine/core/hash';
 import { myPayAnswerPayload, myPayPayload, parseMyPay, type LinesPost, type MyPay, type ShelfPost } from '../../engine/content/day-pay';
 import { verify } from '../../engine/core/keys';
-import type { OwnCheckTransport } from './own-check';
+
+/** One relay, by its address. Each resolves with what it said, or undefined. */
+export interface OwnCheckTransport {
+  relays(pub: string): Promise<readonly string[]>;
+  /** The referee that answers there. */
+  keyAt(relay: string): string | undefined;
+  ask(relay: string, q: { holder: string; ts: number; sig: string }): Promise<unknown>;
+  answer(relay: string, a: { holder: string; hash: string; sig: string }): Promise<unknown>;
+  prove(relay: string, holder: string, token: string, proof: Uint8Array): Promise<unknown>;
+}
 
 export interface PayRelaysDeps {
   /** Those the app was built with first: a referee's answer proves who gave it, not who passed it on. */
@@ -22,7 +31,12 @@ export class PayRelays implements OwnCheckTransport {
   private readonly at = new Map<string, string>();
   /** Referee → since when it has kept lines, as it last said. */
   private readonly kept = new Map<string, number | undefined>();
+  /** Account → of how many bytes it may have copies listed, while the relays take no more: the least any of them last said. */
+  private readonly may = new Map<string, number>();
   constructor(private readonly deps: PayRelaysDeps) {}
+
+  /** Undefined: no more than its lock says, as far as is known. */
+  mayKeep(pub: string): number | undefined { return this.may.get(pub); }
 
   /** Since when all of them have; undefined: one has not said. */
   linesSince(): number | undefined {
@@ -61,7 +75,10 @@ export class PayRelays implements OwnCheckTransport {
         this.kept.set(by, answer.since);
       } catch { /* not there now */ }
     }));
-    return referees.size > 0 && [...referees].every(r => got.has(r)) ? [...got.values()].map(g => g.answer) : undefined;
+    if (referees.size === 0 || ![...referees].every(r => got.has(r))) return undefined;
+    const said = [...got.values()].map(g => g.answer), may = said.flatMap(a => a.may ?? []);
+    if (may.length > 0) this.may.set(pub, Math.min(...may)); else this.may.delete(pub);   // only accounts whose keys are here
+    return said;
   }
 
   /** What it said, also to refuse. Undefined: nothing, or that it cannot say now. */

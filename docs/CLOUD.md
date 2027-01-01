@@ -3,9 +3,7 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2027-01-01, 03:08): no relay is running.** The three were deleted by the two-hour rule below; nothing was copied from them, they held
-only the probes' own records. The addresses, peerIds and attester keys baked into the code are theirs and lead nowhere now.
-To bring them back: *Rebuild checklist*, for three boxes, from `main`: new addresses and keys, a generation above 11.
+**State (2027-01-01): three relays are running** ([Relay boxes](#relay-boxes)), rebuilt from zero that morning on a fresh network, **generation 12**.
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
 (read-only `list`/`show` are fine). Creating these boxes and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01). They are deleted once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01).
 
@@ -89,7 +87,8 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**Deleted on 2027-01-01 at 03:08** (all three, last at `907e74a`, generation 11). What follows describes them as they were.
+**Rebuilt 2027-01-01** by the checklist below (@@VERIFIED@@). The three before them were deleted that night at 03:08 by the two-hour rule,
+last at `907e74a`, generation 11; they held only the probes' own records, and nothing was copied. Their story, for the record:
 
 Rebuilt 2026-12-28 by the checklist below, at `2add68b`, on a fresh network at generation 10; wiped to **generation 11** on 2026-12-29 with storage pay, same boxes and keys (DECISIONS). The pair
 before them, at generation 9, had been removed earlier the same day at Lucian's instruction; nothing was copied from it. Flavor
@@ -110,9 +109,9 @@ fresh identities and new IPs. Earlier boxes' addresses are in HISTORY.md → §1
 
 | Box | IPv4 | IPv6 | TLS hostname | peerId |
 |---|---|---|---|---|
-| `neuron-relay-1` | 185.104.181.231 | 2a06:1fc0:0:1::83e | `185-104-181-231.nip.io` | `12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8` |
-| `neuron-relay-2` | 185.104.181.58 | 2a06:1fc0:0:1::51a | `185-104-181-58.nip.io` | `12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS` |
-| `neuron-relay-3` | 185.104.183.48 | 2a06:1fc0:0:1::7a4 | `185-104-183-48.nip.io` | `12D3KooWQrCXdaKKnDi38QAm6YMnweBqFpEVSSLpop3ncXrCerQA` |
+| `neuron-relay-1` | 185.104.183.48 | 2a06:1fc0:0:1::326 | `185-104-183-48.nip.io` | `12D3KooWMawuZnCVxwjmY16rUGf3rsrUxBvGmiMsXuViQQdsPTU3` |
+| `neuron-relay-2` | 185.104.181.231 | 2a06:1fc0:0:1::23c | `185-104-181-231.nip.io` | `12D3KooWPsXCMBPtiaoJD6LGY3yHZZ1Dpdsf3ZzKCseRWqjYHZKu` |
+| `neuron-relay-3` | 185.104.181.53 | 2a06:1fc0:0:1::334 | `185-104-181-53.nip.io` | `12D3KooWJAfRc2Xh4gkfparoWwAFbEVUyRXzHGMrb1TP7W1dBVcL` |
 
 **TLS (since 2026-12-19).** Each box runs Caddy on 443 for its hostname:
 `https://<host>/…` → the HTTP API (9092, including the `/smoke-hub`
@@ -162,7 +161,8 @@ To run without them — a standalone stack, or while a box is down:
 From zero, ≈ 30 min, most of it waiting. Written for two boxes; for
 N, extend the name and IP lists and give each box's `PEER_RELAYS` every other
 box. Lucian authorised cheapest-box rebuilds; still confirm before creating.
-Run from the repo root in Git Bash unless marked PowerShell. Substitute the
+Run from the repo root in Git Bash unless marked PowerShell. Before the setup script runs, write the new generation (one above
+the last) into each box's `~/neuron-web/.relay-data/.relay-generation.json`. Substitute the
 IPs/peerIds you get.
 
    In Git Bash read consoles with `os.ps1`: `os.sh console log show` printed nothing (2026-12-26).
@@ -454,9 +454,9 @@ baked values for a dev stack without any edit (`E2E_RELAYS` for the specs).
 ### Baked attester keys
 
 Since D0 (2026-12-19) consensus trusts only the attester keys baked into
-`src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.181.231`)
-`03b8c52b…`, relay-2 (`185.104.181.58`) `03441c61…`, relay-3 (`185.104.183.48`)
-`0301d736…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
+`src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.183.48`)
+`03764568…`, relay-2 (`185.104.181.231`) `02055326…`, relay-3 (`185.104.181.53`)
+`0391ad9e…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
 `.relay-data/.relay-attester-key.json` and survives wipes, so a redeploy keeps
 it; a **rebuilt** box gets a new key. After a rebuild: read the new key from
 `curl https://<a-b-c-d>.nip.io/relay-info` (`attesterPub`) or the relay's startup log

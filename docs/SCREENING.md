@@ -972,6 +972,12 @@ built, not only after a change to the code in question, and let the forbidden fu
 Every device keeping its last fifth for repair looked like a network with a fifth in reserve. In the simulation it ended full: repair filled the old devices, new files took all that newcomers brought. **A limit that holds for each part
 says nothing of the whole; simulate the whole, with parts coming and going.**
 
+### 42. A price that follows a quantity pays whoever can move the quantity (2026-12-30)
+
+A fee that triples as the network fills looked like a cure for a shortage. A group that keeps a tenth of all files could have filled the network with its own and earned more on everybody else's than that cost. **Ask of every price that moves
+by itself: who gains when it moves, what does it cost them to move it, and at what size does that pay?** The same day: the relays were to refuse a storer's message over a new limit, whole, repairs included, and nobody had told the storer the limit.
+**A limit one party enforces is a fact the other needs.**
+
 ---
 
 ### 43. One store for two networks (2026-12-31)

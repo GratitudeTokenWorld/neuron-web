@@ -14,9 +14,9 @@ import { generateKeyPair, publicKeyFromPrivate } from './src/engine/core/keys';
  */
 const BOOTSTRAP_ADDRS = [
   ...(process.env.LOCAL_ONLY ? [] : [
-    '/dns4/185-104-181-231.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8',
-    '/dns4/185-104-181-58.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS',
-    '/dns4/185-104-183-48.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWQrCXdaKKnDi38QAm6YMnweBqFpEVSSLpop3ncXrCerQA',
+    '/dns4/185-104-183-48.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWMawuZnCVxwjmY16rUGf3rsrUxBvGmiMsXuViQQdsPTU3',
+    '/dns4/185-104-181-231.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWPsXCMBPtiaoJD6LGY3yHZZ1Dpdsf3ZzKCseRWqjYHZKu',
+    '/dns4/185-104-181-53.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWJAfRc2Xh4gkfparoWwAFbEVUyRXzHGMrb1TP7W1dBVcL',
   ]),
   ...(process.env.BOOTSTRAP_ADDRS || '').split(',').filter(Boolean),
 ];

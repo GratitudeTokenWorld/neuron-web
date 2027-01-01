@@ -79,7 +79,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-31): **4,137 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 349 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2027-01-01): **4,149 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 349 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -344,6 +344,7 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
 - Nothing is paid for a read and storage mints nothing: the storer's fee pays whoever keeps the files, per day two drawn checkers
   (below 20 people: the relays) passed. Paid is only what EVERY referee's statement names with the same person and shelf root.
   Pay is collected with a checkpoint written anyway; never add a block for it.
+- The fee does not rise when space is short (decided 2027-01-01): new files are refused, by the app (`upload-room.ts`) and, on their own count, by the relays (`noteFull`).
 - A block type with no rule of its own is refused (`checkLinkedBlock`, `isBlockType`): it could name any balance.
 
 **Storage** — the decided rules are in ARCHITECTURE §8 and DECISIONS.md; the ones
@@ -387,8 +388,7 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- **No relay runs since 2027-01-01, 03:08**: the three (generation 11) were deleted by the two-hour rule, and the baked addresses lead nowhere
-  until a rebuild (three boxes; CLOUD.md → *Rebuild checklist*). Each also serves the app at `https://<a-b-c-d>.nip.io`. Creating these and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01), and they are deleted
+- Three relays run since 2027-01-01 (generation 12; CLOUD.md → *Relay boxes*). Each also serves the app at `https://<a-b-c-d>.nip.io`. Creating these and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01), and they are deleted
   once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01);
   quorum and Shamir k are both 2, so a production client
   needs any **two** up to open an account, and two that hold the share to recover on a fresh device; clients

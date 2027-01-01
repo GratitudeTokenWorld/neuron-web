@@ -491,7 +491,7 @@ export class StorageManager extends EventEmitter {
     this.ownerLines = new OwnerLines({
       store, network: drawn.network, sign: drawn.sign,
       owners: () => [...this.localKeys.values()].map(k => engineKeysFromAppPrivate(k.priv)),
-      reservedOf: owner => { const l = storageLockOf(this.ledger.getAccountChain(owner))?.lock; return l ? paysFor(l, dayOf(Date.now())) : 0; },
+      reservedOf: owner => { const l = storageLockOf(this.ledger.getAccountChain(owner))?.lock; return Math.min(l ? paysFor(l, dayOf(Date.now())) : 0, this.payRelays.mayKeep(owner) ?? Infinity); },
       deviceId: getDeviceId,
       isOwn: (owner, cid) => this.files.isOwn(cid, owner),
       lastWithdrawal: () => this.files.lastWithdrawal(),
@@ -1648,7 +1648,7 @@ export class StorageManager extends EventEmitter {
   noRoomFor(owner: string, size: number, grows = size): string | undefined {
     const person = this.proofs.humanOf(owner);
     const keeps = person === undefined ? 0 : this.ledger.getStorageProviders().reduce((n, p) => n + (this.proofs.humanOf(p.pub) === person ? p.lastActualStoredBytes : 0), 0);
-    return whyNoRoom(this.offers(), size, { grows, stores: this.commits.localStoredBytes(owner), keeps });
+    return whyNoRoom(this.offers(), size, { grows, stores: this.commits.localStoredBytes(owner), keeps, may: this.payRelays.mayKeep(owner) });
   }
 
   /** The same, after asking who is there. */
