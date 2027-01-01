@@ -3,7 +3,9 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2027-01-01): three relays are running** ([Relay boxes](#relay-boxes)): two since 2026-12-28, the third since 2027-01-01.
+**State (2027-01-01, 03:08): no relay is running.** The three were deleted by the two-hour rule below; nothing was copied from them, they held
+only the probes' own records. The addresses, peerIds and attester keys baked into the code are theirs and lead nowhere now.
+To bring them back: *Rebuild checklist*, for three boxes, from `main`: new addresses and keys, a generation above 11.
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
 (read-only `list`/`show` are fine). Creating these boxes and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01). They are deleted once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01).
 
@@ -86,6 +88,8 @@ boots straight onto it and its interface carries the public address. If
 `server create --network public` errors, create the same spec in the panel.
 
 ## Relay boxes
+
+**Deleted on 2027-01-01 at 03:08** (all three, last at `907e74a`, generation 11). What follows describes them as they were.
 
 Rebuilt 2026-12-28 by the checklist below, at `2add68b`, on a fresh network at generation 10; wiped to **generation 11** on 2026-12-29 with storage pay, same boxes and keys (DECISIONS). The pair
 before them, at generation 9, had been removed earlier the same day at Lucian's instruction; nothing was copied from it. Flavor

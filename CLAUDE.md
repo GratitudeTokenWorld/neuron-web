@@ -387,8 +387,8 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- Three relays run (two since 2026-12-28, the third since 2027-01-01; generation 11; CLOUD.md → *Relay boxes*), each also serving the app at
-  `https://<a-b-c-d>.nip.io`. Creating these and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01), and they are deleted
+- **No relay runs since 2027-01-01, 03:08**: the three (generation 11) were deleted by the two-hour rule, and the baked addresses lead nowhere
+  until a rebuild (three boxes; CLOUD.md → *Rebuild checklist*). Each also serves the app at `https://<a-b-c-d>.nip.io`. Creating these and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01), and they are deleted
   once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01);
   quorum and Shamir k are both 2, so a production client
   needs any **two** up to open an account, and two that hold the share to recover on a fresh device; clients
