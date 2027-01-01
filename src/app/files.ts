@@ -37,7 +37,7 @@ export interface OwnFile {
 export interface PublishedFile extends OwnFile {
   name?: string;
   visibility: Visibility;
-  /** Holders it was sent to. Being sent is not being kept: {@link Files.waitUntilSafe}. */
+  /** Holders it was sent to; 0 without a warning: it is still being prepared, and goes out by itself. Being sent is not being kept: {@link Files.waitUntilSafe}. */
   sentTo: number;
   /** True if the account had this very file already: the same bytes, name, type and visibility are the same file. */
   again: boolean;

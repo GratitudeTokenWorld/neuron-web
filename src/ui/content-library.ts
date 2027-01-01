@@ -39,3 +39,6 @@ export function addToContentLibrary(record: ContentRecord): void {
 export function removeFromContentLibrary(cid: string): void {
   saveContentLibrary(loadContentLibrary().filter(r => r.cid !== cid));
 }
+
+/** A file that nobody was sent yet, and nothing went wrong (app/files.ts → sentTo). */
+export const SENDING = 'Being prepared and sent out. Keep this page open until enough people keep it.';

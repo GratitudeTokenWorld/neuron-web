@@ -2,6 +2,7 @@
  * Wire shapes and shared state types for the storage subsystem.
  */
 
+import type { HeldBefore } from './change-over';
 import type { HolderProof } from './holder-proofs';
 import type { SlicedFile } from './slice-files';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
@@ -154,6 +155,8 @@ export interface TrackedCid {
   listed?: { holders: string[]; standIns?: string[]; /** Of a file in slices: the numbers beside them. */ numbers?: number[]; at: number; shrunkAt?: number; toldAt?: number };
   /** Others keep it in slices, each holder another one (slice-files.ts). `additionalCids` stays what the file is made of. */
   slices?: SlicedFile;
+  /** It is changing over from whole copies to slices or back, and these hold it the old way (change-over.ts). Gone once a list names the new ones. */
+  was?: HeldBefore;
 }
 
 /** The blocks besides the root that every holder of the file has alike, so their answers about them can be compared. */

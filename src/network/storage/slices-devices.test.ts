@@ -6,6 +6,7 @@ import { HOUR, net, world, type World } from './test-world';
 import { holderListPayload, numbersIn, partsHash } from '../../engine/content/holder-list';
 import { verifyStorageMsg } from '../storage-signing';
 import { giveNumbers } from '../../engine/content/slice-plan';
+import { isChanging } from './change-over';
 import { isSliced, type SlicedFile, type SliceFiles } from './slice-files';
 import { runShelfChecks } from './shelf-checks';
 import { runDataChecks, type DataCheckDeps } from './data-checks';
@@ -140,6 +141,45 @@ describe('a file in slices', () => {
     await vi.waitFor(() => expect(live(w)).toBe(50), { timeout: 60_000, interval: 200 });
     expect(bring).toHaveBeenCalledTimes(2);                                   // once a part, for all eleven
     await vi.waitFor(async () => { await check(); expect(await here(parts)).toBe(0); }, { timeout: 20_000, interval: 50 });
+  }, 300_000);
+
+  it('an old file goes over to slices and back; its whole holders, and the list that names them, stay until the new form is complete', async () => {
+    const w = await world(67), { owner } = w, on = { steady: true };
+    await w.publish();
+    vi.setSystemTime(Date.now() + HOUR);
+    await w.owner.inner.retryUnconfirmedDistributions();
+    const whole = (await w.having()).map(d => d.pub).sort(), first = w.relay.lists.get(w.root)!, t = owner.inner.trackedCids.get(w.root)!;
+    expect(whole).toHaveLength(10);
+    Object.assign((owner.sm as unknown as { sliceFiles: SliceFiles }).sliceFiles, { wants: async () => on.steady });
+    Object.assign(owner.inner.intakes, { isSteady: () => on.steady });
+    const seen: number[] = [], publish = async () => {
+      if (!t.was) return;
+      seen.push((await w.having()).filter(d => whole.includes(d.pub)).length);
+      if (isChanging(t)) expect([await owner.inner.holderLists.publishDue(), owner.sm.isHandedOff(w.root)]).toEqual([0, true]);
+    };
+    const until = (done: () => boolean) => vi.waitFor(async () => { vi.setSystemTime(Date.now() + 60_000); await owner.inner.retryUnconfirmedDistributions(); await publish(); expect(done()).toBe(true); }, { timeout: 90_000, interval: 300 });
+    await until(() => isSliced(t) && live(w) === 50 && !isChanging(t));
+    expect(seen.length).toBeGreaterThan(1);
+    expect(Math.min(...seen)).toBe(10);
+    expect([...t.confirmedProviders].filter(p => whole.includes(p))).toEqual([]);
+    vi.setSystemTime(Date.now() + 25 * HOUR);
+    expect(await owner.inner.holderLists.publishDue()).toBe(1);
+    const second = w.relay.lists.get(w.root)!;
+    expect([first.slices, second.holders.length, t.was]).toEqual([undefined, 50, undefined]);
+    for (const p of whole) await vi.waitFor(async () => expect((await w.others.find(d => d.pub === p)!.store.getClaims(w.root))!.claims[0]!.list!.timestamp).toBe(second.timestamp), { timeout: 10_000 });
+
+    // Nobody is steady any more and twenty-four slices are left; the three stand-ins take theirs.
+    on.steady = false;
+    vi.setSystemTime(Date.now() + 8 * 24 * HOUR);
+    const gone = new Set([...t.confirmedProviders].slice(0, 26)), ledger = (owner.sm as unknown as { ledger: { isProviderLive(p: string): boolean } }).ledger;
+    vi.spyOn(ledger, 'isProviderLive').mockImplementation(p => !gone.has(p));
+    for (const p of gone) net.off.add(w.others.find(d => d.pub === p)!.addr);
+    for (const c of w.cids.slice(1)) await (owner.store as unknown as { blocks: LocalBlocks }).blocks.delete(c);
+    await until(() => !isSliced(t) && live(w) >= 10 && !isChanging(t));
+    vi.setSystemTime(Date.now() + 25 * HOUR);
+    expect(await owner.inner.holderLists.publishDue()).toBe(1);
+    expect(w.relay.lists.get(w.root)!.slices).toBeUndefined();
+    expect((await w.having()).length).toBeGreaterThanOrEqual(10);
   }, 300_000);
 
   it('with the owner away and ten slices lost, the first stand-in makes its own from ten others; the owner, back, counts it', async () => {

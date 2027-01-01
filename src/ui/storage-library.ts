@@ -3,7 +3,7 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { addToContentLibrary, loadContentLibrary, removeFromContentLibrary, saveContentLibrary } from './content-library';
+import { addToContentLibrary, loadContentLibrary, removeFromContentLibrary, saveContentLibrary, SENDING } from './content-library';
 import { $, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
@@ -53,7 +53,7 @@ export function wireStorageLibrary(): void {
     try {
       const { sentTo, warning } = await api.redistributeFile(cid, record.ownerPub);
       if (warning) toast(`Distribution: ${warning}`, 'error');
-      else toast(`Distributed to ${sentTo} provider(s)`, 'success');
+      else toast(sentTo === 0 ? SENDING : `Distributed to ${sentTo} provider(s)`, 'success');
     } catch (e) { toast(`Distribution: ${(e as Error).message}`, 'error'); }
     refreshStorage();
   };
@@ -102,7 +102,7 @@ export function wireStorageLibrary(): void {
       const mimeType = file.type || record.mimeType || 'application/octet-stream';
       const next = await api.replaceFile(cid, data, { owner: record.ownerPub, mimeType, name: record.name, visibility: record.encrypted ? 'private' : 'public' });
       if (next.warning) addLog(`Replace: ${next.warning}`, 'warn');
-      else addLog(`Content replaced, distributed to ${next.sentTo} provider(s)`, 'success');
+      else addLog(next.sentTo === 0 ? `Content replaced. ${SENDING}` : `Content replaced, distributed to ${next.sentTo} provider(s)`, 'success');
 
       removeFromContentLibrary(cid);
       addToContentLibrary({ ...record, cid: next.cid, sizeBytes: next.size, mimeType, timestamp: next.publishedAt });

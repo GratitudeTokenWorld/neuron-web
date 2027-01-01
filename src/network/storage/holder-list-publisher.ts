@@ -10,6 +10,7 @@
  * may have lost it (a cap, a rebuild) and lists expire (maxListAgeMs). No topic.
  */
 
+import { isChanging } from './change-over';
 import type { KeyPair } from '../../core/crypto';
 import type { FileIndexRecord } from '../libp2p-network';
 import { sharedParts, type TrackedCid } from './types';
@@ -50,7 +51,8 @@ export interface HolderListDeps {
   /** Up to `count` providers who could hold this file beside `taken`, the best first. */
   pickStandIns: (cid: string, tracked: TrackedCid, taken: readonly string[], count: number) => string[];
   /** Send the list to the holders it names; how many it had an address for. */
-  tell: (list: HolderList) => number;
+  /** `before`: who held it until now, and is to learn that it does not any more. */
+  tell: (list: HolderList, before: readonly string[]) => number;
   network: () => string;
   saveTracked: (cid: string, tracked: TrackedCid) => void;
 }
@@ -95,6 +97,7 @@ export class HolderListPublisher {
     if (!record || record.uploaderPub !== tracked.ownerPub || !this.deps.keysOf(tracked.ownerPub)) return undefined;
     const isPrivate = record.public !== true;   // fails closed: a record not marked public never reaches a relay
     if (!isPrivate && !this.transport) return undefined;
+    if (isChanging(tracked)) return undefined;   // the old list stands
     const numbers = tracked.slices?.numbers;
     const holders = chooseHolders(numbers ? [...tracked.confirmedProviders].filter(p => numbers.has(p)) : tracked.confirmedProviders, p => this.deps.isLive(p, now), numbers && SLICES_MAX);
     // Announced again: the old list no longer counts beside the newer record, so nothing is kept back.
@@ -102,7 +105,7 @@ export class HolderListPublisher {
     // A set that shrank waits one lease: repair drops lapsed holders before it has replaced
     // them, and an owner back from an absence would swap ten good names for one. Not one
     // half renewed: its missing names were replaced, so the old ones are the bad ones.
-    if (listed) {
+    if (listed && !tracked.was) {
       const fresh = holders.filter(p => !listed.holders.includes(p)).length;
       if (holders.length < listed.holders.length && fresh * 2 < listed.holders.length) {
         if (listed.shrunkAt === undefined || listed.shrunkAt > now) this.noteShrunk(cid, tracked, now);
@@ -165,13 +168,14 @@ export class HolderListPublisher {
     if (this.deps.tracked.get(cid) !== tracked) { this.triedAt.delete(cid); return relays > 0; }
     const toldAt = tracked.listed?.toldAt;
     const tell = (isPrivate || relays > 0) && (changed || toldAt === undefined || now - toldAt >= listTellMs());
-    const told = tell ? this.deps.tell(list) : 0;
+    const told = tell ? this.deps.tell(list, tracked.was ? [...tracked.was.holders, ...tracked.was.standIns].filter(p => !holders.includes(p)) : []) : 0;
     if (relays + told === 0) {
       console.log(`[StorageManager] Holder list for ${cid.slice(0, 16)}… taken by no ${isPrivate ? 'holder' : 'relay'} — retrying in ${LIST_RETRY_MS / 1000} s`);
       return false;
     }
     this.triedAt.delete(cid);
     tracked.listed = { holders, standIns, ...(numbers ? { numbers } : {}), at: timestamp, toldAt: told > 0 ? now : toldAt };
+    tracked.was = undefined;
     // So one that took the file over in the owner's absence may be counted (storage-manager.ts → selectProviders).
     noteAssigned(tracked.assigned ??= new Set(), standIns, tracked.confirmedProviders, s && MAX_SLICE_HOLDERS);
     this.deps.saveTracked(cid, tracked);

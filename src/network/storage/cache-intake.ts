@@ -576,7 +576,7 @@ export class CacheIntake {
           + `No receipt sent; will retry.`);
         return false;
       }
-      if (slices.size > 0) await this.dropOthers(allCids, owner);
+      if (!spare) await this.dropOthers(allCids, owner);
       const latencyMs = Date.now() - start;
       const why = await confirmCustody(this.deps, allCids, req.uploaderPub,
         { pub: myProviderPub, keys: localKeys.get(myProviderPub) }, latencyMs, entry.replyAddr, spare);

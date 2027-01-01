@@ -104,6 +104,7 @@ import { GossipObservations } from './storage/gossip-observations';
 import { WithdrawalClock } from './storage/withdrawal-clock';
 import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
 import { isSliced, MAX_SLICE_HOLDERS, SliceFiles, slicedFromRecord, slicedRecord, type SlicedFile } from './storage/slice-files';
+import { BACK_AT, ChangeOver, isChanging } from './storage/change-over';
 import { SLICE_LIST_PARTS } from './smoke/slice-list';
 import type { SliceRef } from './smoke/slice-source';
 import { SLICES_SAFE } from '../engine/content/slice-plan';
@@ -230,6 +231,7 @@ export class StorageManager extends EventEmitter {
   /** ⚠ Stays false until the storage fee counts what is really kept (docs/research/2027-01-01/pieces.md §10, step 8). Set by tests. */
   private slicesOn = false;
   private readonly sliceFiles: SliceFiles;
+  private readonly changeOver: ChangeOver;
 
   /** Holders a receipt named, queued for this owner's own probe (nominations.ts, D7). */
   private readonly nominations: Nominations;
@@ -379,7 +381,7 @@ export class StorageManager extends EventEmitter {
       saveTracked: (cid, tracked) => this.saveTracked(cid, tracked),
       pickStandIns: (cid, tracked, taken, count) =>
         this.selectProviders(count, taken, this.dropped.of(cid), [...tracked.assigned ?? []]).map(p => p.pub).filter(p => !tracked.slices || this.intakes.isSteady(p)),
-      tell: list => this.deliver('list', list, list.holders).length,
+      tell: (list, before) => this.deliver('list', list, [...list.holders, ...before]).length,
     });
     const ownWriteGate = () => this.ownWriteGate;
     this.commits = new StorageCommits({
@@ -532,6 +534,10 @@ export class StorageManager extends EventEmitter {
     this.ownCheck = new OwnCheck({ ...drawn, shelf: this.dayShelf, relays: this.payRelays });
     this.freeCheck = new OwnCheck({ ...drawn, shelf: this.freeShelf, relays: this.payRelays, kind: 'free' });
     this.sliceFiles = new SliceFiles({ store, on: () => this.slicesOn, steadyPeople: () => this.intakes.steadyPeople() });
+    this.changeOver = new ChangeOver({
+      tracked: this.trackedCids, slices: this.sliceFiles, store,
+      changed: (cid, t) => { this.releasedCids.delete(cid); this.track(cid, t); t.lastDistributed = 0; this.cidStuckCount.delete(cid); this.saveTracked(cid, t); if (this.started) this.repairSoon(); },
+    });
     this.ownPieces = new OwnPieces(store, (owner, cid, from) => this.readOwnBlocks(owner, cid, from));
     this.ownerLines = new OwnerLines({
       store, network: drawn.network, sign: drawn.sign,
@@ -1123,6 +1129,7 @@ export class StorageManager extends EventEmitter {
         listed: rec.listed,
         proofs: rec.proofs,
         slices: slicedFromRecord(rec.slices),
+        was: rec.was,
       });
       for (const pub of rec.confirmedProviders) if (rec.proofs?.[pub]) this.proofs.restore(pub, rec.proofs[pub]);
     }
@@ -1242,6 +1249,7 @@ export class StorageManager extends EventEmitter {
     this.listed.clear();
     this.watch.clear();
     this.standIn.clear();
+    this.changeOver.clear();
     this.lists.clear();
     this.signals.clear();
     this.withdrawalClock.clear();
@@ -1350,6 +1358,7 @@ export class StorageManager extends EventEmitter {
       listed: tracked.listed,
       proofs: tracked.proofs,
       slices: slicedRecord(tracked.slices),
+      was: tracked.was,
     });
   }
 
@@ -1657,7 +1666,7 @@ export class StorageManager extends EventEmitter {
   /** Every holder this owner knows for `cid`: counted or merely assigned. */
   private holdersOf(cid: string): string[] {
     const t = this.ownTrackedOf(cid);
-    return t ? [...t.confirmedProviders, ...(t.assigned ?? [])] : [];
+    return t ? [...t.confirmedProviders, ...(t.assigned ?? []), ...(t.was?.holders ?? [])] : [];
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────
@@ -1823,6 +1832,7 @@ export class StorageManager extends EventEmitter {
       const live = this.liveHolderCount(tracked.confirmedProviders, now);
 
       if (live >= target) {
+        if (this.localKeys.has(tracked.ownerPub) && this.changeOver.may(cid, now) && await this.sliceFiles.wants(tracked.additionalCids, this.files.index.get(cid)?.sizeBytes)) void this.changeOver.start(cid, tracked);
         // Demand fell: release the surplus (custody.ts → `planRepair.release`),
         // never below REDUNDANCY_TARGET. Release deletes nothing — the holder
         // keeps an uncounted spare, so re-leasing usually costs no transfer.
@@ -1857,7 +1867,7 @@ export class StorageManager extends EventEmitter {
       // `planRepair` drops lapsed holders (or the set grows without bound) and
       // picks what the shortfall needs. Select ONCE — it is randomised, so a
       // second call would offer a different set than the plan names.
-      const offered = keys ? this.selectProviders(target, tracked.confirmedProviders, this.dropped.of(cid, now), tracked.listed?.standIns) : [];
+      const offered = keys ? this.selectProviders(target, tracked.confirmedProviders, new Set([...this.dropped.of(cid, now), ...tracked.was?.holders ?? []]), tracked.listed?.standIns) : [];
       const plan = planRepair({
         holders: tracked.confirmedProviders,
         isLive: pub => this.ledger.isProviderLive(pub, now),
@@ -1927,21 +1937,24 @@ export class StorageManager extends EventEmitter {
   private async repairSlices(cid: string, t: TrackedCid & { slices: SlicedFile }, now: number): Promise<void> {
     const isLive = (pub: string) => this.ledger.isProviderLive(pub, now), domainOf = this.domains.domainOf(), live = this.liveOf(t, now);
     if (live >= SLICES_AIM && !t.slices.placed) { t.slices.placed = true; this.saveTracked(cid, t); }
-    if (!this.sliceFiles.isShort(t.slices, live)) return;
+    if (!this.sliceFiles.isShort(t.slices, live) || this.changeOver.giveUp(cid, t, now)) return;
     const rounds = this.cidStuckCount.get(cid) ?? 0;
     if (now - t.lastDistributed < Math.min(25_000 * 2 ** rounds, 5 * 60_000) || this.pushing >= MAX_REPAIR_PUSHES) return;
 
     // Only who is on most of the time: with others, lost ones would be made again all day (sim/slices-network.ts).
     const keys = this.localKeys.get(t.ownerPub), pending = new Set(this.sliceFiles.pending(t, rounds)), fit = (pub: string) => pending.has(pub) || this.intakes.isSteady(pub);
+    // Nor who has the whole file, until fifty have a slice: taking one, it would let the file go.
+    const before = new Set(isChanging(t) ? t.was!.holders : []);
     // And who has just gone: in the hours after a start everybody else is taken for live.
     const last = new Set([...this.dropped.of(cid, now), ...[...t.confirmedProviders].filter(p => !isLive(p)), ...this.ledger.getStorageProviders().map(p => p.pub).filter(p => !fit(p))]);
-    const offered = keys ? this.selectProviders(SLICES_AIM - live, t.confirmedProviders, last, [...pending]).filter(p => fit(p.pub)) : [];
+    const offered = keys ? this.selectProviders(SLICES_AIM - live, t.confirmedProviders, last, [...pending]).filter(p => fit(p.pub) && !before.has(p.pub)) : [];
     const plan = this.sliceFiles.plan(t, offered.map(p => p.pub), isLive, domainOf);
     for (const gone of plan.drop) t.confirmedProviders.delete(gone);
     if (plan.drop.length > 0) {
       console.log(`[StorageManager] Lease lapsed for ${plan.drop.length} holder(s) of ${cid.slice(0, 16)}… — ${plan.live} slice(s) left`);
       this.saveTracked(cid, t);
     }
+    if (keys && plan.add.length === 0 && live <= BACK_AT && !isChanging(t)) void this.changeOver.start(cid, t);
     if (!keys || plan.add.length === 0) return;
 
     t.lastDistributed = now;
@@ -2111,6 +2124,7 @@ export class StorageManager extends EventEmitter {
   isHandedOff(cid: string): boolean {
     const tracked = this.trackedCids.get(cid);
     if (!tracked) return false;
+    if (isChanging(tracked)) return true;                // those who had it have it still
     return this.liveOf(tracked) >= (tracked.slices ? SLICES_SAFE : MIN_REPLICAS);
   }
 
@@ -2148,7 +2162,7 @@ export class StorageManager extends EventEmitter {
     if (!tracked) return;
     if (!this.localKeys.has(tracked.ownerPub)) return;   // not ours to release
     if (this.releasedCids.has(cid)) return;
-    if (tracked.slices) return;                          // letPartsGo
+    if (tracked.slices || isChanging(tracked)) return;   // letPartsGo, change-over.ts
 
     // Cheap gate first: proving costs one fetch per holder.
     const live = this.liveHolderCount(tracked.confirmedProviders);

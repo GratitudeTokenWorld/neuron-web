@@ -44,10 +44,10 @@ export class SliceFiles {
 
   constructor(private readonly deps: SliceFilesDeps) {}
 
-  /** Should a new file with these parts be kept in slices? */
-  async wants(parts: readonly string[]): Promise<boolean> {
+  /** Should a file with these parts be kept in slices? `fileBytes`: for one that is not here. */
+  async wants(parts: readonly string[], fileBytes = 0): Promise<boolean> {
     if (!this.deps.on() || parts.length === 0 || this.deps.steadyPeople() < STEADY_PEOPLE) return false;
-    return (await this.deps.store.blockSize(parts[0]!).catch(() => undefined) ?? 0) >= SLICED_FROM_BYTES;
+    return (await this.deps.store.blockSize(parts[0]!).catch(() => undefined) ?? fileBytes) >= SLICED_FROM_BYTES;
   }
 
   /** Names the slices of a file that is here whole: seconds for each part. Once at a time for a file. False: not all of it is here. */

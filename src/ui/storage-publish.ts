@@ -4,7 +4,7 @@
  * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { NeuronError } from '../api/neuronchain-api';
-import { addToContentLibrary } from './content-library';
+import { addToContentLibrary, SENDING } from './content-library';
 import { $, cpBtn, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { api, appState, isRunning } from './state';
@@ -182,9 +182,9 @@ export function wireStoreContent(): void {
       const visLabel = isEncrypted ? 'private' : 'public';
       const distInfo = warning
         ? `<span style="color:var(--warning);font-size:11px;">⚠ ${escHtml(warning)}</span>`
-        : `<span style="color:var(--success);font-size:11px;">✓ Sent to ${sentTo} provider(s)</span>`;
+        : `<span style="color:var(--success);font-size:11px;">✓ ${sentTo === 0 ? SENDING : `Sent to ${sentTo} provider(s)`}</span>`;
       if (warning) addLog(`Storage distribution: ${warning}`, 'warn');
-      else addLog(`Content distributed to ${sentTo} provider(s)`, 'success');
+      else addLog(sentTo === 0 ? SENDING : `Content distributed to ${sentTo} provider(s)`, 'success');
 
       const resultEl = $('#storageCidResult');
       resultEl.style.display = 'block';

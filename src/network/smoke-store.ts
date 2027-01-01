@@ -1383,11 +1383,10 @@ export class SmokeStore {
     has: root => this.hasLocalBlock(root),
   });
 
-  /** A part of an own file others keep in slices, from ten of them, and kept here as before. Undefined: not to be had now. */
-  async bringBack(root: string, cid: string, index: number, timeoutMs: number): Promise<Uint8Array | undefined> {
-    const made = await this.sliceReads.part(root, cid, index, this.readObserver?.slicesOf?.(root) ?? [], timeoutMs);
-    if (made) await this.put(cid, made.data);
-    return made?.data;
+  /** A part of an own file, or its root (no `index`), that only others have, whole or in slices: read, and kept here as before. Undefined: not to be had now. */
+  async bringBack(root: string, cid: string, index: number | undefined, timeoutMs: number): Promise<Uint8Array | undefined> {
+    const data = await this.readBlock(cid, { root, part: index }, timeoutMs).catch(() => undefined);
+    return data && await this.hasLocalBlock(cid) ? data : undefined;
   }
 
   /** Bytes of a block held here; undefined when it is not. */

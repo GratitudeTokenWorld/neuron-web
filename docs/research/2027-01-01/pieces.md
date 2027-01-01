@@ -307,15 +307,19 @@ fifty people a number each, asks a new holder for one of its own slices before i
 - **The owner lets its whole copy go** (`storage-manager.ts` → `letPartsGo`) once it was given out to fifty and 41 people have shown their slices in one hourly question, and keeps the root and the lists. For a new holder it puts a part together
   again, keeps it until the holder has shown its slice, and lets it go. It does so for a number it has just given to somebody, and for no other, or anybody could have it fetch its files all day.
 
+**9, changing over** (`storage/change-over.ts`): an old file goes over when 80 people are steady, one file at a time, and back to whole copies when thirty slices or fewer are left and nobody can take more. The owner fetches what it has let go. The old list
+stands until fifty have a slice, or ten a whole copy: readers go by it, the old holders look after the file if the owner leaves half-way, and none of them is given a slice before that. Then the new list goes to them too, and what they have becomes a spare.
+If fifty do not take one within a day, the file stays as it was for a week.
+
 Tested between 56 whole devices and two relays' own code
 (`slices-devices.test.ts`, `relay/day-pay-devices.test.ts`), not in a browser.
+
 
 **Still wrong while the switch is off**, to be done before it goes on:
 
 - Each stand-in reads a whole file for a tenth of it. One that made ten slices and passed nine on would cost the network a fifth (DERIVED). Only while an owner is away.
 - A holder asks 200 devices in an hour. With many files at many people it comes to each file about every ten days (DERIVED, 10 GB of files of 100 MB), and who only falls silent is noticed after three questions: a month. Who says "not here" counts at once.
 - A second device of the account cannot give lines for what the first one placed in slices: after a deletion it would take them off the line (`owner-lines.ts` → `afterDeletion`). The holder has the owner's signed list and could show it.
-- The app says "sent to 0 providers" while the slices are being named, which takes a laptop 3 s for 8 MB, and does not say that it must stay open.
 - One message holds 64 KB, so a request for a file over some 8 GB would not be sent.
 
 **The slice list is open** because a stand-in must make slices of a private file while its owner is away, and cannot read the manifest. It says how large the file is and nothing else, which the holders know anyway.
