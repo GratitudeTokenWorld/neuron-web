@@ -2651,6 +2651,19 @@ a turned face too dark to find at either size is a miss,
 on purpose (DECISIONS 2026-12-26). A face that disappears while it turns gets the
 cue "Turn back a little" (`core/face/cues.ts`); how far it must turn and how long it
 may be missing are unchanged.
+**During setup the same break starts setup over** instead of ending the check (2027-01-01): nothing
+is proven yet, so it costs the person the steps. A new calibrator is made and the sweep descriptors,
+open-eye patches and 3D points are dropped, because whoever comes back may be someone else; the
+absence is read before the returning face is marked as seen. The 6 s ceiling, the first-face limit, the
+60 s deadline and the still-picture stop remain hard ends, and from the first action on a lost face ends the check.
+*The head turn* (2027-01-01): the eyes sit in front of the neck's axis, so a turn moves the face sideways by
+itself, more the larger the face and the turn. `turn()` allows that movement (`TURN_DRIFT_GAIN`), in the turn's own
+direction only, from where the face was while facing forward; `rotationDominates` still measures from setup's place.
+The checker replays the same rule, so **relays must be updated together**: one on the old rule refuses an honest turn
+judged by one on the new.
+*The head in 3D, logged only* (`src/core/face/pose3d.ts`): a head fitted to the landmarks gives the turn in degrees
+and the depth no flat thing could show. Every `[Judge]` line of a session carries it as `pose=[…]`; nothing is accepted
+or refused on it, a fault in it cannot change a result, and the points live only as long as the session.
 Setup framing (`calibration.ts`): start at frac ≤ 0.30 with ≥ 0.15 eye spans
 between the face outline and the frame edge, the "back" leg ends ≤ 0.30, and
 "closer" is never cued past 0.42 (`DETECT_MAX_FRAC`) or with the outline cut off

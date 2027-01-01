@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { generateKeyPair } from '../../src/engine/core/keys.js';
 import { drawSpotCheck, receiptProblem, signReceipt, verifyReceipt, type JudgeReceipt, type SpotDraw } from '../../src/core/judge-protocol.js';
-import { judgeSession, challengeOrder, newSessionStats, failureLine, FALLBACK_INPUT, STATIC_RUN, type JudgedSession, type SessionStats } from './session.js';
-import { FACE_ABSENCE_LIMIT_FRAMES, FACE_ABSENCE_LIMIT_MS } from '../../src/core/face/presence.js';
+import { Judge, judgeSession, challengeOrder, newSessionStats, failureLine, measuredText, poseStage, FALLBACK_INPUT, STATIC_RUN, type JudgedSession, type SessionStats } from './session.js';
+import { FACE_ABSENCE_CEILING_MS, FACE_ABSENCE_LIMIT_FRAMES, FACE_ABSENCE_LIMIT_MS, newFramePresenceGuard } from '../../src/core/face/presence.js';
+import { PoseLog } from '../../src/core/face/pose3d.js';
 import type { Detection } from './analyzer.js';
 import { runSpotCheck } from './spot.js';
 import { sha256Hex, type FrameSource } from './frames.js';
@@ -35,6 +36,7 @@ function receiptFor(s: JudgedSession, over: Partial<JudgeReceipt> = {}): JudgeRe
   }, judgeKey.priv);
 }
 
+const compare = (a: number[], b: number[]) => Math.hypot(...a.map((v, i) => v - b[i]!));
 const ACTION_GUIDES = new Set<string>(['smile', 'mouth', 'brow', 'eyes', 'turn']);
 const uploads = (person: ScriptedPerson, draw: SpotDraw) => new Map(draw.indices.map(i => [i, person.used[i]!]));
 
@@ -406,7 +408,7 @@ describe('at the relay frame rate (T1 2026-12-20: every real-camera session fail
     const { r, stats } = await run(src, new RelayRateAnalyzer());
     expect(r).toEqual({ failure: { kind: 'presence' } });
     const line = failureLine((r as { failure: { kind: 'presence' } }).failure, stats);
-    expect(line).toMatch(/^presence stage=action:[a-z-]+ passed=[a-z,-]+ frames=\d+ faces=\d+ noface=\d+ multi=0 undecodable=0 stalls=0 fallback=\d+ turnback=\d+ framegap=\d+ms size=640x480 luma=\d+ frac=0\.\d{3}\/max0\.\d{3} eyes=\[[^\]]+\] \| /);
+    expect(line).toMatch(/^presence stage=action:[a-z-]+ passed=[a-z,-]+ frames=\d+ faces=\d+ noface=\d+ multi=0 undecodable=0 stalls=0 fallback=\d+ turnback=\d+ framegap=\d+ms size=640x480 luma=\d+ frac=0\.\d{3}\/max0\.\d{3} eyes=\[[^\]]+\] pose=\[[^\]]+\] restarts=0 \| /);
     expect(line).toMatch(new RegExp(`missrun=${FACE_ABSENCE_LIMIT_FRAMES}f .*openGap=\\d+ms limit=1000ms\\+10f ceiling=6000ms elapsed=\\d+ms lost$`));
     // Counts and times only.
     expect(line).not.toMatch(/descriptor|\[-?0\.\d+,/);
@@ -447,6 +449,183 @@ describe('turning so far that the face disappears (2026-12-26: "out of view" on 
     expect(r).toEqual({ failure: { kind: 'presence' } });
     expect(stats.presence).toMatch(new RegExp(`missrun=${FACE_ABSENCE_LIMIT_FRAMES}f`));
   }, 240_000);
+});
+
+describe('a face lost during setup starts setup over', () => {
+  type Change = (pose: Pose, n: number) => Pose;
+  /** A whole session on a fake clock. `change` edits the n-th frame after `when()` first holds. */
+  async function session(when: (cue: { legs: number; label: string }) => boolean, change: Change, o: { ms?: number; det?: FakeAnalyzer } = {}) {
+    vi.useFakeTimers();
+    try {
+      const person = new ScriptedPerson(), stats = newSessionStats(), sent: Uint8Array[] = [], began = Date.now();
+      let n = -1, legs = 0, lostAt = -1, endedAt = -1;
+      const src: FrameSource = {
+        get closed() { return person.closed; },
+        next: async () => {
+          const f = await person.next();
+          if (!f) return f;
+          if (n >= 0) n++;
+          const bytes = n > 0 ? frameOf(change(poseOfBytes(f.bytes)!, n)) : f.bytes;
+          if (n === 1) lostAt = sent.length;
+          sent.push(bytes);
+          return { bytes, seq: f.seq };
+        },
+      };
+      const run = judgeSession(o.det ?? new FakeAnalyzer(), src, {
+        cue: c => {
+          if (c.guide === 'depth' && c.state === 'ok') legs++;
+          if (n < 0 && when({ legs, label: c.label })) n = 0;
+          person.onCue(c);
+        },
+        steps: () => {},
+      }, challengeOrder(), stats).then(r => { endedAt = Date.now() - began; return r; });
+      await vi.advanceTimersByTimeAsync(o.ms ?? 240_000);
+      return { r: await run, stats, sent, lostAt, endedAt };
+    } finally { vi.useRealTimers(); }
+  }
+  const midSweep = (c: { legs: number }) => c.legs >= 2;
+  /** ~1.7 s at this analyser's pace: past FACE_ABSENCE_LIMIT_MS and FACE_ABSENCE_LIMIT_FRAMES, inside the ceiling. */
+  const AWAY = 20;
+  const ok = (x: { r: Awaited<ReturnType<typeof judgeSession>>; stats: SessionStats }): JudgedSession => {
+    if ('failure' in x.r) throw new Error(failureLine(x.r.failure, x.stats));
+    return x.r;
+  };
+
+  it('costs the person the steps, not the check: one restart however many frames were missed, and it passes', async () => {
+    const x = await session(midSweep, (p, n) => (n <= AWAY ? { ...p, faces: 0 } : p));
+    const s = ok(x);
+    expect(x.stats.restarts).toBe(1);
+    expect(x.stats.presence).not.toMatch(/ lost$/);
+    // Every leg and baseline frame is from after the absence, and a checker agrees with the receipt.
+    expect(Math.min(...s.segments.legs, ...s.segments.baseline)).toBeGreaterThan(x.lostAt + AWAY - 1);
+    const draw = drawSpotCheck(s.segments, fixed([0, 0, 1, 2]))!;
+    expect(await runSpotCheck(new FakeAnalyzer(), receiptFor(s), draw, new Map(draw.indices.map(i => [i, x.sent[i]!])))).toMatchObject({ ok: true });
+  });
+
+  it('a shorter absence changes nothing', async () => {
+    const x = await session(midSweep, (p, n) => (n < FACE_ABSENCE_LIMIT_FRAMES ? { ...p, faces: 0 } : p));
+    ok(x);
+    expect(x.stats.restarts).toBe(0);
+  });
+
+  it('whoever comes back does all of it: nothing of the first person counts', async () => {
+    const x = await session(midSweep, (p, n) => (n <= AWAY ? { ...p, faces: 0 } : { ...p, who: 2 }));
+    const s = ok(x);
+    expect(s.segments.legs).toHaveLength(4);
+    expect(s.segments.legs.every(i => i >= x.lostAt + AWAY)).toBe(true);
+    expect(compare(s.descriptors[0]!, descriptorOf(2))).toBeLessThan(0.01);
+  });
+
+  it('a real head does the distance steps, then a picture takes its place: the picture must do them itself and cannot', async () => {
+    const x = await session(c => c.legs >= 3, (p, n) => (n <= AWAY ? { ...p, faces: 0 } : { ...p, who: 2, depth: false }));
+    expect(x.r).toEqual({ failure: { kind: 'setup', reason: 'timeout' } });
+    expect(x.stats.restarts).toBe(1);
+  });
+
+  it('the absence is measured before the returning face is marked as seen: two faces for a while, then someone else alone', async () => {
+    const x = await session(midSweep, (p, n) => (n <= AWAY ? { ...p, faces: 2 } : { ...p, who: 2 }));
+    const s = ok(x);
+    expect(x.stats.restarts).toBe(1);
+    expect(s.segments.legs.every(i => i >= x.lostAt + AWAY)).toBe(true);
+  });
+
+  it('someone who does not come back ends it at the ceiling, not at 60 s', async () => {
+    const x = await session(midSweep, p => ({ ...p, faces: 0 }));
+    expect(x.r).toEqual({ failure: { kind: 'presence' } });
+    expect(x.stats.restarts).toBe(1);
+    expect(x.stats.presence).toMatch(/ lost$/);
+    const open = Number(x.stats.presence.match(/openGap=(\d+)ms/)![1]);
+    expect(open).toBeGreaterThan(FACE_ABSENCE_CEILING_MS);
+    expect(open).toBeLessThan(FACE_ABSENCE_CEILING_MS + 500);
+  });
+
+  it('a stream that stops ends at the ceiling too', async () => {
+    vi.useFakeTimers();
+    try {
+      const began = Date.now(), stats = newSessionStats();
+      let n = 0, endedAt = -1;
+      const src: FrameSource = { closed: false, next: async ms => {
+        if (n++ < 5) return { bytes: frameOf(REST), seq: n };
+        await new Promise(r => setTimeout(r, ms));
+        return null;
+      } };
+      const run = judgeSession(new FakeAnalyzer(), src, { cue: () => {}, steps: () => {} }, ['smile'], stats).then(r => { endedAt = Date.now() - began; return r; });
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(await run).toEqual({ failure: { kind: 'presence', reason: 'stalled' } });
+      expect(endedAt).toBeLessThan(FACE_ABSENCE_CEILING_MS + 2000);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('coming and going does not buy more than the 60 s setup has', async () => {
+    const x = await session(c => c.label === 'Hold still', (p, n) => (n % 30 < AWAY ? { ...p, faces: 0 } : p));
+    expect(x.r).toEqual({ failure: { kind: 'setup', reason: 'timeout' } });
+    expect(x.stats.restarts).toBeGreaterThan(5);
+    expect(x.endedAt).toBeGreaterThanOrEqual(60_000);
+    expect(x.endedAt).toBeLessThan(62_000);
+  });
+
+  it('lost at the baseline: the sweep descriptors, the open-eye patches and the 3D points are all dropped', async () => {
+    vi.useFakeTimers();
+    try {
+      const person = new ScriptedPerson(), stats = newSessionStats(), guard = newFramePresenceGuard(), pose = new PoseLog();
+      let held = { legs: 0, eyes: 0, points: 0 }, after = held, n = 0, stop = false;
+      const look = () => {
+        const j = judge as unknown as { legDescriptors: unknown[]; openEyes: unknown[]; pose: { seen: unknown[] } };
+        return { legs: j.legDescriptors.length, eyes: j.openEyes.length, points: j.pose.seen.length };
+      };
+      const src: FrameSource = {
+        get closed() { return stop; },
+        next: async () => {
+          const f = await person.next();
+          if (stats.stage === 'setup:baseline' && ++n > 3) { if (n === 4) held = look(); return { bytes: frameOf({ ...REST, faces: 0 }), seq: 0 }; }
+          if (stats.restarts) { after = look(); stop = true; }
+          return f;
+        },
+      };
+      const judge = new Judge(new FakeAnalyzer(), src, { cue: c => person.onCue(c), steps: () => {} }, stats, guard, pose);
+      const run = judge.calibrate(guard);
+      await vi.advanceTimersByTimeAsync(70_000);
+      await run;
+      expect(held.legs).toBe(4);
+      expect(held.eyes).toBeGreaterThan(0);
+      expect(held.points).toBeGreaterThan(0);
+      expect(stats.restarts).toBe(1);
+      expect(after).toEqual({ legs: 0, eyes: 0, points: 0 });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('once the actions have begun a lost face ends the check, as ever', async () => {
+    const x = await session(c => ['Smile', 'Open your mouth', 'Raise your eyebrows', 'Close your eyes'].some(l => c.label.startsWith(l)) || /^(Look|Turn)/.test(c.label),
+      (p, n) => (n <= AWAY ? { ...p, faces: 0 } : p));
+    expect(x.r).toEqual({ failure: { kind: 'presence' } });
+    expect(x.stats.restarts).toBe(0);
+  });
+
+  describe('the head in 3D (log only)', () => {
+    it('is in the log text of a passed session and of a failed one', async () => {
+      const x = await session(() => false, p => p);
+      ok(x);
+      expect(x.stats.pose).toMatch(/^turn:\S+ depth:\S+ hold:\S+ cm:\S+ err:\S+ n=\d+\+\d+\+\d+\+\d+$/);
+      expect(measuredText(x.stats)).toBe(`eyes=[${x.stats.eyes}] pose=[${x.stats.pose}] restarts=0`);
+      expect(failureLine({ kind: 'capture' }, x.stats)).toContain(`pose=[${x.stats.pose}]`);
+      // The stages it is measured in, and no other.
+      expect(['setup:leg1', 'setup:leg3', 'setup:baseline', 'action:look-left', 'action:look-right', 'capture:2'].map(poseStage)).toEqual(['sweep', 'sweep', 'base', 'turn', 'turn', 'hold']);
+      expect(['queued', 'setup:frame', 'action:smile', 'rest:look-left'].map(poseStage)).toEqual([null, null, null, null]);
+    });
+
+    it('a fault in it changes no result, passed or failed', async () => {
+      const broken = () => { throw new Error('measurement fault'); };
+      const spies = [vi.spyOn(PoseLog.prototype, 'add').mockImplementation(broken), vi.spyOn(PoseLog.prototype, 'text').mockImplementation(broken)];
+      try {
+        const passed = await session(() => false, p => p);
+        expect(ok(passed).descriptors).toHaveLength(3);
+        expect(passed.stats.pose).toBe('failed');
+        const failed = await session(midSweep, p => ({ ...p, faces: 0 }));
+        expect(failed.r).toEqual({ failure: { kind: 'presence' } });
+        expect(spies.every(s => s.mock.calls.length > 0)).toBe(true);
+      } finally { spies.forEach(s => s.mockRestore()); }
+    });
+  });
 });
 
 describe('the final photos (2026-12-26: a session that had passed everything was refused on one bad still)', () => {

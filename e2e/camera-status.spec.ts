@@ -52,3 +52,23 @@ for (const width of [360, 375, 390]) {
     expect(wrapped, `wraps at ${width} px`).toEqual([]);
   });
 }
+
+/** The window covers the whole page, header and menus included; a parent with its own stacking layer would undo any z-index. Only the log button floats beside it. */
+for (const [width, height] of [[375, 780], [1280, 800]] as const) {
+  test(`nothing covers the camera window at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto('/');
+    // A page that scrolled has the header at its most covering.
+    await page.evaluate(() => { document.getElementById('cameraModal')!.classList.add('active'); window.scrollTo(0, 400); });
+    const over = await page.evaluate(() => {
+      const modal = document.getElementById('cameraModal')!, box = modal.querySelector('.camera-modal-inner')!.getBoundingClientRect(), out = new Set<string>();
+      for (let x = 5; x < innerWidth; x += innerWidth / 12) for (let y = 5; y < innerHeight; y += innerHeight / 24) {
+        const top = document.elementFromPoint(x, y);
+        const inBox = x > box.left && x < box.right && y > box.top && y < box.bottom;
+        if (!top || (!modal.contains(top) && (inBox || top.id !== 'logFab'))) out.add(top ? `${top.tagName}#${top.id}.${top.className}` : 'nothing');
+      }
+      return [...out];
+    });
+    expect(over).toEqual([]);
+  });
+}

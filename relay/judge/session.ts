@@ -20,9 +20,10 @@ import {
 import { NO_LOG } from '../../src/core/face/debug.js';
 import { eyeChange, eyeChangeText, type EyePatch } from '../../src/core/face/eye-patch.js';
 import { faceScale, metricsOf, rollDegrees, type NeutralBaseline, type Point } from '../../src/core/face/landmarks.js';
+import { PoseLog, type PoseStage } from '../../src/core/face/pose3d.js';
 import { squareSide } from '../../src/core/capture-guide.js';
 import { averageDescriptors, classifySpread, compareFaces, descriptorSpread, ENROLLMENT_SAMPLES } from '../../src/core/face/matching.js';
-import { absenceBroken, faceCountVerdict, markMissed, markSeen, newFramePresenceGuard, noFaceCueDue, presenceSummary, type PresenceGuard } from '../../src/core/face/presence.js';
+import { absence, absenceBroken, faceCountVerdict, markMissed, markSeen, newFramePresenceGuard, noFaceCueDue, presenceSummary, type PresenceGuard } from '../../src/core/face/presence.js';
 import { MAX_REST_FRAMES, type FrameRecord, type JudgeSegments } from '../../src/core/judge-protocol.js';
 
 export interface SessionEvents {
@@ -54,6 +55,10 @@ export interface SessionStats {
   overTurned: number;
   /** eyeChangeText: did the picture change when the eyes closed? Logged to choose a limit from; NOTHING may decide on it yet (D0b.8). */
   eyes: string;
+  /** PoseLog.text: the head's turn and depth in space. Log only; NOTHING may decide on it yet. */
+  pose: string;
+  /** Times setup started over because the face was gone too long. */
+  restarts: number;
   /** presenceSummary at the end: the no-face run in ms AND frames, the limits, elapsed. */
   presence: string;
   /** Largest sweep-frame distance from the canonical — logged so T1 can measure the gate (a number, not a face). -1 = not reached. */
@@ -66,7 +71,7 @@ export interface SessionStats {
 }
 export const newSessionStats = (): SessionStats => ({
   frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1, seconds: [],
-  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], near: -1, movedFrames: 0, eyesNear: '', turn: '', overTurned: 0, eyes: 'none', presence: '',
+  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], near: -1, movedFrames: 0, eyesNear: '', turn: '', overTurned: 0, eyes: 'none', pose: 'none', restarts: 0, presence: '',
 });
 
 export type CaptureFailure =
@@ -81,6 +86,9 @@ export type CaptureFailure =
   /** The face that did the depth sweep is not the face sampled (a splice: a live head for the sweep, a picture for the identity). */
   | { kind: 'identity' }
   | { kind: 'closed' };
+
+/** The logged-only measurements, in every line of a session whatever its outcome. */
+export const measuredText = (s: SessionStats): string => `eyes=[${s.eyes}] pose=[${s.pose}] restarts=${s.restarts}`;
 
 export const meanLuma = (s: SessionStats): string => (s.frames ? String(Math.round(s.lumaSum / s.frames)) : '-');
 
@@ -98,7 +106,7 @@ export function failureLine(f: CaptureFailure, s: SessionStats): string {
     + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks} turnback=${s.overTurned}`
     + ` framegap=${s.maxGapMs}ms size=${s.width}x${s.height} luma=${meanLuma(s)} frac=${frac(s.lastFrac)}/max${frac(s.maxFrac)}`
     + (s.sweepMax >= 0 ? ` sweepDist=${s.sweepMax.toFixed(3)}` : '')
-    + ` eyes=[${s.eyes}]`
+    + ` ${measuredText(s)}`
     + (s.seconds.length ? ` second=[${s.seconds.map(x => `s${x.score}/ov${x.overlap}/sz${x.size}`).join(' ')}]` : '')
     + ` | ${s.presence}`;
 }
@@ -138,7 +146,13 @@ const sizeOf = (d: { width: number; height: number }) => ({ videoWidth: d.width,
 
 type Seen = Detection & { idx: number; t: number };
 
-class Judge {
+/** Which of PoseLog's four moments a stage is; none for the rest. */
+export const poseStage = (stage: string): PoseStage | null =>
+  stage.startsWith('setup:leg') ? 'sweep' : stage === 'setup:baseline' ? 'base'
+    : stage.startsWith('action:look-') ? 'turn' : stage.startsWith('capture:') ? 'hold' : null;
+
+/** Exported for the tests only: judgeSession drives it. */
+export class Judge {
   readonly frames: FrameRecord[] = [];
   /** Single-face rest frames (judge-protocol MAX_REST_FRAMES, thinned evenly when over). */
   readonly rests: number[] = [];
@@ -165,9 +179,11 @@ class Judge {
     private readonly stats: SessionStats,
     /** ONE guard for the whole session; every analysed frame (and every stall) is marked here, nowhere else. */
     private readonly guard: PresenceGuard,
+    /** The session's landmarks for the 3D measurement: gone with the session, never stored or sent. */
+    private readonly pose: PoseLog,
   ) {}
 
-  set stage(s: string) { this.stats.stage = s; }
+  set stage(s: string) { this.stats.stage = s; this.pose.stage = poseStage(s); }
 
   get closed(): boolean { return this.src.closed || this.static; }
 
@@ -207,6 +223,7 @@ class Judge {
       s.maxFrac = Math.max(s.maxFrac, s.lastFrac);
       markSeen(this.guard);
       if (a.eyes) this.keepEyes(a.eyes, t);
+      try { this.pose.add(a.pts, { width: a.width, height: a.height }); } catch { /* a measurement may not end a check */ }
     } else {
       if (a.count > 1) { s.multiFrames++; if (a.second && s.seconds.length < 8) s.seconds.push(a.second); } else s.noFace++;
       markMissed(this.guard);
@@ -256,21 +273,44 @@ class Judge {
     }
   }
 
+  /** Setup starts over: whoever comes back may be someone else, so nothing taken from before may count. */
+  private startOver(): NeutralCalibrator {
+    this.stats.restarts++;
+    this.legDescriptors.length = 0;
+    this.openEyes.length = 0;
+    this.pose.clear();
+    return new NeutralCalibrator(NO_LOG);
+  }
+
+  /**
+   * A face gone past the limit starts setup over instead of ending the check: nothing is proven yet, so it costs the
+   * person the steps and nobody gains. Hard ends stay: the absence ceiling, the first-face limit, the deadline (which a
+   * restart does not extend) and a still picture. From the first action on, a lost face ends the check.
+   */
   async calibrate(guard: PresenceGuard): Promise<
     { ok: true; neutral: NeutralBaseline; legs: number[]; baseline: number[] } | { ok: false; reason: 'presence' | 'flat' | 'multi-face' | 'timeout' | 'no-face' }
   > {
     const deadline = Date.now() + CALIBRATION_TIMEOUT_MS;
     const firstFaceBy = Date.now() + FIRST_FACE_TIMEOUT_MS;
-    const cal = new NeutralCalibrator(NO_LOG);
+    let cal = new NeutralCalibrator(NO_LOG);
+    let startedOver = false; // once per absence, not once per missed frame
     while (Date.now() < deadline) {
       if (this.closed) return cal.fail('timeout') as { ok: false; reason: 'timeout' };
       this.stage = cal.phase === 'sweep' ? `setup:leg${cal.leg + 1}` : `setup:${cal.phase}`;
+      // detect() marks a found face as seen, which erases how long it was gone: keep that from before.
+      const before = { ...guard };
       const d = await this.detect(320);
       const multi = faceCountVerdict(d.count) === 'multi';
+      if (d.count === 1 && d.pts) {
+        if (!startedOver && absence(before) !== 'none') cal = this.startOver();
+        startedOver = false;
+      }
       // `armed` = one face was seen. Two faces throughout end here too, or a second picture would buy the full 60 s.
       if (!guard.armed && Date.now() > firstFaceBy) return { ok: false, reason: multi ? 'multi-face' : 'no-face' };
       if (!multi && !d.pts) {
-        if (absenceBroken(guard)) return { ok: false, reason: 'presence' };
+        const gone = absence(guard);
+        if (gone === 'ceiling') { absenceBroken(guard); return { ok: false, reason: 'presence' }; }
+        if (gone === 'limit' && !startedOver) { cal = this.startOver(); startedOver = true; }
         const tooClose = cal.noFace();
         // A lost too-close face is told to move back at once; otherwise the current instruction stays until the
         // face has really been gone (noFaceCueDue) — a single blurred frame used to flicker "Show your face".
@@ -402,17 +442,19 @@ export async function judgeSession(
   // Frames AND time (presence.ts FACE_ABSENCE_LIMIT_FRAMES): the relay analyses a frame every 365–572 ms, so a
   // clock-only 1000 ms limit was 2–3 misses. Armed by the first face, as on the client.
   const presence = newFramePresenceGuard();
+  const pose = new PoseLog();
   try {
-    return await judged(det, src, ev, sequence, stats, presence);
+    return await judged(det, src, ev, sequence, stats, presence, pose);
   } finally {
     stats.presence = presenceSummary(presence);
+    try { stats.pose = pose.text(); } catch { stats.pose = 'failed'; }
   }
 }
 
 async function judged(
-  det: Analyzer, src: FrameSource, ev: SessionEvents, sequence: ChallengeAction[], stats: SessionStats, presence: PresenceGuard,
+  det: Analyzer, src: FrameSource, ev: SessionEvents, sequence: ChallengeAction[], stats: SessionStats, presence: PresenceGuard, pose: PoseLog,
 ): Promise<JudgedSession | { failure: CaptureFailure }> {
-  const judge = new Judge(det, src, ev, stats, presence);
+  const judge = new Judge(det, src, ev, stats, presence, pose);
   const gone = (): CaptureFailure => judge.static ? { kind: 'static' } : judge.multi ? { kind: 'multi' }
     : judge.stalled ? { kind: 'presence', reason: 'stalled' } : { kind: 'presence' };
   const ended = (): CaptureFailure | null => (judge.static ? { kind: 'static' } : src.closed ? { kind: 'closed' } : null);

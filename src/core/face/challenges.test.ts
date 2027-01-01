@@ -103,7 +103,7 @@ describe('near misses and the wrong action do not pass', () => {
 
   it('a body SLIDE that fakes yaw is refused, and its bar is empty', () => {
     // Real apparent yaw from translation, but the face crosses the frame.
-    const slide = held({ yaw: NEUTRAL.yaw + 0.27, skew: 0.2, centreX: 0.5 + CENTRE_DRIFT_MAX + 0.05 });
+    const slide = held({ yaw: NEUTRAL.yaw + TRANSLATION_YAW_GAIN * (CENTRE_DRIFT_MAX + 0.12), skew: 0.2, centreX: 0.5 + CENTRE_DRIFT_MAX + 0.12 });
     const r = drive(detector('look-left'), 16, slide);
     expect(r.passed).toBe(false);
     expect(r.steps.at(-1)!.s.cue.label).toBe(TURN_IN_PLACE);
@@ -455,7 +455,7 @@ describe('blink peak ratio', () => {
 });
 
 describe('turn slide defence: which term binds (DERIVED from the constants)', () => {
-  it('rotationDominates cannot bind once the face has stayed put: a drift ≤ CENTRE_DRIFT_MAX explains < YAW_DELTA·HOLD_FRACTION', () => {
+  it('within CENTRE_DRIFT_MAX alone rotationDominates cannot bind: a drift ≤ CENTRE_DRIFT_MAX explains < YAW_DELTA·HOLD_FRACTION', () => {
     // The yaw a maximal allowed drift could explain, times the margin.
     const needed = ROTATION_MARGIN * TRANSLATION_YAW_GAIN * CENTRE_DRIFT_MAX;
     expect(needed).toBeLessThan(YAW_DELTA * HOLD_FRACTION);
@@ -474,14 +474,14 @@ describe('the head turn in the judge\'s log: had they moved before it, or did th
 
   it('someone who moved between setup and the turn starts past the limit', () => {
     const det = detector('look-left');
-    expect(drive(det, 4, e => (e < 500 ? at({ centreX: 0.62 }) : turned(1.5, 0.64))).passed).toBe(false);
-    expect(det.turnText()).toBe('face0.300 start0.120 far1.50@0.140 inplace0.00');
+    expect(drive(det, 4, e => (e < 500 ? at({ centreX: 0.74 }) : turned(1.5, 0.76))).passed).toBe(false);
+    expect(det.turnText()).toBe('face0.300 start0.240 far1.50@0.260 inplace0.00');
   });
 
   it('someone whose turn carried the face starts in place and drifts at the furthest point', () => {
     const det = detector('look-left');
-    expect(drive(det, 4, e => (e < 500 ? at() : e < 750 ? turned(0.8, 0.55) : turned(2, 0.61))).passed).toBe(false);
-    expect(det.turnText()).toBe('face0.300 start0.000 far2.00@0.110 inplace0.80');
+    expect(drive(det, 4, e => (e < 500 ? at() : e < 750 ? turned(0.8, 0.55) : turned(2, 0.75))).passed).toBe(false);
+    expect(det.turnText()).toBe('face0.300 start0.000 far2.00@0.250 inplace0.80');
   });
 
   it('is there for a turn that passed, and empty for every other action', () => {

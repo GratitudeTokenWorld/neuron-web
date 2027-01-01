@@ -50,27 +50,29 @@ export const MOUTH_OPEN_DELTA = 0.22;
 export const YAW_DELTA = 0.209;
 export const SKEW_DELTA = 0.1425;
 // Max face drift across the frame while turning. A neck pivot moves it ~5-7%,
-// a yaw-faking slide 15-20% (0.035 rejected honest turns). THIS is the slide
-// defence that decides passes: rotationDominates only refuses a turn whose
-// drift exceeds YAW_DELTA / (ROTATION_MARGIN · TRANSLATION_YAW_GAIN) = 0.209 /
-// 1.05 ≈ 0.20 of the frame (≈ 0.15 at HOLD_FRACTION) — DERIVED, and far past
-// this 0.08 limit, so at these constants it never binds on a pass (pinned in
-// challenges.test.ts → "turn slide defence"). Without the margin, a pure slide
-// would need ~0.60 of the frame (0.209 / TRANSLATION_YAW_GAIN) to fake YAW_DELTA.
+// a yaw-faking slide 15-20% (0.035 rejected honest turns). Without
+// ROTATION_MARGIN, a pure slide would need ~0.60 of the frame
+// (0.209 / TRANSLATION_YAW_GAIN) to fake YAW_DELTA.
 export const CENTRE_DRIFT_MAX = 0.08;
+// Added to it: what the turn itself moves the face. The eyes sit ~8-10 cm in front of the neck's axis, so a turn
+// carries them sideways, further the more the head turns and the larger the face is. The flat 0.08 came from faces
+// farther away; with a face as large as setup leaves it, an honest turn passes it by itself (seen on a real
+// camera; the geometry is in turn-head.test.ts). TURN_DRIFT_GAIN x face size x yaw, in the turn's
+// own direction only. A slide gains almost nothing: it explains only 0.35 of yaw per unit of drift.
+export const TURN_DRIFT_GAIN = 1.0;
+/** Frames this near to facing forward (of YAW_DELTA) say where the turn starts: people shift a little between actions. */
+export const FACING_FRACTION = 0.25;
 // Yaw a pure slide explains: ~0.35 jaw-ratio per unit of frame-width drift
 // (60° lens, arm's length); observed yaw must be ROTATION_MARGIN times that.
-// Defence in depth only: inside CENTRE_DRIFT_MAX it can bind only below
-// 3 × 0.35 × 0.08 ≈ 0.084 of yaw (the bar's first ~40%), and would become
-// load-bearing for passes only if CENTRE_DRIFT_MAX were raised past ~0.15.
+// Within CENTRE_DRIFT_MAX alone it never binds on a pass; with TURN_DRIFT_GAIN's
+// allowance it can: a turn that also carries the face past yaw / 1.05 is refused.
 export const TRANSLATION_YAW_GAIN = 0.35;
 export const ROTATION_MARGIN = 3.0;
 // Brow raise as a ~400 ms WINDOWED MEAN over a rolling relaxed reference: per
 // frame, rest swings ±0.013 vs a 0.028 raise; windowed, rest sd 0.003 (8 sigma).
-// Measured: rest max +0.0081 (sd 0.0046), sustained raise 0.032-0.066. 0.038 =
-// 0.032 + 20% on request; the last raise ran 0.031 → 0.042, so if genuine
-// raises time out, walk this back first.
-export const BROW_DELTA = 0.038;
+// Measured: rest max +0.0081 (sd 0.0046), sustained raise 0.032-0.066. 0.038
+// until real users found it too hard, then 10% easier, still well above rest.
+export const BROW_DELTA = 0.0342;
 export const BROW_WINDOW_MS = 400;
 // Eyes CLOSED AND HELD: a state, sampled many times at any frame rate (eye-hold.ts).
 export const CLOSE_HOLD_MS = 500;
@@ -140,6 +142,8 @@ export class ChallengeDetector {
   /** Relaxed-brow reference history, fed only by frames that are NOT a raise. */
   private readonly browRefHist: { t: number; v: number }[] = [];
   private readonly browWindow: { t: number; v: number }[] = [];
+  /** Turns: where the face was while it still faced forward. */
+  private readonly facing: { t: number; v: number }[] = [];
   private metSince = 0;
   /** Turns: how far the last seen face was turned (1 = the limit), whatever its drift, and the frames without a face since. */
   private turned = 0;
@@ -310,17 +314,23 @@ export class ChallengeDetector {
     const signed = m.yaw - this.yawNeutral;
     const skewΔ = m.skew - this.skewNeutral;
     const delta = Math.abs(signed);
-    // Yaw must arrive WITHOUT the face moving (see frameCentreX).
+    // Yaw must arrive WITHOUT the face moving more than the turn moves it (CENTRE_DRIFT_MAX, TURN_DRIFT_GAIN),
+    // measured from where it was while facing forward.
+    if (delta < YAW_DELTA * FACING_FRACTION) {
+      this.facing.push({ t, v: m.centreX });
+      while (t - this.facing[0]!.t > OPEN_REF_MS) this.facing.shift();
+    }
+    const moved = m.centreX - (this.facing.length >= 3 ? median(this.facing.map(e => e.v)) : this.centreNeutral);
+    const turnMoves = Math.sign(moved) === Math.sign(signed) ? TURN_DRIFT_GAIN * (this.neutral?.frac ?? m.frac) * delta : 0;
+    const stayedPut = Math.abs(moved) <= CENTRE_DRIFT_MAX + turnMoves;
+    // ...and the yaw must be far more than the drift by itself could produce, measured from setup's place, so
+    // moving slowly to the side first gains nothing.
     const driftΔ = Math.abs(m.centreX - this.centreNeutral);
-    const stayedPut = driftΔ <= CENTRE_DRIFT_MAX;
-    // ...and the yaw must be far more than the drift by itself could produce.
-    // (Defence in depth: at current constants stayedPut rejects first — see
-    // CENTRE_DRIFT_MAX — so this term only ever empties the bar at small yaw.)
     const explained = TRANSLATION_YAW_GAIN * driftΔ;
     const rotationDominates = delta >= ROTATION_MARGIN * explained;
     const agree = Math.sign(signed) === Math.sign(skewΔ);
     this.turned = agree ? Math.min(delta / YAW_DELTA, Math.abs(skewΔ) / SKEW_DELTA) : 0;
-    this.log.frames(`turn jawΔ=${signed.toFixed(4)}/±${YAW_DELTA} skewΔ=${skewΔ.toFixed(4)}/±${SKEW_DELTA} drift=${driftΔ.toFixed(4)}/${CENTRE_DRIFT_MAX} explains=${explained.toFixed(4)} agree=${agree}`);
+    this.log.frames(`turn jawΔ=${signed.toFixed(4)}/±${YAW_DELTA} skewΔ=${skewΔ.toFixed(4)}/±${SKEW_DELTA} moved=${moved.toFixed(4)}/${(CENTRE_DRIFT_MAX + turnMoves).toFixed(4)} explains=${explained.toFixed(4)} agree=${agree}`);
     if (this.turnStart < 0) this.turnStart = driftΔ;
     if (this.turned > this.turnFar) { this.turnFar = this.turned; this.turnFarDrift = driftΔ; }
     if (stayedPut) this.turnInPlace = Math.max(this.turnInPlace, this.turned);

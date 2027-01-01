@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   FACE_ABSENCE_LIMIT_MS, FACE_ABSENCE_LIMIT_FRAMES, FACE_ABSENCE_CEILING_MS,
-  newPresenceGuard, newFramePresenceGuard, markSeen, markMissed, absenceBroken, noFaceCueDue, NO_FACE_CUE_HOLD_MS, NO_FACE_CUE_FRAMES, faceCountVerdict, presenceSummary, type PresenceGuard,
+  newPresenceGuard, newFramePresenceGuard, markSeen, markMissed, absence, absenceBroken, noFaceCueDue, NO_FACE_CUE_HOLD_MS, NO_FACE_CUE_FRAMES, faceCountVerdict, presenceSummary, type PresenceGuard,
 } from './presence';
 import { mulberry32 } from './fixtures.test-util';
 import { noFaceMessage, DARK_LUMA, TOO_DARK, actionPrompt, actionGuide, turnSideOf, CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN } from './cues';
@@ -100,6 +100,20 @@ describe('presence at the relay frame rate (T1 2026-12-20: every real-camera ses
     expect(absenceBroken(g, t)).toBe(true);             // the 10th miss, 4 s gone
     markSeen(g, t + 1);
     expect(absenceBroken(g, t + 2)).toBe(true);         // latched
+  });
+
+  it('absence() says the same without latching, and names the hard end', () => {
+    const g = newFramePresenceGuard(0);
+    expect(absence(g, 1e9)).toBe('none');               // before any face
+    markSeen(g, 0);
+    for (let i = 0; i < FACE_ABSENCE_LIMIT_FRAMES; i++) markMissed(g);
+    expect(absence(g, FACE_ABSENCE_LIMIT_MS)).toBe('none');
+    expect(absence(g, FACE_ABSENCE_LIMIT_MS + 1)).toBe('limit');
+    expect(absence(g, FACE_ABSENCE_CEILING_MS + 1)).toBe('ceiling');
+    expect(g.lost).toBe(false);
+    markSeen(g, 7000);
+    expect(absence(g, 7001)).toBe('none');
+    expect(absence(undefined)).toBe('none');
   });
 
   it('at the browser rate the clock still binds: no longer than the old 1000 ms', () => {

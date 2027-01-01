@@ -135,7 +135,7 @@ Since v3 the judge and the checker also each receive a **Shamir share**
 `[Judge] judged acct=… frames=… faces=… framegap=…ms sweepDist=… | <presence>` or
 `[Judge] check failed: <kind>[:<reason>] stage=<setup:frame|setup:leg1-3|setup:baseline|action:X|rest:X|capture:N>
 passed=<actions> [near=… moved=…f] [ear=…] frames=… faces=… noface=… multi=… undecodable=… stalls=… fallback=… turnback=…
-framegap=…ms size=… luma=… frac=<last>/max<largest> [sweepDist=…] eyes=[…] [second=[…]] | faces=… first=…ms maxgap=…ms missrun=…f nowmiss=…f openGap=…ms
+framegap=…ms size=… luma=… frac=<last>/max<largest> [sweepDist=…] eyes=[…] pose=[…] restarts=… [second=[…]] | faces=… first=…ms maxgap=…ms missrun=…f nowmiss=…f openGap=…ms
 limit=1000ms+10f ceiling=6000ms elapsed=…ms [lost]` — and one on the checker: `[Judge] spot-checked … (N
 frames, replayed <action>, sweepDist=… restDist=…)` or `spot-check failed:
 <reason>`. **Copy every one of those lines into the result log**, passes
@@ -226,6 +226,9 @@ close and how far they did. Also turn on the client trace
    > the picture around each eye changed when it closed, against the same person's open eyes (`face/eye-patch.ts`).
    > Logged only, nobody is refused on it. To choose a limit, runs are needed with bare eyes, clear glasses, tinted
    > glasses and sunglasses, several people, bright and dim; the figures go to the private repo.
+   > Every relay line also carries `pose=[turn:far/end depth:far/end hold:turn/depth cm:near/far err:hold/turn n=…]`, the
+   > head in 3D (`face/pose3d.ts`), and `restarts=`, how often setup started over. Logged only. To choose limits, runs are
+   > needed with several people, cameras and lights, and with photos and screens held at every angle; figures: private repo.
 2. Expect the app log to read `FaceID: judged by <pub>… on N frames`, then
    `FaceID: 2 attestation(s) collected`.
 3. **Pass:** account opens; balance = 1,000,000 UNIT. Run it **five times**

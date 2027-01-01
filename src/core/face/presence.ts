@@ -111,16 +111,22 @@ export function noFaceCueDue(guard?: PresenceGuard, now = Date.now()): boolean {
   return guard.maxMissFrames <= 0 || guard.missRun >= NO_FACE_CUE_FRAMES;
 }
 
+/**
+ * How long the face has been gone, against the limits, WITHOUT latching: 'limit' = continuity is broken, 'ceiling' =
+ * past the hard end as well (frame-counting guards only). Setup on the relay starts over on the first and ends on the second.
+ */
+export function absence(guard?: PresenceGuard, now = Date.now()): 'none' | 'limit' | 'ceiling' {
+  if (!guard || !guard.armed) return 'none';
+  const gap = now - guard.lastSeenAt;
+  if (guard.maxMissFrames <= 0) return gap > guard.maxAbsenceMs ? 'limit' : 'none';
+  if (gap > guard.ceilingMs) return 'ceiling';
+  return gap > guard.maxAbsenceMs && guard.missRun >= guard.maxMissFrames ? 'limit' : 'none';
+}
+
 /** True when the face has been gone too long (latches `lost`). Never before the first face. */
 export function absenceBroken(guard?: PresenceGuard, now = Date.now()): boolean {
   if (!guard || !guard.armed) return false;
-  if (guard.lost) return true;
-  const gap = now - guard.lastSeenAt;
-  if (guard.maxMissFrames <= 0) {
-    if (gap > guard.maxAbsenceMs) guard.lost = true;
-  } else if ((gap > guard.maxAbsenceMs && guard.missRun >= guard.maxMissFrames) || gap > guard.ceilingMs) {
-    guard.lost = true;
-  }
+  if (absence(guard, now) !== 'none') guard.lost = true;
   return guard.lost;
 }
 
