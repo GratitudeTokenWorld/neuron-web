@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { ContentRecord } from './content-library';
 import {
   holdersCellHtml, librarySizeText, libraryRowHtml, myProviderStatsRowHtml, providerRowHtml,
-  storageNetworkFigures, storageStatBarHtml, myStorageHtml, payHtml, leavingText, type ProviderView,
+  storageNetworkFigures, storageStatBarHtml, myStorageHtml, payHtml, leavingText, deviceSpaceText, type ProviderView,
 } from './storage-view.js';
 import { HOSTILE, callRecorder, handlersOf, hasInjectedMarkup, runHandler } from './test-html.js';
 
@@ -19,6 +19,15 @@ describe('leavingText', () => {
     for (const c of [undefined, null, { people: 1, bytes: 5 }, { people: 2, bytes: 0 }]) expect(leavingText(true, c)).not.toContain('can stop');
     expect(leavingText(true, { people: 1, bytes: 2048 })).toContain('Files of 1 person (2.0 KB) still count');
     expect(leavingText(false, { people: 0, bytes: 0 })).not.toContain('can stop now');
+  });
+});
+
+describe('deviceSpaceText', () => {
+  it('speaks only to who serves, of a full device first, and never of what the browser does not say', () => {
+    const say = (kept: boolean | null, fullAtGB: number | null, serving = true) => deviceSpaceText({ kept, fullAtGB }, serving);
+    expect(say(false, 3.25)).toEqual({ text: expect.stringContaining('it holds 3.3 GB'), ask: false });
+    expect(say(false, null)).toEqual({ text: expect.stringContaining('may delete'), ask: true });
+    for (const s of [say(true, null), say(null, null), say(false, 3, false)]) expect(s).toEqual({ text: '', ask: false });
   });
 });
 

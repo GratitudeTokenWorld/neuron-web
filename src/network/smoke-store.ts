@@ -16,7 +16,7 @@
 import { Network, FileSystem } from '@sinclair/smoke';
 
 import { KeyPair, deriveContentKey, encryptBytes, decryptBytes } from '../core/crypto';
-import { computeCID, verifyCID, concatBytes, smokeErrStr } from './smoke/cid';
+import { computeCID, verifyCID, concatBytes, isDiskFull, smokeErrStr } from './smoke/cid';
 import { decodeFileManifest, encodeFileManifest, tryDecodeFileManifest } from './smoke/manifest-codec';
 import {
   ContentMeta, StreamChunk, FullMeta, STREAM_CHUNK_SIZE,
@@ -222,6 +222,8 @@ export class SmokeStore {
 
   /** Set by StorageManager: is this one of the account's own files here, or a part of one? */
   isOwnBlock?: (cid: string) => boolean;
+  /** The browser refused a write because there is no more room for this app. A server has its own limit (`blocks`). */
+  onDiskFull?: () => void;
   /** What is here only because it was opened (smoke/read-cache.ts). A server's disk orders its own spares. */
   private readonly reads = new ReadCache({
     notes: { list: d => this.notes.list(d), read: (d, c) => this.notes.read(d, c), write: (d, c, b) => this.notes.write(d, c, b), drop: (d, c) => this.notes.drop(d, c) },
@@ -234,8 +236,11 @@ export class SmokeStore {
   private async put(cid: string, data: Uint8Array, place?: 'small' | 'large', own?: boolean): Promise<void> {
     if (this.keepsReads) await this.reads.forget(cid);
     try { await this.blocks.write(cid, data, place, own); } catch (e) {
-      if (!this.keepsReads || e instanceof BlockRefusedError || !await this.reads.free(data.byteLength)) throw e;
-      await this.blocks.write(cid, data, place, own);
+      if (!this.keepsReads || e instanceof BlockRefusedError) throw e;
+      let why = e;
+      if (await this.reads.free(data.byteLength)) try { await this.blocks.write(cid, data, place, own); return; } catch (again) { why = again; }
+      if (isDiskFull(why)) this.onDiskFull?.();
+      throw why;
     }
   }
 
@@ -339,6 +344,7 @@ export class SmokeStore {
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
       write: (p, d) => this.writes.write(p, d),
+      failed: e => { if (this.keepsReads && isDiskFull(e)) this.onDiskFull?.(); },
     });
     this.network.Http.listen({ port: SMOKE_BLOCK_PORT }, async (req: Request) => {
       const res = await handle(req), path = new URL(req.url).pathname;

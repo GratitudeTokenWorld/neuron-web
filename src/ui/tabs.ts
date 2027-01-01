@@ -10,7 +10,7 @@ import { $, $$ } from './dom';
 import { refreshExplorer } from './explorer';
 import { refreshNode } from './node-tab';
 import { api } from './state';
-import { refreshArchiveFileCount, refreshLeaving, refreshStorage, refreshStoragePay } from './storage-tab';
+import { refreshArchiveFileCount, refreshDeviceSpace, refreshLeaving, refreshStorage, refreshStoragePay } from './storage-tab';
 import { refreshTransfer } from './transfer-view';
 
 export function wireTabs(): void {
@@ -66,6 +66,7 @@ function askForStorage(): void {
   void refreshArchiveFileCount();
   void refreshStoragePay();
   void refreshLeaving();
+  void refreshDeviceSpace();
 }
 
 export function refreshTab() {

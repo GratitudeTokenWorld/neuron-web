@@ -27,10 +27,25 @@ test.describe('storage tab renders only what it measured', () => {
     test.setTimeout(600_000);
     test.skip(!await testFaceAvailable(), TEST_FACE_HINT);
     d = await newAccountDevice('ui');
+    // A new person is asked once, under the account just made, with a number filled in (D36.2).
+    await expect(d.page.locator('#offerAfterSignUp')).toBeVisible();
+    expect(Number(await d.page.inputValue('#offerSpaceGB'))).toBeGreaterThan(0);
+    await d.page.fill('#offerSpaceGB', '5');
+    await d.page.click('#btnOfferSpace');
+    await expect(d.page.locator('#offerAfterSignUp')).toContainText('now offers 5 GB', { timeout: 60_000 });
     await serveStorage(d, 5);
     await openStorageTab(d);
   });
   test.afterAll(async () => { await d?.close(); });
+
+  test('says whether the browser keeps the files, as the browser itself does', async () => {
+    const kept = await d.page.evaluate(() => navigator.storage.persisted());
+    const notice = d.page.locator('#deviceSpaceNotice');
+    if (kept) { await expect(notice).toBeHidden(); return; }
+    await expect(notice).toContainText('may delete');
+    await d.page.click('#btnKeepStorage');
+    await expect.poll(async () => await notice.isHidden()).toBe(await d.page.evaluate(() => navigator.storage.persisted()));
+  });
 
   test('every provider row has exactly one cell per column', async () => {
     const shape = await d.page.evaluate(() => {

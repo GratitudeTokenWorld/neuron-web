@@ -194,6 +194,18 @@ describe('SmokeStore — a root\'s delete cascades only to copies held for the r
   });
 });
 
+describe('SmokeStore — a browser with no more room', () => {
+  it('says so once a write fails for that reason, and for no other', async () => {
+    for (const [error, full] of [[new DOMException('The quota has been exceeded.', 'QuotaExceededError'), 1], [new Error('the file is locked'), 0]] as const) {
+      const { store } = storeOverMemoryFs();
+      Object.assign(store as unknown as Record<string, unknown>, { writes: { write: async (p: string) => { if (p.startsWith('/blocks/')) throw error; } } });
+      store.onDiskFull = vi.fn();
+      await expect(store.store(new Uint8Array(9))).rejects.toBe(error);
+      expect(store.onDiskFull).toHaveBeenCalledTimes(full);
+    }
+  });
+});
+
 describe('SmokeStore.sendStorageMessage — to the party, on the signalling channel (D8)', () => {
   function sender(started = true) {
     const sent: Array<{ to: string; data: unknown }> = [];

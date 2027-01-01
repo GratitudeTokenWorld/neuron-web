@@ -34,6 +34,14 @@ export function spaceNoticeText(state: string): string {
   return '';
 }
 
+/** What the person should know of this device's own space while it serves, or ''. `ask`: a click may change it. */
+export function deviceSpaceText(s: { kept: boolean | null; fullAtGB: number | null }, serving: boolean): { text: string; ask: boolean } {
+  if (!serving) return { text: '', ask: false };
+  if (s.fullAtGB !== null) return { text: `This device has no more room: it holds ${s.fullAtGB < 10 ? s.fullAtGB.toFixed(1) : Math.floor(s.fullAtGB)} GB. Lower what you offer, or free some space. Until then it takes in nothing new.`, ask: false };
+  if (s.kept === false) return { text: 'Your browser may delete the files kept here when the disk gets full, and you would not be paid for them.', ask: true };
+  return { text: '', ask: false };
+}
+
 const dash = (why: string) => `<span style="color:var(--text-muted)" title="${why}">&mdash;</span>`;
 const NO_CHAIN = dash('not measured — we hold none of this provider’s chain');
 const NO_PROBE = dash('not measured — no content has been fetched from this provider yet');

@@ -435,13 +435,29 @@ How many files the relays hold records of: the most any one of them says. Null: 
 
 ## Offering storage
 
+### getDeviceSpace
+
+```ts
+getDeviceSpace(): Promise<DeviceSpace>
+```
+
+What the browser says of the space on this device, how much to offer, and whether it has run out of room. What a browser says it allows is often no more than a polite number, so nothing here is a promise. Outside a browser the operator sets the limit, and there is nothing to say.
+
+### askToKeepStorage
+
+```ts
+askToKeepStorage(): Promise<boolean>
+```
+
+Asks the browser not to delete what is stored here when the disk gets tight. Best from a click: some ask the person. True: it will keep it.
+
 ### serveStorage
 
 ```ts
 serveStorage(o: { account: string; capacityGB: number }): Promise<void>
 ```
 
-Offers space on this device to others under `account`, or changes how much. Paid from the storers' fees for each day the checks are passed.
+Offers space on this device to others under `account`, or changes how much. Paid from the storers' fees for each day the checks are passed. Also asks the browser to keep what is stored (`askToKeepStorage`). Offer what the device has: one that runs out takes in no more.
 
 ### announceStorage
 

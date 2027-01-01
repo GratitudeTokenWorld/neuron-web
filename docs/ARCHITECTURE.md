@@ -1399,6 +1399,9 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   again. Ten people must have room for the whole file (of fewer than twenty, half). DERIVED in `sim/upload-refusal.ts`: with nothing refused 1 % of the files were lost and three in four short of copies; with this none, also after a tenth of all
   devices left at once. A reserve on each device alone fails: newcomers' space goes to new files. An app can leave the question out: then the relays list no more for its owner than it paid for before the shortage, and what is on no line is an unpaid
   spare (§13 S86). They say how much that is (`MyPay.may`), so an honest app neither stores past it nor sends a message they refuse whole. A holder takes in no file larger than what it has left (`Room.hasRoom`).
+- **What a browser does with the files** (`app/device-space.ts`, D36, 2027-01-01). An offer asks the browser to keep what is stored (`persist()`); without that it may delete everything when the disk gets tight, and the
+  Storage tab says so. How much a browser says it allows is no measure (Chromium plans one fixed answer), so it only helps to suggest a number and refuses no offer. When a write fails for want of room, the device counts as no larger than
+  what it held then, for a day, whatever it offered (`Room.diskFull`), and its person is told. A new person is asked for space once, under the account just made.
 - **Selection skips the lease filter for one `STORAGE_TICK_MS` after start**
   (`selectProviders`): providers loaded from IDB look lapsed until a tick of
   service has been observed, and excluding live providers on stale state is

@@ -26,6 +26,9 @@ export function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+/** Did a write fail because the browser, or the disk, has no more room for us? */
+export const isDiskFull = (err: unknown): boolean => /quota|no space|ENOSPC/i.test(`${(err as { name?: unknown } | null)?.name} ${smokeErrStr(err)}`);
+
 /** A readable reason from whatever smoke's transport threw (it throws AggregateErrors and plain objects). */
 export function smokeErrStr(err: unknown): string {
   if (err instanceof AggregateError) {

@@ -18,6 +18,8 @@ export const SPARE_AFTER_DAYS = 3;
 export const SHARE_AFTER_DAYS = 30;
 /** What a day adds to a file's age: on no line, on one that only some relays show, on one of all. In tenths of a day. ASSUMED. */
 const NO_LINE = 10, SOME_RELAYS = 1, LISTED = -2;
+/** How long a device that ran out of room counts as no larger than it was then; after that it tries again, for a person may have made room. ASSUMED. */
+export const FULL_FOR_MS = 24 * 3_600_000;
 /** Of what is offered, the part spares may take, and what they may take on the smallest device. ASSUMED. */
 const SHARE = 10, SHARE_LEAST = 1024 ** 3;
 
@@ -45,10 +47,21 @@ export class Room {
   private files?: Map<string, Aged>;
   private readonly served = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
+  private full?: { bytes: number; at: number };
   constructor(private readonly deps: RoomDeps) {}
 
   /** A piece of a block held here was given to somebody. */
   read(cid: string): void { this.served.add(cid); }
+
+  /**
+   * The browser refused a write: whatever was offered, this device has room for no more than it holds. Nothing else shows that, for a browser does not
+   * say how much it allows (app/device-space.ts). Without this it would go on taking requests it can only fail.
+   */
+  async diskFull(now = Date.now()): Promise<void> { this.full = { bytes: await this.deps.store.storageUsedBytes(), at: now }; }
+  /** What it held then, for a day. */
+  fullAt(now = Date.now()): number | undefined { return this.full && now - this.full.at < FULL_FOR_MS ? this.full.bytes : undefined; }
+  /** What is offered, or less where the device turned out to have less. */
+  private size(): number { return Math.min(this.deps.offered(), this.fullAt() ?? Infinity); }
 
   /** One at a time: two would each make the same room. */
   private alone<T>(job: () => Promise<T>): Promise<T> { const run = this.queue.then(job); this.queue = run.catch(() => {}); return run; }
@@ -90,14 +103,14 @@ export class Room {
   /** Is there room for one more file, of at least so many `bytes`? In the browser what must go for it goes now; a server drops spares block by block as it needs. */
   hasRoom(bytes = 0): Promise<boolean> {
     return this.alone(async () => {
-      const used = await this.usedBytes(), offered = this.deps.offered();
+      const used = await this.usedBytes(), offered = this.size();
       if (used >= offered || used + bytes > offered) return false;
       if (!this.deps.store.dropsSpares) await this.makeRoom(bytes);
       return true;
     });
   }
   private async makeRoom(bytes = 0): Promise<void> {
-    const files = await this.known(), offered = this.deps.offered() - bytes, out: string[] = [];
+    const files = await this.known(), offered = this.size() - bytes, out: string[] = [];
     let used = await this.deps.store.storageUsedBytes();
     for (const [root, u] of this.spares(files)) {
       if (used < offered || (bytes > 0 && used === offered)) break;

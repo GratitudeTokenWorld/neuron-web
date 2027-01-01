@@ -5,6 +5,7 @@ import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { personAt, showRefusal } from './person';
 import { api, wallet } from './state';
+import { offerAfterSignUp } from './storage-provider';
 import { refreshTransfer } from './transfer-view';
 import { didFor } from './visit-bar';
 
@@ -30,6 +31,7 @@ export function wireAccountCreate(): void {
       toast(`${made.username} created - ${formatUNIT(VERIFICATION_MINT_AMOUNT)} UNIT`, 'success');
       refreshAccount(); refreshTransfer();
       didFor('account');
+      void offerAfterSignUp(statusEl, made.pub);
     } catch (e) {
       addLog(`Account not created: ${(e as Error).message}`, 'warn');
       showRefusal(statusEl, e, api.network);

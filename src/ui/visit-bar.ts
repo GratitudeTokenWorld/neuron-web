@@ -23,6 +23,9 @@ export function showVisit(): void {
 /** Under Account, once the node runs and that tab can be opened. */
 export function openForVisit(): void { if (visit()) $('.tab-btn[data-tab="account"]')?.click(); }
 
+/** Is the person here only for what an app asked of them? */
+export const visiting = (): boolean => !!visit();
+
 /** They did it. */
 export function didFor(what: What, pub?: string): void {
   visitDone(what, pub);

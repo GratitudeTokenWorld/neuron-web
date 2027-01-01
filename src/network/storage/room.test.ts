@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClaimSet } from './claims';
-import { Room, type RoomDeps } from './room';
+import { FULL_FOR_MS, Room, type RoomDeps } from './room';
 
 const GB = 1024 ** 3, ME = 'me', D = 1_000;
 
@@ -155,5 +155,24 @@ describe('files on no line of their owner\'s', () => {
     d.files.set('b', { owner: 'somebody', blocks: new Map([['b', 1000], ['a-1', 10 * GB], ['b-1', 5 * GB]]) });
     await d.days(5, ['a']);
     expect(await d.used()).toBe(10);
+  });
+});
+
+describe('a device that has less than it offered', () => {
+  it('takes in nothing past what it held when a write failed, drops spares for it, and tries again a day later', async () => {
+    vi.useFakeTimers();
+    try {
+      const d = device(100);
+      d.put('a', 30); d.put('b', 10);
+      expect(await d.room.hasRoom()).toBe(true);
+      await d.room.diskFull();
+      expect(d.room.fullAt()! / GB).toBeCloseTo(40, 3);
+      expect(await d.room.hasRoom()).toBe(false);
+      await d.days(4, ['a']);                                          // `b` is a spare by now
+      expect([await d.room.hasRoom(5 * GB), d.files.has('b')]).toEqual([true, false]);
+      expect(await d.room.hasRoom(15 * GB)).toBe(false);
+      vi.setSystemTime(Date.now() + FULL_FOR_MS);
+      expect([d.room.fullAt(), await d.room.hasRoom(15 * GB)]).toEqual([undefined, true]);
+    } finally { vi.useRealTimers(); }
   });
 });

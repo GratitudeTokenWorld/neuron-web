@@ -53,6 +53,8 @@ export interface BlockServerDeps {
   onBlockPush: () => BlockPushHandler | undefined;
   /** How a pushed block is written — serialised per path with the store's own writes (path-writes.ts). */
   write?: (path: string, data: Uint8Array) => Promise<void>;
+  /** A pushed block could not be written. */
+  failed?: (e: unknown) => void;
 }
 
 /** The request body, or null once it passes `max` bytes — read no further than that. */
@@ -159,6 +161,7 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
       } catch (e) {
         console.warn(`[SmokeStore] push-receive error for ${cid.slice(0, 20)}…:`, e instanceof Error ? e.message : String(e));
         if (e instanceof BlockRefusedError) return new Response(e.message, { status: e.status });
+        deps.failed?.(e);
         return new Response('Internal Error', { status: 500 });
       }
     }

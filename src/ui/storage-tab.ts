@@ -6,7 +6,7 @@
 import type { StorageOffer } from '../api/neuronchain-api';
 import { loadContentLibrary } from './content-library';
 import { $, escHtml } from './dom';
-import { leavingText, libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, spaceNoticeText, storageStatBarHtml } from './storage-view';
+import { deviceSpaceText, leavingText, libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, spaceNoticeText, storageStatBarHtml } from './storage-view';
 import { api, appState } from './state';
 
 export function setStorageTypeFields(type: string): void {
@@ -49,6 +49,18 @@ export async function refreshLeaving(): Promise<void> {
   if (!offer?.leaving) { counted = undefined; return; }
   counted = await api.getStorageCounted(offer.pub).catch(() => null);
   refreshStorage();
+}
+
+/** What the browser says of this device's space: asked when the tab opens, after an offer, and when a write found no room. */
+export async function refreshDeviceSpace(): Promise<void> {
+  const space = await api.getDeviceSpace().catch(() => null), box = document.getElementById('deviceSpaceNotice');
+  if (!space || !box) return;
+  const { text, ask } = deviceSpaceText(space, !!servingOffer()?.onThisDevice);
+  box.style.display = text ? 'block' : 'none';
+  $('#deviceSpaceText').textContent = text;
+  $('#btnKeepStorage').style.display = ask ? '' : 'none';
+  const field = $<HTMLInputElement>('#storageCapacityGB');
+  if (!field.value && document.activeElement !== field && space.suggestedGB > 0) field.value = String(space.suggestedGB);
 }
 
 const copiesOf = (cid: string) => { const f = api.getMyFile(cid); return { live: f?.copies ?? 0, ever: f?.copiesEver ?? 0 }; };

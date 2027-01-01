@@ -485,6 +485,7 @@ export class StorageManager extends EventEmitter {
     });
     store.onServed = cid => this.room.read(cid);
     store.isOwnBlock = cid => this.ownCids.has(cid);
+    store.onDiskFull = () => { void this.room.diskFull().then(() => this.emit('storage:providers-updated')).catch(() => {}); };
     store.onTodaysShelf = cid => this.dayShelf.has(cid);
     this.ownCheck = new OwnCheck({ ...drawn, shelf: this.dayShelf, relays: this.payRelays });
     this.ownPieces = new OwnPieces(store, (owner, cid, from) => this.readOwnBlocks(owner, cid, from));
@@ -1643,6 +1644,8 @@ export class StorageManager extends EventEmitter {
   }
 
   spaceNow(): SpaceNow { return spaceNow(this.offers()); }
+  /** Bytes here when the browser last had no more room, within a day. */
+  diskFullAt(): number | undefined { return this.room.fullAt(); }
 
   /** Why `owner` may not store a new file of `size` bytes now, by what this device knows; `grows`: how much more it stores in all then. */
   noRoomFor(owner: string, size: number, grows = size): string | undefined {

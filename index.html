@@ -1588,6 +1588,10 @@
         </div>
 
         <div id="storageSpaceNotice" role="status" style="display:none;background:rgba(245,158,11,.1);border:1px solid var(--warning);border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:13px;"></div>
+        <div id="deviceSpaceNotice" role="status" style="display:none;background:rgba(245,158,11,.1);border:1px solid var(--warning);border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:13px;">
+          <span id="deviceSpaceText"></span>
+          <button class="btn btn-outline" id="btnKeepStorage" style="display:none;margin-left:8px;font-size:12px;padding:3px 10px;">Ask to keep them</button>
+        </div>
         <div id="storagePay" style="margin-bottom:16px;"><span style="color:var(--text-muted)">&mdash;</span></div>
 
         <!-- My provider stats (shown when serving) -->
@@ -2432,7 +2436,9 @@ stop();</pre>
 <table class="help-table">
 <thead><tr><th>Method</th><th>Description</th></tr></thead>
 <tbody>
-<tr><td class="mono">serveStorage(o: { account: string; capacityGB: number }): Promise&lt;void&gt;</td><td>Offers space on this device to others under <code>account</code>, or changes how much. Paid from the storers' fees for each day the checks are passed.</td></tr>
+<tr><td class="mono">getDeviceSpace(): Promise&lt;DeviceSpace&gt;</td><td>What the browser says of the space on this device, how much to offer, and whether it has run out of room. What a browser says it allows is often no more than a polite number, so nothing here is a promise. Outside a browser the operator sets the limit, and there is nothing to say.</td></tr>
+<tr><td class="mono">askToKeepStorage(): Promise&lt;boolean&gt;</td><td>Asks the browser not to delete what is stored here when the disk gets tight. Best from a click: some ask the person. True: it will keep it.</td></tr>
+<tr><td class="mono">serveStorage(o: { account: string; capacityGB: number }): Promise&lt;void&gt;</td><td>Offers space on this device to others under <code>account</code>, or changes how much. Paid from the storers' fees for each day the checks are passed. Also asks the browser to keep what is stored (<code>askToKeepStorage</code>). Offer what the device has: one that runs out takes in no more.</td></tr>
 <tr><td class="mono">announceStorage(account: string): Promise&lt;void&gt;</td><td>Tells the network where this device is, so it can be asked for files. The node does it by itself, soon after <code>serveStorage</code> too.</td></tr>
 <tr><td class="mono">leaveStorage(account: string, leaving = true): void</td><td>Announces that this device will stop, so that others copy its files first. Until then it takes in nothing new, and still serves and is paid; <code>getStorageCounted</code> says when no file counts on it, and <code>stopServing</code> ends it. <code>false</code> takes it back.</td></tr>
 <tr><td class="mono">getStorageCounted(account: string): Promise&lt;{ people: number; bytes: number } | null&gt;</td><td>Whose files are paid for on this account's space, and how much that is, asked of the relays. Null: they did not all answer.</td></tr>

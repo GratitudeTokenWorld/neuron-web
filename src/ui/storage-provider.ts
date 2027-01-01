@@ -7,9 +7,47 @@ import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
 import { api, appState } from './state';
-import { refreshLeaving, refreshStorage, servingOffer } from './storage-tab';
+import { refreshDeviceSpace, refreshLeaving, refreshStorage, servingOffer } from './storage-tab';
+import { visiting } from './visit-bar';
+
+/**
+ * Asked once, under a new account: the network needs about ten times the space that its people fill, and few find the Storage tab. Not a window in the
+ * way: the backup key is on the screen and has to be saved first. Not for who came from another app, or whose device has no room to give.
+ */
+export async function offerAfterSignUp(el: HTMLElement, pub: string): Promise<void> {
+  const space = await api.getDeviceSpace().catch(() => null);
+  if (!space?.suggestedGB || visiting() || servingOffer()) return;
+  const box = document.createElement('div');
+  box.id = 'offerAfterSignUp';
+  box.style.cssText = 'margin-top:14px;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);';
+  box.innerHTML = `<strong>Keep files for others, and be paid for it</strong>
+    <p style="font-size:12px;color:var(--text-dim);margin:6px 0 10px;line-height:1.6;">Everybody's files are kept on the devices of people like you. Offer some space on this one: you are paid for each day it keeps files of people who pay. Offer only what is really free, and keep this page open often. You can change or stop it under Storage.</p>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input type="number" class="form-input" id="offerSpaceGB" aria-label="Space to offer, in GB" min="1" max="10000" value="${space.suggestedGB}" style="width:110px;" /> GB
+      <button class="btn btn-primary" id="btnOfferSpace">Offer Space</button>
+      <button class="btn btn-outline" id="btnOfferSpaceNo">Not Now</button>
+    </div>`;
+  el.append(box);
+  $('#btnOfferSpaceNo').addEventListener('click', () => box.remove());
+  const yes = $<HTMLButtonElement>('#btnOfferSpace');
+  yes.addEventListener('click', async () => {
+    const capacityGB = parseFloat($<HTMLInputElement>('#offerSpaceGB').value);
+    if (!(capacityGB > 0)) { toast('Enter a valid capacity in GB', 'error'); return; }
+    yes.disabled = true;
+    try {
+      await api.serveStorage({ account: pub, capacityGB });
+      box.textContent = `Thank you: this device now offers ${capacityGB} GB. You find it under Storage.`;
+      refreshStorage();
+    } catch (e) { toast(`Error: ${(e as Error).message}`, 'error'); yes.disabled = false; }
+  });
+}
 
 export function wireStorageProvider(): void {
+  $('#btnKeepStorage').addEventListener('click', async () => {
+    const kept = await api.askToKeepStorage();
+    toast(kept ? 'Your browser will keep the files' : 'Your browser did not agree. It may later, once you have used this page more often.', kept ? 'success' : 'info');
+    void refreshDeviceSpace();
+  });
   $('#btnServeStorage')?.addEventListener('click', async () => {
     const pub = $<HTMLSelectElement>('#storageProviderAccount').value;
     const capacityGB = parseFloat($<HTMLInputElement>('#storageCapacityGB').value);
@@ -25,6 +63,7 @@ export function wireStorageProvider(): void {
       toast(`Registered as storage provider: ${capacityGB} GB`, 'success');
       addLog(`Storage registered: ${capacityGB} GB for ${acc.username}`, 'success');
       refreshStorage();
+      void refreshDeviceSpace();
 
       // Announce presence after a short delay so the register block has time to
       // propagate to peers before the smoke address is announced.

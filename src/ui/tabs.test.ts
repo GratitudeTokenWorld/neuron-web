@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const asked = vi.hoisted(() => ({ providers: 0, files: 0, pay: 0, leaving: 0, drawn: 0 }));
+const asked = vi.hoisted(() => ({ providers: 0, files: 0, pay: 0, leaving: 0, space: 0, drawn: 0 }));
 vi.mock('./state', () => ({ api: { lookupStorageProviders: async () => { asked.providers++; }, resync: () => {} } }));
 vi.mock('./storage-tab', () => ({
   refreshStorage: () => { asked.drawn++; }, refreshArchiveFileCount: async () => { asked.files++; },
-  refreshStoragePay: async () => { asked.pay++; }, refreshLeaving: async () => { asked.leaving++; },
+  refreshStoragePay: async () => { asked.pay++; }, refreshDeviceSpace: async () => { asked.space++; }, refreshLeaving: async () => { asked.leaving++; },
 }));
 for (const m of ['./account-tab', './devices', './chain-tab', './explorer', './node-tab', './transfer-view']) vi.doMock(m, () => new Proxy({}, { get: (_, k) => (k === 'then' ? undefined : () => {}), has: () => true }));
 const click: Array<() => void> = [];
@@ -23,7 +23,7 @@ describe('the Storage tab', () => {
     const { refreshTab, STORAGE_ASK_MS, wireTabs } = await import('./tabs.js');
     wireTabs();
     for (let i = 0; i < 100; i++) refreshTab();
-    expect(asked).toEqual({ providers: 1, files: 1, pay: 1, leaving: 1, drawn: 100 });
+    expect(asked).toEqual({ providers: 1, files: 1, pay: 1, leaving: 1, space: 1, drawn: 100 });
     click[0]!();
     expect(asked.pay).toBe(2);
     vi.advanceTimersByTime(STORAGE_ASK_MS - 1);
@@ -31,6 +31,6 @@ describe('the Storage tab', () => {
     expect(asked.pay).toBe(2);
     vi.advanceTimersByTime(1);
     refreshTab();
-    expect(asked).toMatchObject({ providers: 3, files: 3, pay: 3, leaving: 3 });
+    expect(asked).toMatchObject({ providers: 3, files: 3, pay: 3, leaving: 3, space: 3 });
   });
 });

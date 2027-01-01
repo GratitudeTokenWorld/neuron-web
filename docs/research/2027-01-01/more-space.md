@@ -21,6 +21,9 @@ Today the free gigabyte asks for nothing in return. "In order to have 1 free GB 
 1. **Keep what is offered.** The app never calls `navigator.storage.persist()` (checked: no caller in `src/`). Without it a browser may delete everything a site stored when the disk gets tight
    ([MDN](https://developer.mozilla.org/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria)). Chrome decides by itself, Firefox asks the person. The form also takes any number up to 10,000 GB without asking the browser how much it allows
    (`navigator.storage.estimate()`). How often browsers really delete files here: not measured.
+   **Corrected when built, the same day:** the browser's number is no measure. To stop tracking, Chromium plans to answer "used + 10 GB" whatever the disk has
+   ([announcement](https://groups.google.com/a/chromium.org/g/blink-dev/c/7q0YGQNVkjs)), and it enforces another limit. So no offer is refused on it; it only helps to suggest a number. What a device really has shows when a write fails:
+   it then takes in no more for a day, and its person is told (`app/device-space.ts`, `storage/room.ts`).
 2. **Ask when it is easy.** A new person is asked once, right after sign-up, with a number filled in from the space the device has. Today one has to find the Storage tab and type a number.
 3. **An offer with room to grow.** "Up to 50 GB; start with 15": the app raises the offer itself, within what the person allowed, when space gets short. The space is there before anybody is asked. It writes a registration to the chain each time it grows, so in few large steps.
 4. **The free gigabyte for who gives space**, as decided, with two changes: **12.5 GB and not 10** (at ten, with everything used, the network is exactly full, and lost copies have nowhere to go), and **a small free part for everybody**, 100 MB say, for a phone often cannot give 12.5 GB,

@@ -36,6 +36,7 @@ export const API_CALLS = [
 export const API_NOT_OFFERED: Readonly<Partial<Record<keyof NeuronChainAPI, string>>> = {
   start: 'the program that opened the node does it', stop: 'the program that opened the node does it',
   registerKey: 'keys do not travel: this device has its own', createDeviceKey: 'joinRequest', joinAsDevice: 'join', on: 'GET /v1/events', openFile: 'GET /v1/files/<cid>', openStreamUrl: 'for a page',
+  getDeviceSpace: 'what a browser says', askToKeepStorage: 'asks a browser',
 };
 
 const NODE_CALLS = ['pub', 'code', 'joined', 'joinRequest', 'join'] as const satisfies readonly (keyof AppNode)[];

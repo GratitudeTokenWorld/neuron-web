@@ -34,12 +34,13 @@ import { openStreamUrl } from '../network/stream-sw';
 import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS, STORAGE_TICK_MS, storageTiming } from '../engine/content/provider-ledger';
 import { identifier, keysOf } from '../app/accounts';
 import { NeuronError, refusal, ERRORS, type ErrorCode } from '../app/errors';
+import { askToKeep, readDeviceSpace, type DeviceSpace } from '../app/device-space';
 import { Files, type OwnFile, type PublishedFile, type PublishEstimate, type PublishOptions, type Visibility } from '../app/files';
 import { Payments } from '../app/payments';
 import { ApiEventSource, type ApiEvents } from './events';
 
 export { formatUNIT, parseUNIT, parseUnitAmount, NeuronError, ERRORS };
-export type { ApiEvents, Block, ErrorCode, FileRecord, KeyPair, NetworkType, NodeStats, OwnFile, PublishedFile, PublishEstimate, PublishOptions, SpaceNow, StorageProvider, Visibility };
+export type { ApiEvents, Block, DeviceSpace, ErrorCode, FileRecord, KeyPair, NetworkType, NodeStats, OwnFile, PublishedFile, PublishEstimate, PublishOptions, SpaceNow, StorageProvider, Visibility };
 
 export interface AccountView {
   pub: string;
@@ -390,8 +391,19 @@ export class NeuronChainAPI {
 
   // ── Offering storage ──────────────────────────────────────────────────────
 
-  /** Offers space on this device to others under `account`, or changes how much. Paid from the storers' fees for each day the checks are passed. */
+  /**
+   * What the browser says of the space on this device, how much to offer, and whether it has run out of room. What a browser says it allows is often
+   * no more than a polite number, so nothing here is a promise. Outside a browser the operator sets the limit, and there is nothing to say.
+   */
+  getDeviceSpace(): Promise<DeviceSpace> { return readDeviceSpace(this.node.storage.diskFullAt()); }
+  /** Asks the browser not to delete what is stored here when the disk gets tight. Best from a click: some ask the person. True: it will keep it. */
+  askToKeepStorage(): Promise<boolean> { return askToKeep(); }
+  /**
+   * Offers space on this device to others under `account`, or changes how much. Paid from the storers' fees for each day the checks are passed.
+   * Also asks the browser to keep what is stored ({@link askToKeepStorage}). Offer what the device has: one that runs out takes in no more.
+   */
   async serveStorage(o: { account: string; capacityGB: number }): Promise<void> {
+    void askToKeep();   // not waited for: a person may leave the question open
     const r = await this.node.registerStorage(o.account, o.capacityGB, keysOf(this.node, o.account));
     if (!r.success) throw refusal(r.error);
   }
