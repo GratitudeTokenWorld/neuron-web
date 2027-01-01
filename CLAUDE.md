@@ -18,7 +18,7 @@ The constitution is [docs/PRINCIPLES.md](docs/PRINCIPLES.md). Short form:
    node needs, no dependency that can later charge rent or vanish.
 3. **Absolute decentralisation, reached progressively.** No required party in
    any role; `O(own + followed)` at 10¹⁰ users; code changes ratified by a
-   majority of node operators (vote and upgrade path are **unbuilt** — do not
+   majority of node operators (the vote is advice only, the upgrade path **unbuilt** — do not
    assume them away).
 4. **Screen through SECURITY → PERFORMANCE → DECENTRALISATION, in that order.**
    Security is a gate, not a weighting. What to screen for:
@@ -79,7 +79,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2027-01-01): **4,313 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 364 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2027-01-01): **4,359 tests, four of them Linux-only and five opt-in (a server, its program with and without an S3-style server, and two copies of one server, on a live local relay: `NEURON_LIVE_RELAY=1`, the copies `NEURON_LIVE_TWIN=1` too), no expected-fail holes / 368 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -130,7 +130,7 @@ src/main.ts       small entry: boots, then wires the UI modules in order
 src/ui/           the browser UI, one module per area; it uses `api` and `wallet` from ui/state.ts and nothing below (boundary.test.ts)
 src/api/          the API: neuronchain-api.ts (any app), wallet-api.ts (a program trusted with the keys), events.ts, examples.ts
 src/app/          what the API does, without a DOM: session, wallet, pins, signup, recovery, security, devices, payments,
-                  files, errors (fixed codes), person.ts (the callbacks that need a human)
+                  files, votes, errors (fixed codes), person.ts (the callbacks that need a human)
 src/connect/      the signer: what another app may ask (protocol, client) and the window that asks the person (connect.html; ARCHITECTURE §10.8)
 src/lib/          the entries of the package: api, wallet, connect, node (+ the loopback program neuron-node)
 examples/         two example apps, served by `npm run devnet`; never in a build
@@ -146,7 +146,7 @@ src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-s
 src/ledger/       EngineLedger — app↔engine bridge (+ engine/ pure rules) + integration tests
 src/engine/       pure, tested core (`@noble/*` only, no browser):
   core/           hashing, keys, blocks, accumulator, attestations, identity,
-                  open-identity, open-log (who was judged, counted), trusted-attesters, counterparty-proof, key-blob-sig, nft, sub-accounts,
+                  open-identity, open-log (who was judged, counted), vote (on new versions; advice, §14.1), trusted-attesters, counterparty-proof, key-blob-sig, nft, sub-accounts,
                   sub-cut, checkpoint, anchor-state, send-outcome, ubi, pruning (rule only), stale-source
   node/           partial replication, delta sync, archival, snapshots
   consensus/      VRF, sortition, committees, weight, slashing, fraud

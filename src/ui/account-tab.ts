@@ -7,6 +7,7 @@ import { formatUNIT } from '../api/neuronchain-api';
 import { $, escHtml, jsArg, toast, trunc } from './dom';
 import { api, appState, wallet } from './state';
 import { refreshTransfer } from './transfer-view';
+import { refreshVotes } from './votes';
 
 export function refreshAccount() {
   const tbody = $('#myAccounts');
@@ -52,4 +53,5 @@ export function refreshAccount() {
   } else {
     secCard.style.display = 'none';
   }
+  refreshVotes();
 }

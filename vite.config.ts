@@ -125,6 +125,7 @@ export default defineConfig(({ command }) => {
       '/recall': { target: 'http://localhost:9092' },
       '/sub-cut': { target: 'http://localhost:9092' },
       '/outcome': { target: 'http://localhost:9092' },
+      '/vote': { target: 'http://localhost:9092' },
       '/open-log': { target: 'http://localhost:9092' },
       '/token': { target: 'http://localhost:9092' },
       '/block': { target: 'http://localhost:9092' },

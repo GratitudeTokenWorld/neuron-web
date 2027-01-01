@@ -3252,7 +3252,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | R4 | **The identity-commitment registry is itself global state** — keep it tiny (nullifiers only) and shardable, or anchor it externally if it grows. | **open** — registry unbuilt | `engine/core/identity.ts` |
 | R5 | **Super-node incentives & shard security** (takeover/eclipse) are the make-or-break operational risks. The bonded-stake + slashing + randomized-committee design addresses the economics; the residual risks are **slashing/fraud-proof completeness** (a missed equivocation case = free attack), **randomness liveness/bias** (a stalled or grindable seed breaks committee assignment), and **bonding participation** (too few bonded validators per shard ⇒ small, bribable committees). Also: DHT eclipse resistance, minimum super-nodes per shard, attestation collusion bounds. Budget real design + adversarial-testing time for all of them. | **open** | `src/engine/consensus` |
 | R6 | **10B pure-P2P is unsolved**; the tiered-hybrid topology is what makes it tractable — accept the (open-membership, redundant) super-node/relay tiers. | accepted | §3 |
-| R7 | **Governance is unbuilt, and must not be assumed away** — neither the code-sync/upgrade path nor the operator vote exists. | **open** — unbuilt | §14.1 |
+| R7 | **Governance must not be assumed away**: the vote exists but is advice, for one operator's relays make the electorate; the upgrade path does not exist. | **open** — advice only | §14.1 |
 | R8 | **Failure-domain inference has residual gaps.** Correlated downtime is evidence and not proof — equally consistent with one datacentre, one ISP, or one bad afternoon. It needs time to accumulate, so a fleet of fresh identities is indistinguishable from a fleet of fresh honest nodes until they have failed a few times. And an attacker able to DoS two honest holders simultaneously can make them *look* correlated and steer placement away from both: a sustained attack that degrades placement without stealing anything — a poor trade for them, but a real capability. | recorded, not solved | `engine/content/failure-domain.ts` |
 | R9 | **The opportunistic cache hit rate has never been measured**, and every replication policy depends on caches absorbing 84–95% of reads on hot content. Holder serving capacity is assumed too, and Principle 1 guarantees a long low tail of small devices. **Both must be measured before the curve is tuned further.** | **open** — unmeasured. As wired it is close to nil at scale: a reader cannot find another reader (S63), and a file's known holders fill all 8 places | §8.3, `sim/demand-replication.ts` |
 | R10 | **A settlement whose burn exceeded its mint was refused, and the burn was never charged**; an account that never registered as a provider never burned (`sim/storage-burn.ts`: 10 years of a 50 GB uploader collected 0%). | **GONE 2026-12-29** with the settle block and pay per read (HISTORY.md §5.2) | `ledger/engine/block-rules.test.ts` (a block of that type is refused) |
@@ -3322,17 +3322,39 @@ Not security findings, recorded so they are not lost:
 
 ## 14. Unbuilt commitments
 
-### 14.1 Governance — the upgrade path and the operator vote
+### 14.1 Governance — the vote is built as advice, the upgrade path is not
 
-PRINCIPLES.md → 3 says changes will be ratified by a majority of node operators.
-Neither half exists: (a) the **cross-node code-sync / upgrade path**, which is
-itself a place a required party could enter unnoticed, since whoever publishes
-the upgrade is trusted by everyone who applies it; and (b) the **operator vote**
-— who counts as an operator, how a vote is weighted without recreating
-one-machine-one-vote Sybil exposure, and how a node refuses an upgrade it did not
-ratify. Until then, keep consensus-visible changes small, reversible and
-documented (§1.3); federation-visible changes (what relays broadcast) are also
-the kind of thing operators would ratify.
+**The vote (D30, built 2027-01-01; rules `engine/core/vote.ts`, relay `relay/votes.ts`, device `app/votes.ts`, question `ui/votes.ts`).** Everybody votes on a new version, once and
+alike, for 30 days; it is accepted with Yes from more than half of the group, which is everybody who used the software on 10 of those days plus everybody who voted. So who was there and
+did not answer is a No, and staying away helps nobody. The app stops until its person has answered; they may change the answer until the end. That question is the app's, not a rule of
+the network: another client can leave it out, and its people then count as No.
+
+- **Nothing of it is on the chain** (the smallest chain wins, DECISIONS 2026-12-29; the study had a block for each ballot). A ballot, a backing and "used today" are signed statements.
+  The relays keep them while the vote is open and then drop them. For 30 days more a relay keeps how it counted each of its people; what stays, for 400 days, is the proposal with the signed counts.
+- **Who counts whom.** A relay counts the people *it* judged (§10.2), so the counts add up and no relay needs to hold everybody. Each publishes a root over its people, so a person
+  can check how they were counted; the relay tells only who signs the question with that account's key. One missing count means no result, never a smaller one; after 14 days the vote
+  ends without any. A key that signed two first blocks is one person: before counting, the relays tell one another whom they count, and whoever is named
+  twice is settled by exchanging that key's first blocks.
+- **Days are the relays' clock**, never the account's: a statement counts on the day it names and no other. Devices speak for their person; only the main account votes.
+  A relay counts only once every other relay has told it of each day. One that was away for more than three days learns who was there from the others, and believes what both say:
+  then one of them can keep somebody's silence from counting as No, by not naming them.
+- **Proposals.** Any person may make one; it waits until three people, or one in a thousand, stand behind it. At most one vote begins a week: the relays each sign which they would
+  begin, and it begins when more than half name the same, so a backer who shows up at one relay at midnight cannot split them. If all have named
+  something, but not the same, it is the one named most, then the lowest. After its first day a vote begins at a relay only if more than half have it open: a pick held back for weeks
+  would else begin one with a day left to answer. No relay begins one that too few people back by what it holds itself. Who backed one that fails waits 60 days, then 120, and so on.
+- **No stranger can stop the app**: a vote is shown only if more than half of the *baked* relays say so, each in a signed answer with the app's own time in it. If no relay takes an
+  answer the person goes on and is asked at the next start.
+- **Who judges faces** (`attesters`): two thirds, and accounts younger than the question have no vote, or the judges could make their own electorate.
+- **Found out, not prevented:** a relay that counts otherwise than its people signed. Every relay has every ballot, works out the others' counts too, and says where it differs; the app shows
+  "the relays do not agree on this count" when more than half say so of one relay.
+
+**Advice only, and why.** All three relays belong to one operator, and the relays make the electorate: they could decide any vote. It binds once they are several independent
+parties with a shared register of faces (D0b); PRINCIPLES.md → 3 changes its wording then. **Each relay holds every statement today**, O(people) while a vote is open and 20,000
+people at most (`MAX_PEOPLE`), like its other tables; the per-account relay groups that would bound it are unbuilt.
+
+**Unbuilt:** (a) the **upgrade path**: whoever publishes a build is trusted by all who load it, and a page cannot check what its origin serves. It needs builds that come out the same
+on two machines (measured on one only) and relays that install only what was accepted; (b) the **emergency switch-off** that lapses unless a vote confirms it within 30 days. Until then, keep
+consensus-visible changes small, reversible and documented (§1.3).
 
 ### 14.2 DHT content and provider routing
 

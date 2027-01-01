@@ -69,6 +69,7 @@ export const UBI_POT_FILE = process.env.UBI_POT_FILE || inData('.relay-ubi-pot.j
 export const ATTENDANCE_FILE = process.env.ATTENDANCE_FILE || inData('.relay-attendance.json');
 export const HEARD_FILE = process.env.HEARD_FILE || inData('.relay-heard.json');
 export const OPEN_LOG_FILE = process.env.OPEN_LOG_FILE || inData('.relay-open-log.json');
+export const VOTES_FILE = process.env.VOTES_FILE || inData('.relay-votes.json');
 export const GIVES_FILE = process.env.GIVES_FILE || inData('.relay-gives.json');
 export const PRESENCE_HISTORY_FILE = process.env.PRESENCE_HISTORY_FILE || inData('.relay-presence-history.json');
 // The drawn people's results of today and yesterday (day-checks.ts).

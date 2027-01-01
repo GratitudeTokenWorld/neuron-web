@@ -33,7 +33,7 @@ export function setPubsubRef(p: PubsubHandle) { pubsubRef = p; }
  * same GET endpoints a client uses, fed through the same verifying archive
  * functions, so a lying peer can hand us nothing we keep.
  */
-const PEER_HTTP_BASES = PEER_RELAYS.map(peerRelayHttpBase).filter(Boolean);
+export const PEER_HTTP_BASES: readonly string[] = PEER_RELAYS.map(peerRelayHttpBase).filter(Boolean);
 
 /** A peer's JSON answer, unverified: any JSON value, and property reads are safe on all but null. */
 type PeerJson = Record<string, unknown> | null;

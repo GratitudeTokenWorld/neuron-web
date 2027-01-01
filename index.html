@@ -592,6 +592,16 @@
     }
     .btn-copy:hover { color: var(--accent); }
 
+    /* The question of a vote: under the camera, over everything else. */
+    .vote-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 1500; align-items: center; justify-content: center; padding: 16px; overflow-y: auto; }
+    .vote-modal.active { display: flex; }
+    .vote-modal-inner { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; width: 100%; max-width: 560px; max-height: 100%; overflow-y: auto; }
+    .vote-name { font-size: 16px; font-weight: 600; margin-bottom: 8px; overflow-wrap: anywhere; }
+    .vote-text { font-size: 13px; color: var(--text-dim); margin: 0 0 10px; white-space: pre-line; overflow-wrap: anywhere; }
+    .vote-release { font-size: 12px; color: var(--text-muted); margin: 0 0 10px; overflow-wrap: anywhere; }
+    .vote-head { font-size: 13px; font-weight: 600; margin: 12px 0 8px; }
+    .vote-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; }
+
     /* Camera modal */
     .camera-modal {
       display: none;
@@ -1173,6 +1183,13 @@
 <body>
   <div class="toast-container" id="toasts"></div>
 
+  <div class="vote-modal" id="voteModal" role="dialog" aria-modal="true" aria-labelledby="voteQuestion">
+    <div class="vote-modal-inner">
+      <div id="voteQuestion"></div>
+      <div class="btn-group" id="voteButtons"></div>
+    </div>
+  </div>
+
   <div class="camera-modal" id="cameraModal">
     <div class="camera-modal-inner">
       <!-- Single instruction line, above the feed. The close button is a SIBLING of
@@ -1473,6 +1490,22 @@
           <button class="btn btn-outline" id="btnUpdatePin">Change PIN</button>
           <button class="btn btn-outline" id="btnUpdateFace">Re-enroll Face</button>
         </div>
+      </div>
+
+      <div class="card" id="votesCard" style="display:none;">
+        <div class="card-title">New versions</div>
+        <p style="color:var(--text-dim);font-size:13px;margin-bottom:12px;">The people who use this software vote on its next version. A vote is open for 30 days, and every person counts once. It is accepted with Yes from more than half of those who used the software on at least 10 of the 30 days or voted. For now the result is advice.</p>
+        <div class="form-group" id="voteWho"><label class="form-label" for="voteAccount">Account</label><select class="form-select" id="voteAccount"></select></div>
+        <div id="voteLists"></div>
+        <div id="votesStatus" role="alert" style="font-size:13px;color:var(--danger);margin:8px 0;"></div>
+        <details style="margin-top:12px;">
+          <summary style="cursor:pointer;font-size:13px;">Propose a version</summary>
+          <p style="color:var(--text-dim);font-size:12px;margin:8px 0 12px;">Once enough people stand behind it, everybody is asked; at most one vote begins each week. Who stood behind a proposal that was not accepted must wait 60 days to back another, and twice as long each time.</p>
+          <div class="form-group"><label class="form-label" for="proposeName">Name</label><input type="text" class="form-input" id="proposeName" maxlength="80" /></div>
+          <div class="form-group"><label class="form-label" for="proposeText">What changes</label><textarea class="form-textarea" id="proposeText" rows="4" maxlength="2000"></textarea></div>
+          <div class="form-group"><label class="form-label" for="proposeRelease">Git commit or SHA-256 of the version</label><input type="text" class="form-input" id="proposeRelease" maxlength="64" spellcheck="false" autocomplete="off" /></div>
+          <div class="btn-group"><button class="btn btn-outline" id="btnPropose">Propose it</button></div>
+        </details>
       </div>
 
     </div>
@@ -2734,6 +2767,18 @@ interface PublishEstimate {
 <tr><td class="mono">readServerRequest(request: string): ServerRequest</td><td>What a server's join request says, before anything is signed.</td></tr>
 <tr><td class="mono">approveServer(pub: string, request: string): Promise&lt;{ answer: string; username: string }&gt;</td><td>Lets a server join as a device; the answer goes to that server. Needs the PIN.</td></tr>
 <tr><td class="mono">revokeDevice(pub: string, device: string): Promise&lt;{ cutAt: number }&gt;</td><td>Cuts a device off for good; what it holds goes to the account. Needs the PIN. <code>cutAt</code>: its last block that counts.</td></tr>
+</tbody>
+</table>
+<h4>Votes on new versions</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">votes(): Promise&lt;VoteOverview&gt;</td><td>What is being voted on, what waits for people to back it, and what has ended, as more than half of the relays say. A vote is open for 30 days. It passes with Yes from more than half of everybody who used the software on 10 of them or voted; who did neither does not count.</td></tr>
+<tr><td class="mono">onVotes(f: (v: VoteOverview) =&gt; void): () =&gt; void</td><td>Called when the relays were asked again, every few hours. Returns what ends it.</td></tr>
+<tr><td class="mono">vote(pub: string, id: string, yes: boolean): Promise&lt;void&gt;</td><td>An account's answer, after <code>votes</code>. It may be changed while the vote is open.</td></tr>
+<tr><td class="mono">howCounted(pub: string, id: string): Promise&lt;HowCounted&gt;</td><td>How an account was counted in a vote that is over, as the relay that counted it proves; for 30 days after the end. Nobody else is told.</td></tr>
+<tr><td class="mono">proposeVersion(pub: string, q: { name: string; text: string; release: string }): Promise&lt;string&gt;</td><td>Proposes a version to everybody. <code>release</code>: its git commit or SHA-256. It is voted on once enough people back it. Returns its id.</td></tr>
+<tr><td class="mono">backProposal(pub: string, id: string): Promise&lt;void&gt;</td><td>Stands behind a proposal: one at a time. If it fails, the next one must wait 60 days, and twice as long each time.</td></tr>
 </tbody>
 </table>
 <pre class="help-pre">interface OwnAccount { pub: string; username: string; createdAt: number; /** A device of another account of the same person. */ isDevice: boolean }

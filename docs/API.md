@@ -984,6 +984,56 @@ revokeDevice(pub: string, device: string): Promise<{ cutAt: number }>
 
 Cuts a device off for good; what it holds goes to the account. Needs the PIN. `cutAt`: its last block that counts.
 
+## Votes on new versions
+
+### votes
+
+```ts
+votes(): Promise<VoteOverview>
+```
+
+What is being voted on, what waits for people to back it, and what has ended, as more than half of the relays say. A vote is open for 30 days. It passes with Yes from more than half of everybody who used the software on 10 of them or voted; who did neither does not count.
+
+### onVotes
+
+```ts
+onVotes(f: (v: VoteOverview) => void): () => void
+```
+
+Called when the relays were asked again, every few hours. Returns what ends it.
+
+### vote
+
+```ts
+vote(pub: string, id: string, yes: boolean): Promise<void>
+```
+
+An account's answer, after `votes`. It may be changed while the vote is open.
+
+### howCounted
+
+```ts
+howCounted(pub: string, id: string): Promise<HowCounted>
+```
+
+How an account was counted in a vote that is over, as the relay that counted it proves; for 30 days after the end. Nobody else is told.
+
+### proposeVersion
+
+```ts
+proposeVersion(pub: string, q: { name: string; text: string; release: string }): Promise<string>
+```
+
+Proposes a version to everybody. `release`: its git commit or SHA-256. It is voted on once enough people back it. Returns its id.
+
+### backProposal
+
+```ts
+backProposal(pub: string, id: string): Promise<void>
+```
+
+Stands behind a proposal: one at a time. If it fails, the next one must wait 60 days, and twice as long each time.
+
 ## Its types
 
 ```ts

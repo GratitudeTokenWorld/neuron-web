@@ -22,6 +22,7 @@ import { noteArchivedBlock } from './send-outcomes.js';
 import { notePotBlock } from './ubi-pot.js';
 import { noteJudgedOpen } from './open-log.js';
 import { judgeOf } from '../src/engine/core/open-log.js';
+import { dayOf } from '../src/engine/core/vote.js';
 import { checkpointPolicyFrom } from '../src/engine/core/checkpoint.js';
 import { mintsItsToken } from '../src/engine/core/nft.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
@@ -80,6 +81,19 @@ export function judgedBy(network: string, openHash: string): string | undefined 
   const row = engineBlockStore.byHash(network, openHash);
   return row && judgeOf(decodeBlock(row.block), admissionPolicy(network));
 }
+
+/** An account's attested opens here; more than one only of a key that signed two. */
+const opensOf = (network: string, account: string): Block[] => engineBlockStore.atIndex(network, account, 0).filter(r => r.type === 'open').map(r => decodeBlock(r.block));
+/** Who counts this person in a vote (votes.ts): one relay, whatever they signed. */
+export function personsJudge(network: string, account: string): string | undefined {
+  const policy = admissionPolicy(network);
+  return opensOf(network, account).flatMap(b => judgeOf(b, policy) ?? []).sort()[0];
+}
+/** The day an account was opened, by the date its attesters signed for. */
+export const openedOnDay = (network: string, account: string): number | undefined => {
+  const days = opensOf(network, account).map(b => dayOf(b.timestamp));
+  return days.length > 0 ? Math.min(...days) : undefined;
+};
 
 /** An index-0 block must pass the shared open rule for the network it is filed under. */
 function admissibleOpen(block: Block, network: string): boolean {

@@ -58,7 +58,7 @@ DECISIONS.md under the date given.
 | D27 | A credit covered by the recipient's checkpoint is final — built | DECISIONS 2026-12-24 |
 | D28 | The idle-balance charge above 2M; build only after the earning rates are set — not built ([D28-idle-balance-charge.md](research/2026-12-21/D28-idle-balance-charge.md)) | DECISIONS 2026-12-24 |
 | D29 | Counting humans from the attesters' signed open logs — the logs are built and only logged (ARCHITECTURE §10.2); counting the *active* by sampling comes with D30 ([D29-counting-humans.md](research/2026-12-21/D29-counting-humans.md)) | DECISIONS 2026-12-24 |
-| D30 | Governance by vote of active humans, built into the app — not built ([D30-governance.md](research/2026-12-21/D30-governance.md)) | DECISIONS 2026-12-24 |
+| D30 | Governance by vote of active humans, built into the app — built as advice (ARCHITECTURE §14.1): vote, count, question in the app, backers; not built: emergency switch-off, versions that install themselves, a binding result ([D30-governance.md](research/2026-12-21/D30-governance.md)) | DECISIONS 2026-12-24 |
 | D31 | Clients start from a checkpoint only for accounts they follow — built | DECISIONS 2026-12-24 (later) |
 | D0b | One human beyond two relays: D0b.1–D0b.9 (face model chosen and built; its evidence is in the private research repo) | DECISIONS 2026-12-24 (later); open parts above |
 | D32 | A reader finds holders from a list the owner signs (built); readers pass popular files on, and the copy limit rises with distinct readers (not built) | DECISIONS 2026-12-24 (later); ARCHITECTURE §8.5 |

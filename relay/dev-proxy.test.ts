@@ -6,7 +6,7 @@ const read = (p: string): string => readFileSync(new URL(p, import.meta.url), 'u
 /** Not asked of the app's own origin. */
 const NOT_PASSED_ON: Record<string, string> = {
   '/log-reload': 'a middleware of the dev server', '/relay-info': 'asked at the addresses of relays only',
-  '/day': 'between relays', '/day-pay': 'between relays', '/day-first': 'between relays',
+  '/day': 'between relays', '/day-pay': 'between relays', '/day-first': 'between relays', '/vote-sync': 'between relays',
 };
 
 describe('the dev server', () => {

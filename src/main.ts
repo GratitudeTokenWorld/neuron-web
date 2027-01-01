@@ -31,6 +31,7 @@ import { wireStorageProvider } from './ui/storage-provider';
 import { wireStreamGlobals } from './ui/streams';
 import { wireRetrieve } from './ui/retrieve';
 import { showVisit } from './ui/visit-bar';
+import { wireVotes } from './ui/votes';
 
 // ──── Single-tab lock ────
 if (!await acquireTabLock()) {
@@ -84,6 +85,7 @@ wireStoreContent();
 wireStreamGlobals();
 wireRetrieve();
 wireClearLibrary();
+wireVotes();
 showVisit();
 // Brought back by the browser's Back: its lock and its channel are gone.
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });

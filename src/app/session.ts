@@ -9,6 +9,7 @@ import type { KV } from './device-seal';
 import { Pins } from './pins';
 import { ShareRepair } from './share-redundancy';
 import { clearAllAttempts } from './signup-attempt';
+import { Votes } from './votes';
 import { Wallet, type WalletAccount } from './wallet';
 
 export type Log = (text: string, level?: 'info' | 'success' | 'warn' | 'error') => void;
@@ -20,12 +21,14 @@ export class Session {
   readonly wallet: Wallet;
   readonly pins: Pins;
   readonly shares: ShareRepair;
+  readonly votes: Votes;
   private sweep: ReturnType<typeof setTimeout> | undefined;
 
   constructor(readonly node: NeuronNode, readonly store: KV, readonly log: Log) {
     this.wallet = new Wallet(node, store);
     this.pins = new Pins(this.wallet, node);
     this.shares = new ShareRepair(node, log);
+    this.votes = new Votes(node, this.wallet, store);
   }
 
   async start(): Promise<void> {
@@ -42,10 +45,12 @@ export class Session {
     void node.sweepWithdrawnContent().catch(() => {});
     for (const acc of wallet.accounts) await this.replayOpen(acc);
     void node.publishLocalData();
+    this.votes.start();
   }
 
   async stop(): Promise<void> {
     clearTimeout(this.sweep);
+    this.votes.stop();
     await this.node.stop();
   }
 

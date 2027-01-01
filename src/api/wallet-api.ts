@@ -24,6 +24,7 @@ import { importBackupKey, recover } from '../app/recovery';
 import { changeFace, changePin } from '../app/security';
 import { type Log, Session } from '../app/session';
 import { type NewAccount, signUp } from '../app/signup';
+import type { EndedVote, HowCounted, OpenVote, VoteOverview, VoteQuestion, WaitingProposal } from '../app/votes';
 import { type JoinRequest, joinFingerprint, parseJoinRequest } from '../engine/core/join-request';
 import { LOGIN_FOR_MS, type LoginProof, signLogin } from '../connect/protocol';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
@@ -31,7 +32,7 @@ import { NeuronNode } from '../network/node';
 import { NeuronChainAPI } from './neuronchain-api';
 
 export { FaceCheckError };
-export type { LoginProof, CameraRun, FaceFailure, JudgedCapture, JudgedRebind, JudgedRecovery, KV, Log, NewAccount, Person, PinAnswer, PinState, Refused, Step };
+export type { LoginProof, CameraRun, FaceFailure, JudgedCapture, JudgedRebind, JudgedRecovery, KV, Log, NewAccount, Person, PinAnswer, PinState, Refused, Step, EndedVote, HowCounted, OpenVote, VoteOverview, VoteQuestion, WaitingProposal };
 
 export interface OwnAccount { pub: string; username: string; createdAt: number; /** A device of another account of the same person. */ isDevice: boolean }
 /** What a server asks for. `code` is on its screen too: approve only if they are the same. */
@@ -136,4 +137,22 @@ export class WalletAPI {
   approveServer(pub: string, request: string): Promise<{ answer: string; username: string }> { return approveServer(this.session, pub, request); }
   /** Cuts a device off for good; what it holds goes to the account. Needs the PIN. `cutAt`: its last block that counts. */
   revokeDevice(pub: string, device: string): Promise<{ cutAt: number }> { return revokeDevice(this.session, pub, device); }
+
+  // ── Votes on new versions ─────────────────────────────────────────────────
+
+  /**
+   * What is being voted on, what waits for people to back it, and what has ended, as more than half of the relays say. A vote is open for 30 days. It passes with Yes from more
+   * than half of everybody who used the software on 10 of them or voted; who did neither does not count.
+   */
+  votes(): Promise<VoteOverview> { return this.session.votes.look(); }
+  /** Called when the relays were asked again, every few hours. Returns what ends it. */
+  onVotes(f: (v: VoteOverview) => void): () => void { return this.session.votes.onChange(f); }
+  /** An account's answer, after {@link votes}. It may be changed while the vote is open. */
+  vote(pub: string, id: string, yes: boolean): Promise<void> { return this.session.votes.vote(pub, id, yes); }
+  /** How an account was counted in a vote that is over, as the relay that counted it proves; for 30 days after the end. Nobody else is told. */
+  howCounted(pub: string, id: string): Promise<HowCounted> { return this.session.votes.howCounted(pub, id); }
+  /** Proposes a version to everybody. `release`: its git commit or SHA-256. It is voted on once enough people back it. Returns its id. */
+  proposeVersion(pub: string, q: { name: string; text: string; release: string }): Promise<string> { return this.session.votes.propose(pub, q); }
+  /** Stands behind a proposal: one at a time. If it fails, the next one must wait 60 days, and twice as long each time. */
+  backProposal(pub: string, id: string): Promise<void> { return this.session.votes.back(pub, id); }
 }
