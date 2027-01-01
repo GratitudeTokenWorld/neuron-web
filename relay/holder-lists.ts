@@ -26,7 +26,7 @@ import {
 } from './rate-limit.js';
 import { forgetNetwork } from './network-keys.js';
 
-/** ASSUMED, not measured; at most about 50 MB of JSON. */
+/** ASSUMED, not measured; at most about 50 MB of JSON, and 120 MB if every file were in slices. */
 export const MAX_HOLDER_LISTS = 20_000;
 const TRIM_HEADROOM = 500;
 

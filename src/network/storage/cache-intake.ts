@@ -14,7 +14,9 @@ import type { CachedOwner, SmokeStore } from '../smoke-store';
 import { verifyStorageMsg } from '../storage-signing';
 import { STREAM_CHUNK_SIZE } from '../smoke/manifest';
 import { askedRedundancyTarget, signReceipt } from './receipts';
-import { cachePayload, cacheRequestExpired, requestCids } from './payloads';
+import { cachePayload, cacheRequestExpired, requestCids, sliceRefs } from './payloads';
+import { sliceLength } from '../../engine/content/slices';
+import type { SliceRef } from '../smoke/slice-source';
 import { staleCacheRequest, type WithdrawalClock } from './withdrawal-clock';
 import { attestedClaimant, claimOf, heldForSomeone, MAX_CLAIMANTS_PER_CID } from './claims';
 import type { CacheRequest, StorageReceipt } from './types';
@@ -419,6 +421,11 @@ export class CacheIntake {
       console.warn('[StorageManager] Rejected cache request - invalid signature');
       return;
     }
+    const slices = sliceRefs(allCids, req.slices);
+    if (!slices) {
+      console.warn(`[StorageManager] Rejected cache request for ${req.cid.slice(0, 16)}…: its slices make no file`);
+      return;
+    }
     if (cacheRequestExpired(req.timestamp, Date.now())) {
       console.warn(`[StorageManager] Rejected cache request for ${req.cid.slice(0, 16)}…: signed too long ago — a replay`);
       return;
@@ -435,8 +442,9 @@ export class CacheIntake {
 
     let absent = 0;
     for (const c of allCids) if (!await store.isCached(c).catch(() => false)) absent++;
-    // Every piece but the last is one full chunk; the root is small. So this is the least it takes.
-    if (absent > 0 && await this.deps.hasRoom?.(Math.max(0, absent - 2) * STREAM_CHUNK_SIZE) === false) {
+    // Every piece but the last is one full chunk, or a slice of one; the root and the slice lists are small. So this is the least it takes.
+    const least = slices.size > 0 ? Math.max(0, absent - allCids.length + slices.size - 1) * sliceLength(STREAM_CHUNK_SIZE) : Math.max(0, absent - 2) * STREAM_CHUNK_SIZE;
+    if (absent > 0 && await this.deps.hasRoom?.(least) === false) {
       console.warn(`[StorageManager] Not taking in ${req.cid.slice(0, 16)}…: no room left of what is offered`);
       return;
     }
@@ -447,7 +455,7 @@ export class CacheIntake {
       uploaderPub: req.uploaderPub, publishedAt: req.timestamp,
       attested: attestedClaimant(req.ownerOpen, req.uploaderPub, ledger.identityPolicy),
     };
-    await this.takeIn(req, allCids, owner, myProviderPub);
+    await this.takeIn(req, allCids, owner, myProviderPub, false, slices);
   }
 
   /**
@@ -468,7 +476,7 @@ export class CacheIntake {
   /** Fetch what is missing of a verified request, and confirm. True once all of it is held for `owner`. */
   private async takeIn(
     req: Pick<CacheRequest, 'cid' | 'uploaderPub' | 'timestamp' | 'uploaderSmokeAddr' | 'replyAddr' | 'confirmedProviderSmokeAddrs'>,
-    allCids: string[], owner: CachedOwner, myProviderPub: string, spare = false,
+    allCids: string[], owner: CachedOwner, myProviderPub: string, spare = false, slices: ReadonlyMap<string, SliceRef> = new Map(),
   ): Promise<boolean> {
     const { localKeys, store } = this.deps;
     // Before any fetch: a replayed delete arriving mid-download must already
@@ -515,7 +523,7 @@ export class CacheIntake {
           // Files taken in side by side each had room at the start.
           console.warn(`[StorageManager] ${req.cid.slice(0, 16)}… stopped: the space offered is used up`);
           return false;
-        } else if (await this.fetchFor(c, req, claim, providedFallbacks)) {
+        } else if (await this.fetchFor(c, req, claim, providedFallbacks, slices.get(c))) {
           await this.notePublished(c, owner);
           this.releaseUnclaimed(c);
         } else {
@@ -577,14 +585,14 @@ export class CacheIntake {
    * by a key that copied the CIDs off gossip and named a dead address — would
    * take the owner's later push for itself.
    */
-  private async fetchFor(c: string, req: Pick<CacheRequest, 'uploaderSmokeAddr'>, claim: Claim, providedFallbacks: string[]): Promise<boolean> {
+  private async fetchFor(c: string, req: Pick<CacheRequest, 'uploaderSmokeAddr'>, claim: Claim, providedFallbacks: string[], of?: SliceRef): Promise<boolean> {
     const { store } = this.deps;
     this.awaitBytes(c, claim);
     console.log(`[StorageManager] handleCacheRequest: caching ${c.slice(0, 20)}…`);
     try {
       try {
         // 10 min per chunk — an 8 MB chunk at relay speeds (~50 KB/s) needs it.
-        await store.cache(c, 600_000, req.uploaderSmokeAddr as string | undefined, claim.owner, providedFallbacks);
+        await store.cache(c, 600_000, req.uploaderSmokeAddr as string | undefined, claim.owner, providedFallbacks, of);
       } catch (primaryErr) {
         // Last resort: every other known peer — one may hold it without its
         // receipt having reached anyone.
@@ -593,7 +601,7 @@ export class CacheIntake {
         );
         if (broadFallbacks.length === 0) throw primaryErr;
         console.log(`[StorageManager] handleCacheRequest: primary failed (${errStr(primaryErr)}), trying ${broadFallbacks.length} broad fallback(s)`);
-        await store.cache(c, 180_000, undefined, claim.owner, broadFallbacks);
+        await store.cache(c, 180_000, undefined, claim.owner, broadFallbacks, of);
       }
     } catch (finalErr) {
       if (this.awaitingBytes.get(c) === claim) this.awaitingBytes.delete(c);

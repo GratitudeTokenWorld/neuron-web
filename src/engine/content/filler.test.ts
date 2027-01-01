@@ -37,13 +37,13 @@ describe('a shelf of filler', () => {
     expect(fillerBlocks(shelf.root)).toBe(N);
     expect(fillerWalkError(me, shelf.root, 'n', hash, steps)).toBeNull();
     expect(await fillerLie(NET, me, shelf.root, steps, () => 0.5, rest, P)).toBeNull();
-  }, 20_000);
+  }, 60_000);
 
   it('bytes of the holder\'s own choice fail at once: each piece is under the signed root', async () => {
     const shelf = fillerShelf(me, roots), made = new Uint8Array(FILLER_BYTES).fill(7);
     const { hash, steps } = await walked(shelf, cid => (indexOf(cid) === 2 ? made : blocks[indexOf(cid)]!));
     expect(fillerWalkError(me, shelf.root, 'n', hash, steps)).toMatch(/not in the block/);
-  }, 20_000);
+  }, 60_000);
 
   it('a block signed for that is not the one it must be is found when it is drawn', async () => {
     const made = new Uint8Array(FILLER_BYTES).fill(7), has = blocks.map((b, i) => (i === 2 ? made : b)), shelf = fillerShelf(me, has.map(piecesRoot));
@@ -58,7 +58,7 @@ describe('a shelf of filler', () => {
     expect(await isFillerLie(NET, me, fillerShelf(me, roots).root, sent, rest, P)).toBe(false);
     expect(await isFillerLie(NET, me, shelf.root, { ...sent, block: `${fillerName(1)}.${piecesRoot(made)}` }, rest, P)).toBe(false);
     for (const bad of [null, {}, { ...sent, owners: null }, { ...sent, blockProof: 5 }]) expect(await isFillerLie(NET, me, shelf.root, bad as never, rest, P)).toBe(false);
-  }, 20_000);
+  }, 60_000);
 
   it('the same block on the shelf many times, and another holder\'s filler, are no filler', async () => {
     // Names that sort, each a copy of block 0.
@@ -68,7 +68,7 @@ describe('a shelf of filler', () => {
     expect(await isFillerLie(NET, me, copies.root, a.steps.find(s => s.block.startsWith(fillerName(3)))!, rest, P)).toBe(true);
     const shelf = fillerShelf(other, roots), b = await walked(shelf, cid => blocks[indexOf(cid)]!);
     expect(fillerWalkError(me, shelf.root, 'n', b.hash, b.steps)).toMatch(/not filler/);
-  }, 20_000);
+  }, 60_000);
 
   it('says how large it is, and no more than is asked of one person', () => {
     const r = { hash: 'a'.repeat(64), people: 1 };

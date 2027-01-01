@@ -58,6 +58,11 @@ export interface CacheRequest {
   redundancyTarget?: number;
   /** Fallback fetch sources for new holders if the uploader is unreachable. */
   confirmedProviderSmokeAddrs?: string[];
+  /**
+   * The file is kept in slices (docs/research/2027-01-01/pieces.md §10) and this is the holder's number: `additionalCids` are
+   * the slice lists, then the slice of this number of each part. For one holder alone, as nobody else gets the number.
+   */
+  slices?: { lists: number; number: number };
   /** Public keys of providers selected to cache this CID */
   targetProviders: string[];
   uploaderPub: string;

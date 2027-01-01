@@ -18,6 +18,7 @@
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { MAX_REPLICA_TARGET } from './custody.js';
+import { SLICES_MAX } from './slices.js';
 import { liveUploaders, tombstoneRetainMs, type FileRecord } from './file-index.js';
 
 export interface HolderList {
@@ -33,6 +34,11 @@ export interface HolderList {
   standIns: string[];
   /** `partsHash` of the file's other blocks: whoever passes the file on can add none and leave none out. */
   parts: string;
+  /**
+   * The file is kept in slices (slices.ts): the names of its slice lists, in order, and the number of each holder, then of each
+   * stand-in, as they stand above. No number twice: two people with the same slice are one copy of it. `parts` covers the lists alone.
+   */
+  slices?: { lists: string[]; numbers: number[] };
   /** Not a public file: for its holders only, and no relay takes it. */
   private?: true;
   signature: string;
@@ -42,6 +48,10 @@ export interface HolderList {
 export const MAX_LISTED_HOLDERS = MAX_REPLICA_TARGET;
 /** As JSON. A full list with the longest CID is 2,569 B. */
 export const MAX_HOLDER_LIST_BYTES = 2_688;
+/** Of a file in slices: seventy names with their numbers, 5,400 B. */
+export const MAX_SLICED_LIST_BYTES = 6_144;
+/** Slice lists one file has at most: a request names 16 GB (network/storage/payloads.ts), and a list 2 GB. */
+export const MAX_SLICE_LISTS = 8;
 /** Lists of different owners one archive answers for a CID; also what a reader takes from one archive. */
 export const MAX_LISTS_PER_ANSWER = 5;
 
@@ -54,13 +64,22 @@ type Verify = (payload: string, pub: string, signature: string) => Promise<boole
 
 /** The exact bytes the owner signs. The network is in them, so a testnet list is no mainnet list. */
 export function holderListPayload(l: Omit<HolderList, 'signature'>, network: string): string {
-  return `holders-v2|${network}|${l.cid}|${l.owner}|${l.timestamp}|${l.holders.join(',')}|${l.standIns.join(',')}|${l.parts}`
-    + `|${l.private ? 'private' : 'public'}`;
+  return `holders-v3|${network}|${l.cid}|${l.owner}|${l.timestamp}|${l.holders.join(',')}|${l.standIns.join(',')}|${l.parts}`
+    + `|${l.private ? 'private' : 'public'}|${l.slices ? `${l.slices.lists.join(',')};${l.slices.numbers.join(',')}` : 'whole'}`;
 }
 
 /** The blocks a file has besides its root, as a set: in no order, each once. */
 export function partsHash(cids: Iterable<string>): string {
   return bytesToHex(sha256(utf8ToBytes([...new Set(cids)].sort().join(','))));
+}
+
+function parseSlices(raw: unknown, named: number): HolderList['slices'] | null {
+  const { lists, numbers } = (raw ?? {}) as { lists?: unknown; numbers?: unknown };
+  if (!Array.isArray(lists) || lists.length === 0 || lists.length > MAX_SLICE_LISTS || new Set(lists).size !== lists.length) return null;
+  if (!lists.every(c => typeof c === 'string' && CID.test(c))) return null;
+  if (!Array.isArray(numbers) || numbers.length !== named || new Set(numbers).size !== named) return null;
+  if (!numbers.every(n => Number.isInteger(n) && n >= 0 && n < SLICES_MAX && !Object.is(n, -0))) return null;
+  return { lists: [...lists] as string[], numbers: [...numbers] as number[] };
 }
 
 /** A well-formed list holding only the signed fields, or null. No crypto. */
@@ -71,25 +90,33 @@ export function parseHolderList(raw: unknown): HolderList | null {
   if (typeof r.owner !== 'string' || !ENGINE_ID.test(r.owner)) return null;
   if (typeof r.signature !== 'string' || !SIGNATURE.test(r.signature)) return null;
   if (!Number.isSafeInteger(r.timestamp) || (r.timestamp as number) <= 0) return null;
-  if (!Array.isArray(r.holders) || r.holders.length === 0 || r.holders.length > MAX_LISTED_HOLDERS) return null;
+  const most = r.slices === undefined ? MAX_LISTED_HOLDERS : SLICES_MAX;
+  if (!Array.isArray(r.holders) || r.holders.length === 0 || r.holders.length > most) return null;
   const holders = r.holders as unknown[];
   for (let i = 0; i < holders.length; i++) {
     const h = holders[i];
     // Strictly ascending: no duplicate, and one encoding per set.
     if (typeof h !== 'string' || !ENGINE_ID.test(h) || (i > 0 && h <= (holders[i - 1] as string))) return null;
   }
-  if (!Array.isArray(r.standIns) || holders.length + r.standIns.length > MAX_LISTED_HOLDERS) return null;
+  if (!Array.isArray(r.standIns) || holders.length + r.standIns.length > most) return null;
   const named = new Set(holders);
   for (const s of r.standIns as unknown[]) {
     if (typeof s !== 'string' || !ENGINE_ID.test(s) || named.has(s)) return null;
     named.add(s);
   }
   if (typeof r.parts !== 'string' || !DIGEST.test(r.parts) || (r.private !== undefined && r.private !== true)) return null;
+  const slices = r.slices === undefined ? undefined : parseSlices(r.slices, named.size);
+  if (slices === null) return null;
   const list: HolderList = {
     cid: r.cid, owner: r.owner, timestamp: r.timestamp as number, holders: [...holders] as string[],
-    standIns: [...r.standIns] as string[], parts: r.parts, ...(r.private ? { private: true as const } : {}), signature: r.signature,
+    standIns: [...r.standIns] as string[], parts: r.parts, ...(slices ? { slices } : {}), ...(r.private ? { private: true as const } : {}), signature: r.signature,
   };
-  return JSON.stringify(list).length <= MAX_HOLDER_LIST_BYTES ? list : null;
+  return JSON.stringify(list).length <= (slices ? MAX_SLICED_LIST_BYTES : MAX_HOLDER_LIST_BYTES) ? list : null;
+}
+
+/** Who has which slice, by this list: the stand-ins too, for one that was called has it. Undefined: whole copies. */
+export function numbersIn(list: HolderList): Map<string, number> | undefined {
+  return list.slices && new Map([...list.holders, ...list.standIns].map((pub, i) => [pub, list.slices!.numbers[i]!]));
 }
 
 /** Which confirmed holders a list names: live ones first when there are more than fit. */

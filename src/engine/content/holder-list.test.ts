@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  MAX_HOLDER_LIST_BYTES, MAX_LISTED_HOLDERS, chooseHolders, holderListPayload, maxListAgeMs, parseHolderList, partsHash, verifiedHolderLists, type HolderList,
+  MAX_HOLDER_LIST_BYTES, MAX_LISTED_HOLDERS, chooseHolders, holderListPayload, MAX_SLICED_LIST_BYTES, maxListAgeMs, numbersIn, parseHolderList, partsHash, verifiedHolderLists, type HolderList,
 } from './holder-list.js';
 import { payloadFor, tombstoneRetainMs, type FileRecord } from './file-index.js';
 import { generateKeyPair, sign, verify as engineVerify, type KeyPair } from '../core/keys.js';
@@ -48,6 +48,26 @@ describe('parseHolderList', () => {
     expect(new TextEncoder().encode(JSON.stringify(biggest)).length).toBeLessThanOrEqual(MAX_HOLDER_LIST_BYTES);
     expect(parseHolderList(biggest)).toEqual(biggest);
     expect(JSON.stringify({ ...list(alice), holders: ids(10) }).length).toBeLessThan(1_300);
+  });
+
+  it('of a file in slices it names the lists and a number for each, none twice', () => {
+    const slices = { lists: ['l0', 'l1'], numbers: [4, 69, 0, 12, 7] }, l = list(alice, NOW, { slices });
+    expect(parseHolderList({ ...l, slices: { ...slices, more: 1 } })).toEqual(l);
+    expect([...numbersIn(l)!]).toEqual([[id(1), 4], [id(2), 69], [id(3), 0], [id(9), 12], [id(8), 7]]);
+    expect(numbersIn(list(alice))).toBeUndefined();
+    const { lists, numbers } = slices;
+    for (const bad of [null, {}, [], { lists }, { numbers }, { lists: [], numbers }, { lists: ['a', 'a'], numbers }, { lists: ['a,b'], numbers }, { lists: Array.from({ length: 9 }, (_, i) => `l${i}`), numbers },
+      { lists, numbers: [4, 69, 0, 12] }, { lists, numbers: [4, 69, 0, 12, 4] }, { lists, numbers: [4, 70, 0, 12, 7] }, { lists, numbers: [4, 1.5, 0, 12, 7] }, { lists, numbers: ['4', 69, 0, 12, 7] }, { lists, numbers: [4, 69, -0, 12, 7] }]) {
+      expect(parseHolderList({ ...l, slices: bad }), JSON.stringify(bad)).toBeNull();
+    }
+    expect(new Set([holderListPayload(l, 'n'), holderListPayload({ ...l, slices: undefined }, 'n'), holderListPayload({ ...l, slices: { lists, numbers: [69, 4, 0, 12, 7] } }, 'n'),
+      holderListPayload({ ...l, slices: { lists: ['l1', 'l0'], numbers } }, 'n')]).size).toBe(4);
+    // Seventy names fit, and only with numbers.
+    const full = { ...l, cid: 'a'.repeat(128), timestamp: Number.MAX_SAFE_INTEGER, holders: ids(50), standIns: ids(70).slice(50), private: true as const,
+      slices: { lists: Array.from({ length: 8 }, (_, i) => `bafkrei${'a'.repeat(51)}${i}`), numbers: Array.from({ length: 70 }, (_, i) => i) } };
+    expect(JSON.stringify(full).length).toBeLessThanOrEqual(MAX_SLICED_LIST_BYTES);
+    expect(parseHolderList(full)).toEqual(full);
+    expect(parseHolderList({ ...full, slices: undefined })).toBeNull();
   });
 
   it('every field, and the network, changes the signed bytes', () => {

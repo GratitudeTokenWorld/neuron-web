@@ -10,7 +10,10 @@
  */
 
 import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
+import { SLICES_MAX } from '../../engine/content/slices';
 import { STREAM_CHUNK_SIZE } from '../smoke/manifest';
+import { SLICE_LIST_PARTS } from '../smoke/slice-list';
+import type { SliceRef } from '../smoke/slice-source';
 import type { CacheRequest } from './types';
 
 /**
@@ -29,11 +32,12 @@ export const MAX_REQUEST_CIDS = MAX_REQUEST_FILE_BYTES / STREAM_CHUNK_SIZE + 1;
 
 /** Everything a holder acts on. `ownerOpen` stands outside: it proves itself (types.ts). JSON, so no value can run into the next. */
 export type CacheTerms = Pick<CacheRequest, 'cid' | 'additionalCids' | 'uploaderPub' | 'timestamp' | 'targetProviders' | 'uploaderSmokeAddr'
-  | 'replyAddr' | 'confirmedProviderCount' | 'redundancyTarget' | 'confirmedProviderSmokeAddrs'>;
+  | 'slices' | 'replyAddr' | 'confirmedProviderCount' | 'redundancyTarget' | 'confirmedProviderSmokeAddrs'>;
 
-export const cachePayload = (network: string, r: CacheTerms): string => 'cache-v2:' + JSON.stringify([
+export const cachePayload = (network: string, r: CacheTerms): string => 'cache-v3:' + JSON.stringify([
   network, r.cid, r.additionalCids ?? [], r.uploaderPub, r.timestamp, r.targetProviders, r.uploaderSmokeAddr ?? null,
   r.replyAddr ?? null, r.confirmedProviderCount ?? null, r.redundancyTarget ?? null, r.confirmedProviderSmokeAddrs ?? [],
+  r.slices ? [r.slices.lists, r.slices.number] : null,
 ]);
 
 /**
@@ -61,4 +65,17 @@ export function requestCids(primary: unknown, additional: unknown): string[] | u
   if (!Array.isArray(additional) || additional.length >= MAX_REQUEST_CIDS) return undefined;
   if (!additional.every(c => typeof c === 'string' && c)) return undefined;
   return [primary, ...additional as string[]];
+}
+
+/**
+ * Where each slice a request names is from, by its name: what its holder says when it fetches one (smoke/slice-source.ts). Empty: whole copies. Undefined: malformed, or not as many lists
+ * as the parts need. That the slices are those of the lists is the owner's own affair.
+ */
+export function sliceRefs(cids: readonly string[], slices: unknown): Map<string, SliceRef> | undefined {
+  if (slices === undefined || slices === null) return new Map();
+  const { lists, number } = slices as { lists?: unknown; number?: unknown };
+  if (!Number.isSafeInteger(lists) || !Number.isSafeInteger(number) || (number as number) < 0 || (number as number) >= SLICES_MAX) return undefined;
+  const n = lists as number, parts = cids.slice(1 + n);
+  if (n < 1 || parts.length === 0 || n !== Math.ceil(parts.length / SLICE_LIST_PARTS)) return undefined;
+  return new Map(parts.map((cid, i) => [cid, { list: cids[1 + Math.floor(i / SLICE_LIST_PARTS)]!, part: i % SLICE_LIST_PARTS, number: number as number }]));
 }

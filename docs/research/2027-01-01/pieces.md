@@ -297,6 +297,10 @@ owner's signed request to each holder and in its signed list of holders, where a
 
 **How a holder gets its slice.** It asks for the block by its name, as today, and adds where it is from: `/block/<name>?of=<slice list>.<part>.<number>`. Who has the block answers as always; the storer, who has the part, makes it then.
 
+**Built so far** (the same night, used by nothing): 1; 2, with a list for every 256 parts (2 GB), for the names of a large file would fill a phone's memory; the storer's side of 3 (`smoke/slice-maker.ts`, `slice-source.ts`): naming takes 3.2 s
+of a laptop for 8 MB (MEASURED, in Node) and goes on after a restart, making four slices 0.14 s; of 4 the choice of whom to ask (`smoke/slice-reader.ts`), not yet joined to a read; of 5 the formats: the request to a holder carries its
+number (`cache-v3`), the signed list of holders everybody's (`holders-v3`), and a holder fetches its slices by it. Missing of 5: that the owner gives the numbers out and counts by them.
+
 **The slice list is open** because a stand-in must make slices of a private file while its owner is away, and cannot read the manifest. It says how large the file is and nothing else, which the holders know anyway.
 
 **The storer keeps no slices.** Fifty slices of a film would take five times its room. Its device works them out once for their names and again, a part at a time, when a holder fetches one.

@@ -116,6 +116,7 @@ function node(
     // Each other provider is shown to be its own human (D33.2).
     getAccountChain: (pub: string) => opts.chains?.get(pub) ?? (pub !== local.pub && providers.has(pub) ? [{ type: 'open' }] : []),
   };
+  const fetchedFrom = new Map<string, unknown>();
   const store = {
     isStarted: () => true,
     getSmokeHostname: async () => 'smoke-self',
@@ -125,7 +126,8 @@ function node(
     setBlockPushHandler: () => {},
     isCached: async (c: string) => held.has(c),
     hasLocalBlock: async (c: string) => held.has(c),
-    cache: async (c: string, _t: number, _addr?: string, owner?: Owner) => {
+    cache: async (c: string, _t: number, _addr?: string, owner?: Owner, _more?: string[], of?: unknown) => {
+      if (of) fetchedFrom.set(c, of);
       if (opts.pullHangsFor && owner?.uploaderPub === opts.pullHangsFor) return new Promise<void>(() => {});
       if (opts.pullGate && !held.has(c)) { await opts.pullGate; throw new Error('pull failed'); }
       if (opts.pullFails && !held.has(c)) throw new Error('pull failed');
@@ -185,7 +187,7 @@ function node(
     retryPendingDistributions(): Promise<void>;
   };
   return {
-    sm, held, meta, forgotten, receipts, cacheRequests, providers, sent,
+    sm, held, meta, fetchedFrom, forgotten, receipts, cacheRequests, providers, sent,
     /** Who `cid` is held for here, in admission order (undefined: no record). */
     claims: (cid: string) => meta.get(cid)?.claims,
     intake: internals.intake,
@@ -275,6 +277,20 @@ describe('holder: a captured request works nowhere but where its owner sent it',
     expect(await taken(r => ({ ...r, redundancyTarget: 30 }))).toBe(false);
     // Signed for another network.
     expect(await taken(() => cacheReq(['file'], alice, alicePub, 1_000, [holderPub], 'mainnet'))).toBe(false);
+  });
+
+  it('slices: each is fetched from its place in the list, and one receipt says it has them all', async () => {
+    const asked = (slices: unknown) => cacheReq(['file', 'list', 's0', 's1'], alice, alicePub, 1_000, [holderPub], NET, { slices: slices as never });
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(asked({ lists: 1, number: 12 }));
+    expect([...h.held].sort()).toEqual(['file', 'list', 's0', 's1']);
+    expect([...h.fetchedFrom]).toEqual([['s0', { list: 'list', part: 0, number: 12 }], ['s1', { list: 'list', part: 1, number: 12 }]]);
+    expect(h.receipts.map(r => r.cid)).toEqual(['file']);
+    // Signed by its owner, and still no file.
+    const other = node({ pub: holderPub, keys: holder });
+    await other.cacheRequest(asked({ lists: 1, number: 70 }));
+    expect([other.held.size, other.receipts.length]).toEqual([0, 0]);
+    expect(await taken(r => ({ ...r, slices: { lists: 1, number: 3 } }))).toBe(false);
   });
 
   it('after 15 days it is a replay, long before the withdrawal of the file may be forgotten', async () => {
