@@ -10,6 +10,7 @@ import { lookup } from 'dns/promises';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { checkMePayload, attendantError, CheckerRing, DAY_SLOTS, dayInput, dayNumber, dayOf, dayValue, MAX_ATTENDANCE, parseAttendance, signAttendance,
   slotOf, SLOTS_NEEDED, type Attendance, type Attendant } from '../src/engine/content/checker-draw.js';
+import { isDeviceKind, type DeviceKind } from '../src/engine/content/presence.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { decodeBlock, type Block } from '../src/engine/core/block.js';
 import { base64ToBytes, bytesToBase64 } from '../src/engine/core/block-codec.js';
@@ -33,7 +34,7 @@ const FIRST_ASKED = 64, FIRSTS_A_STEP = 1_024, MISSING_ASKED = 20;
 /** Devices counted for one network and day; as many as beacons are held (presence.ts). */
 const MAX_COUNTED = 100_000;
 
-interface Heard { n: number; last: number; /** Its "check me" for the day after. */ sig?: string }
+export interface Heard { n: number; last: number; /** A bit for each part of the day it was heard in (presence-history.ts). */ slots: number; /** What it says it is, unproven. */ kind?: DeviceKind; /** Its "check me" for the day after. */ sig?: string }
 interface Signed { list: Attendance; input?: Hex; value?: Hex }
 interface Net {
   heard: Map<number, Map<Hex, Heard>>; signed: Map<number, Signed>;
@@ -57,17 +58,17 @@ const netOf = (network: string): Net => {
 const saver = durableSaver(ATTENDANCE_FILE, () => JSON.stringify([...nets].map(([network, n]) => [network, [...n.signed]])));
 /** Apart, for it changes all the time and may be large; what a crash takes from it is a minute of counting. */
 const heardSaver = durableSaver(HEARD_FILE, () => JSON.stringify([...nets].map(([network, n]) =>
-  [network, [...n.heard].map(([d, m]) => [d, [...m].map(([p, h]) => [p, h.n, h.last, h.sig ?? 0])])])));
+  [network, [...n.heard].map(([d, m]) => [d, [...m].map(([p, h]) => [p, h.n, h.last, h.sig ?? 0, h.slots, h.kind ?? 0])])])));
 
 /** A beacon this device signed at `ts` was admitted (presence.ts); counted by this relay's clock. `checkMe`: unchecked. */
-export function noteHeard(network: string, pub: Hex, ts: number, checkMe: unknown, now = Date.now()): void {
+export function noteHeard(network: string, pub: Hex, ts: number, checkMe: unknown, now = Date.now(), kind?: unknown): void {
   if (Math.abs(now - ts) > FRESH_MS) return;
   const day = dayOf(now), slot = slotOf(now), { heard } = netOf(network);
   let m = heard.get(day);
   if (!m) heard.set(day, m = new Map());
   let h = m.get(pub);
-  if (!h) { if (m.size >= MAX_COUNTED) return; m.set(pub, h = { n: 0, last: -1 }); }
-  if (slot > h.last) { h.n++; h.last = slot; heardSaver.mark(); }
+  if (!h) { if (m.size >= MAX_COUNTED) return; m.set(pub, h = { n: 0, last: -1, slots: 0 }); }
+  if (slot > h.last) { h.n++; h.last = slot; h.slots += 2 ** slot; if (isDeviceKind(kind)) h.kind = kind; heardSaver.mark(); }
   if (!h.sig && typeof checkMe === 'string' && checkMe.length === 128 && verify(checkMe, checkMePayload(network, day + 1, pub), pub)) { h.sig = checkMe; heardSaver.mark(); }
 }
 
@@ -249,9 +250,9 @@ export function handleDay(req: IncomingMessage, res: ServerResponse): void {
 export const refereesOf = (network: string): readonly Hex[] => [...admissionPolicyFor(network).trustedAttesters];
 
 export async function loadAttendance(): Promise<void> {
-  const heard = await readStored(HEARD_FILE) as Array<[string, Array<[number, Array<[Hex, number, number, string | 0]>]>]> | null;
+  const heard = await readStored(HEARD_FILE) as Array<[string, Array<[number, Array<[Hex, number, number, string | 0, number?, (DeviceKind | 0)?]>]>]> | null;
   for (const [network, days] of heard ?? []) {
-    for (const [d, rows] of days) netOf(network).heard.set(d, new Map(rows.map(([p, k, last, sig]) => [p, { n: k, last, ...(sig ? { sig } : {}) }])));
+    for (const [d, rows] of days) netOf(network).heard.set(d, new Map(rows.map(([p, k, last, sig, slots, kind]) => [p, { n: k, last, slots: slots ?? 0, ...(kind ? { kind } : {}), ...(sig ? { sig } : {}) }])));
   }
   const signed = await readStored(ATTENDANCE_FILE) as Array<[string, Array<[number, Signed]>]> | null;
   for (const [network, days] of signed ?? []) for (const [d, s] of days) netOf(network).signed.set(d, s);

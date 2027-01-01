@@ -234,8 +234,8 @@ describe('what it is wired to', () => {
     const post = async (body: unknown) => handlePresencePost(Object.assign(Readable.from([JSON.stringify(body)]), { headers: { 'x-network': N }, socket: { remoteAddress: '127.0.0.1' }, method: 'POST' }) as never,
       { writeHead: () => {}, end: () => {} } as never);
     const beacon = { pub: main.pub, ts }, env = { beacon, signature: sign(presencePayload(beacon), main.kp.priv) };
-    for (const b of [null, 5, { ...env, signature: 'x' }, { ...env, checkMe: 'offer' }, env]) await post(b);
-    expect(told).toEqual([[N, main.pub, ts, 'offer']]);
+    for (const b of [null, 5, { ...env, signature: 'x' }, { ...env, checkMe: 'offer', kind: 'phone' }, env]) await post(b);
+    expect(told).toEqual([[N, main.pub, ts, 'offer', 'phone']]);
     onHeard(() => {});
   });
 

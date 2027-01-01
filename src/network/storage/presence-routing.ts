@@ -16,6 +16,7 @@ import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import { PresenceStore, presencePayload, PRESENCE_MAX_SKEW_MS, type SignedPresence } from '../../engine/content/presence';
 import { checkMePayload, dayOf } from '../../engine/content/checker-draw';
+import { deviceKind } from '../node/device-kind';
 import { backingsPayload, MAX_BACKINGS, type Backing } from '../../engine/content/holder-proof';
 import { pauseEntry, pausedSinceOf, pauseStanding, type PauseStanding } from '../../engine/content/presence-pause';
 
@@ -89,7 +90,7 @@ export class ProviderPresence {
         ? { backings, backingsSignature: signStorageMsg(backingsPayload(ledger.network, beacon, backings), keys) } : {}),
     };
     // A device that stores for others, and can serve all of it, offers to check others tomorrow. One that is only full does (S88).
-    if ((provider?.capacityGB ?? 0) > 0 && (this.deps.servesAll?.() ?? typeof paused !== 'number')) envelope.checkMe = this.checkMe(pub, keys, ts);
+    if ((provider?.capacityGB ?? 0) > 0 && (this.deps.servesAll?.() ?? typeof paused !== 'number')) { envelope.checkMe = this.checkMe(pub, keys, ts); envelope.kind = deviceKind(); }
     this.accept(envelope);                      // our own routing, without a round trip
     await this.deps.post?.(envelope);
   }

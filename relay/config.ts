@@ -68,6 +68,7 @@ export const UBI_POT_FILE = process.env.UBI_POT_FILE || inData('.relay-ubi-pot.j
 // The lists and values this relay signed for the last days, and who was heard today and yesterday (attendance.ts).
 export const ATTENDANCE_FILE = process.env.ATTENDANCE_FILE || inData('.relay-attendance.json');
 export const HEARD_FILE = process.env.HEARD_FILE || inData('.relay-heard.json');
+export const PRESENCE_HISTORY_FILE = process.env.PRESENCE_HISTORY_FILE || inData('.relay-presence-history.json');
 // The drawn people's results of today and yesterday (day-checks.ts).
 export const DAY_CHECKS_FILE = process.env.DAY_CHECKS_FILE || inData('.relay-day-checks.json');
 // Who keeps what for whom, the shelves and statements of the period, and what closed periods pay (day-pay.ts).

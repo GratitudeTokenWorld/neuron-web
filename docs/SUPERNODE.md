@@ -285,7 +285,8 @@ generates fresh identities and the baked addresses are updated to match
 | `.relay-holder-lists.json` | owners' signed holder lists (`/files?holders=1`), saved every 60 s | re-fills from peers on a miss, and from owners, who post again daily; until then readers fall back to the providers they know. Unreadable = the relay refuses to start; delete it to re-fill |
 | `.relay-send-outcomes.json`, `.relay-sub-cuts.json` | what this relay committed to as a referee: one outcome per send, and the checkpoint floor and lowest cut per device | **do not delete while the network lives**: the relay would forget what it signed and could sign the opposite. Unreadable = the relay refuses to start |
 | `.relay-attendance.json` | the attendance list and the value this relay signed for each of the last three days | **do not delete**: it could sign a second list for the same day, and that day has no number then. Unreadable = the relay refuses to start |
-| `.relay-heard.json` | in how many half hours of today and yesterday each storing device was heard, saved each minute | tomorrow's list lacks who was heard before. Unreadable = the relay refuses to start; delete it to start counting again |
+| `.relay-presence-history.json` | in which half hours of the last 35 days each storing device was heard, and when this relay was up. **It says when a person's device is on: as private as the faces' file.** Served to nobody; the log has one line of sums a day (`[Presence]`) | the measurement begins again. Unreadable = the relay refuses to start; delete it |
+| `.relay-heard.json` | in which half hours of today and yesterday each storing device was heard, saved each minute | tomorrow's list lacks who was heard before. Unreadable = the relay refuses to start; delete it to start counting again |
 | `.relay-day-pay.snap`, `.relay-day-pay.log` | owners' lines, holders' shelves, the daily statements, closed periods and who got files lately; written as changes, not as a whole | **do not delete**: the other relays give back what this one signed, the lines come again within a day, but the days until then may pay nobody |
 | `.relay-day-checks.json` | the drawn checkers' results of today and yesterday | those days are counted without them. Unreadable = the relay refuses to start; delete it to start without |
 | `.relay-ubi-pot.json` | the UBI pot: opens, claimed periods, pooled sends (ARCHITECTURE §4.6) | re-fills from the archive while nothing is pruned. Unreadable = the relay refuses to start; delete it to re-fill |
@@ -324,7 +325,7 @@ change one.
 | `FILES_FILE` | `.relay-files.json` | file-record archive |
 | `HOLDER_LISTS_FILE` | `.relay-holder-lists.json` | holder lists |
 | `SEND_OUTCOMES_FILE` / `SUB_CUTS_FILE` / `UBI_POT_FILE` | `.relay-send-outcomes.json` / `.relay-sub-cuts.json` / `.relay-ubi-pot.json` | referee records and the UBI pot — see *Runtime files* |
-| `ATTENDANCE_FILE` / `HEARD_FILE` / `DAY_CHECKS_FILE` | `.relay-attendance.json` / `.relay-heard.json` / `.relay-day-checks.json` | see *Runtime files* |
+| `ATTENDANCE_FILE` / `HEARD_FILE` / `PRESENCE_HISTORY_FILE` / `DAY_CHECKS_FILE` | `.relay-attendance.json` / `.relay-heard.json` / `.relay-presence-history.json` / `.relay-day-checks.json` | see *Runtime files* |
 | `DAY_PAY_FILE` | `.relay-day-pay.json`: only the name is used, the files end in `.snap` and `.log` | see *Runtime files* |
 | `OPERATORS_FILE` | `.relay-operators.json` | |
 | `GENERATION_FILE` | `.relay-generation.json` | reset epoch |

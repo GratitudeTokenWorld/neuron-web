@@ -2148,6 +2148,11 @@ list of holders for new files, when EVERY referee says so (`MISSED_DAYS`, `intak
 the day's number (`isFreeDay`), so it is known that morning and not before: whoever keeps them for that day only must fetch all of them again each week. `free` is under every signature (`day-check.ts`), so neither shelf
 passes for the other. **Nothing is paid or lost by it yet:** each relay keeps the last one of each holder for 30 days and logs how much was shown (`countFree`). It is to become what an offer of space is worth (PROPOSALS D36, 4).
 
+**How long devices are on** (`relay/presence-history.ts`, D36, 2027-01-01) is measured by each relay for itself, before anybody decides whether files can be kept in pieces in place of whole copies.
+For five weeks it keeps the half hours in which each device that offers space was heard, leaves out those in which the relay itself was down, and once a day logs sums: the share of time on by kind of
+device (`kind`, its own word, unsigned), the longest absence, and how often ten copies or fifty pieces on devices drawn at random would have had too few on. Nothing rests on it. The rows say when a
+person's device is on, so no endpoint shows them.
+
 **Made-up files** stored within a group cost it no disk. The swap would pay for them, so it goes before the burn for the first 10 GB only (`SWAP_MILLI`); past that a tenth of what the group pays itself is burned.
 Its other use, thinning out the walk over the strangers' files, is bounded by the owners' own weekly look at each file (DERIVED, `sim/self-made.ts`).
 

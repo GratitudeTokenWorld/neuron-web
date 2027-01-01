@@ -68,7 +68,12 @@ export interface SignedPresence {
   backingsSignature?: string;
   /** The device's signature to check others on the storage day after this one (checker-draw.ts); for the relays only. */
   checkMe?: string;
+  /** What the device says it is; for the relays only, which count how long each kind is on (relay/presence-history.ts). Unsigned: nothing rests on it. */
+  kind?: DeviceKind;
 }
+const KINDS = ['phone', 'computer', 'server'] as const;
+export type DeviceKind = typeof KINDS[number];
+export const isDeviceKind = (x: unknown): x is DeviceKind => KINDS.includes(x as DeviceKind);
 
 /**
  * How far ahead of the receiver's clock a beacon may be dated — one bound for
