@@ -106,14 +106,14 @@ export async function awaitDevice(s: Session, c: DeviceCode, signal?: AbortSigna
   if (!request) throw new NeuronError('INVALID_INPUT', 'The other device runs another version of this app. Update both.');
   return { name: request.label, code: joinFingerprint(request.child), request: text };
 }
-export async function approveDevice(s: Session, c: DeviceCode, r: DeviceRequest, notes = notesOf(s)): Promise<{ username: string }> {
+export async function approveDevice(s: Session, c: DeviceCode, r: DeviceRequest, notes = notesOf(s)): Promise<{ username: string; pub: string }> {
   if (Date.now() > c.until) throw new NeuronError('NOT_PERMITTED', NO_LONGER_GOOD);   // the other device has given up: it would be a device nobody uses
-  const l = readLink(c.code), { answer, username } = await approveServer(s, l.pub, r.request).catch(async (e: NeuronError) => {
+  const l = readLink(c.code), { answer, username, pub } = await approveServer(s, l.pub, r.request).catch(async (e: NeuronError) => {
     if (e.code !== 'PIN_REQUIRED') await refuseDevice(s, c, notes).catch(() => {});
     throw e;
   });
   await notes.put(l, 'answer', answer);
-  return { username };
+  return { username, pub };
 }
 /** Tells the other device, which would else wait until the code is no longer good. */
 export const refuseDevice = (s: Session, c: DeviceCode, notes = notesOf(s)): Promise<void> => notes.put(readLink(c.code), 'answer', REFUSED);

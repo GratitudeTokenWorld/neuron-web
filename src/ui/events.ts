@@ -5,6 +5,7 @@
  */
 import { type ApiEvents, formatUNIT } from '../api/neuronchain-api';
 import { writeReloadLog } from '../core/reload-monitor';
+import { noticeDevices } from './devices';
 import { toast, trunc } from './dom';
 import { refreshExplorer } from './explorer';
 import { addLog } from './log';
@@ -42,6 +43,7 @@ export function wireNodeEvents() {
     // when the confirmed block arrives while the user is on another tab.
     if (block.type.startsWith('storage-')) refreshStorage();
   });
+  uiOn('block:added', block => { if (block.type === 'sub-open') noticeDevices(); });
   uiOn('block:rejected', ({ hash }) => {
     addLog(`Rejected: ${api.getBlock(hash)?.type ?? 'block'} ${trunc(hash, 12)}`, 'error');
     debouncedRefreshTab();
@@ -132,6 +134,7 @@ export function startRefreshInterval() {
   stopRefreshInterval();
   refreshInterval = setInterval(() => {
     refreshTab();
+    noticeDevices();
     // Always keep explorer current in the background so it's ready when switched to
     if (activeTab() !== 'explorer') refreshExplorer();
   }, 60000);

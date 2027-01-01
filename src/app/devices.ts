@@ -47,13 +47,13 @@ export async function addDevice(s: Session, mainPub: string, label: string): Pro
 }
 
 /** A server's join request (engine/core/join-request.ts), approved: the answer goes back to that server, whose key never left it. */
-export async function approveServer(s: Session, mainPub: string, request: string): Promise<{ answer: string; username: string }> {
+export async function approveServer(s: Session, mainPub: string, request: string): Promise<{ answer: string; username: string; pub: string }> {
   const main = await mainOf(s, mainPub), r = s.node.ledger.answerJoinRequest(main.pub, signerFor(main), request);
   if (!r.answer || !r.request) throw refusal(r.error);
   s.node.expectDevice(main.pub, r.request.child);
   const username = subAccountName(main.username, r.request.label) ?? r.request.label;
   s.log(`Server ${username} approved; it joins once it has the answer`, 'success');
-  return { answer: r.answer, username };
+  return { answer: r.answer, username, pub: r.request.child };
 }
 
 /** For good. `cutAt`: the last block of the device that still counts. */

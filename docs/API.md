@@ -979,10 +979,10 @@ What the other device asks for, once it has read the code. Approve only if `code
 ### approveDevice
 
 ```ts
-approveDevice(c: DeviceCode, r: DeviceRequest): Promise<{ username: string }>
+approveDevice(c: DeviceCode, r: DeviceRequest): Promise<{ username: string; pub: string }>
 ```
 
-Lets it join. Needs the PIN. Where it cannot, the other device is told no.
+Lets it join. Needs the PIN. Where it cannot, the other device is told no. `pub`: the device's key.
 
 ### refuseDevice
 
@@ -1019,10 +1019,10 @@ What a server's join request says, before anything is signed.
 ### approveServer
 
 ```ts
-approveServer(pub: string, request: string): Promise<{ answer: string; username: string }>
+approveServer(pub: string, request: string): Promise<{ answer: string; username: string; pub: string }>
 ```
 
-Lets a server join as a device; the answer goes to that server. Needs the PIN.
+Lets a server join as a device; the answer goes to that server. Needs the PIN. In the result, `pub` is the server's key.
 
 ### revokeDevice
 

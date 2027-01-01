@@ -80,6 +80,16 @@ test.describe('device sub-accounts', () => {
     await q.click('[data-tab="account"]');
     await expect(q.locator('#myAccounts')).toContainText(`laptop.${luci.username}`);
     await expect(p.locator('#deviceList tr', { hasText: `laptop.${luci.username}` })).toContainText('active', { timeout: 60_000 });
+    // Approved here, so nothing is asked; one this browser does not know of is asked about until answered.
+    const row = p.locator('#deviceList tr', { hasText: `laptop.${luci.username}` });
+    await expect(row).not.toContainText('Is it yours?');
+    await p.evaluate(() => localStorage.removeItem('neuronchain_known_devices'));
+    await p.click('[data-tab="node"]');
+    await p.click('[data-tab="account"]');
+    await expect(row).toContainText('Is it yours?');
+    await p.screenshot({ path: test.info().outputPath('yours.png') });
+    await row.locator('.btn-my-device').click();
+    await expect(row).not.toContainText('Is it yours?');
     // It is still there after a reload.
     await q.reload();
     await q.click('[data-tab="account"]', { timeout: 60_000 });

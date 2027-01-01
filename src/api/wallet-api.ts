@@ -134,8 +134,8 @@ export class WalletAPI {
   newDeviceCode(pub: string): Promise<DeviceCode> { return newDeviceCode(this.session, pub); }
   /** What the other device asks for, once it has read the code. Approve only if `code` is on its screen too. */
   awaitDevice(c: DeviceCode, signal?: AbortSignal): Promise<DeviceRequest> { return awaitDevice(this.session, c, signal); }
-  /** Lets it join. Needs the PIN. Where it cannot, the other device is told no. */
-  approveDevice(c: DeviceCode, r: DeviceRequest): Promise<{ username: string }> { return approveDevice(this.session, c, r); }
+  /** Lets it join. Needs the PIN. Where it cannot, the other device is told no. `pub`: the device's key. */
+  approveDevice(c: DeviceCode, r: DeviceRequest): Promise<{ username: string; pub: string }> { return approveDevice(this.session, c, r); }
   /** Tells it no. */
   refuseDevice(c: DeviceCode): Promise<void> { return refuseDevice(this.session, c); }
   /** On the new device: whose account a code is for, and the names its devices have (`taken`). Without `username`, no relay knows a name for it. */
@@ -152,8 +152,8 @@ export class WalletAPI {
     if (r.network !== this.api.network) throw new NeuronError('INVALID_INPUT', `This server is on ${r.network}; you are on ${this.api.network}.`);
     return { name: r.label, code: joinFingerprint(r.child) };
   }
-  /** Lets a server join as a device; the answer goes to that server. Needs the PIN. */
-  approveServer(pub: string, request: string): Promise<{ answer: string; username: string }> { return approveServer(this.session, pub, request); }
+  /** Lets a server join as a device; the answer goes to that server. Needs the PIN. In the result, `pub` is the server's key. */
+  approveServer(pub: string, request: string): Promise<{ answer: string; username: string; pub: string }> { return approveServer(this.session, pub, request); }
   /** Cuts a device off for good; what it holds goes to the account. Needs the PIN. `cutAt`: its last block that counts. */
   revokeDevice(pub: string, device: string): Promise<{ cutAt: number }> { return revokeDevice(this.session, pub, device); }
 

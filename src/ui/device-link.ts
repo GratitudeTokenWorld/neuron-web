@@ -6,6 +6,7 @@ import qrcode from 'qrcode-generator';
 import type { DeviceCode, DeviceRequest } from '../api/wallet-api';
 import { refreshAccount } from './account-tab';
 import { refreshDevices } from './devices';
+import { knowDevice } from './known-devices';
 import { $, cpBtn, escHtml, toast } from './dom';
 import { personAt } from './person';
 import { requirePin } from './pin';
@@ -84,7 +85,9 @@ async function addOther(pub: string, account: string): Promise<void> {
     $('#linkModal').classList.remove('active');   // the PIN dialog may be needed again
     if (!await requirePin({ pub })) { void wallet.refuseDevice(c).catch(() => {}); return; }
     if (signal.aborted) return;
-    toast(`${(await wallet.approveDevice(c, r)).username} can go on now`, 'success');
+    const added = await wallet.approveDevice(c, r);
+    knowDevice(added.pub);
+    toast(`${added.username} can go on now`, 'success');
   } catch (e) { if (!signal.aborted) toast(`Device not added: ${(e as Error).message}`, 'error'); }
   finally { if (going === mine) close(); refreshDevices(); }
 }

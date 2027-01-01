@@ -17,6 +17,7 @@ const fake = vi.hoisted(() => {
   };
 });
 vi.mock('./state', () => ({ api: fake.api, appState: fake.appState }));
+vi.mock('./devices', () => ({ noticeDevices: () => {} }));
 vi.mock('./log', () => ({ addLog: (m: string, l: string) => { fake.logs.push([m, l]); } }));
 vi.mock('./names', () => ({ resolveNamePlain: (p: string) => `name(${p})` }));
 vi.mock('./storage-tab', () => ({ refreshStorage: () => { fake.refreshes.storage++; } }));

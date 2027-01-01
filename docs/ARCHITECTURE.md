@@ -2907,7 +2907,9 @@ code is used stops nobody: only a note that opens under the secret counts.
 device added before the account was recovered elsewhere writes its first block on its own machine, so the owner's
 list was empty there and a lost phone could not be cut off. `/pending-sends`, asked each minute anyway, now names
 the account's devices; each is fetched (`/providers?pub=`) and taken only if the owner's own key signed it. A relay
-can leave one out (all are asked); it cannot add one.
+can leave one out (all are asked); it cannot add one. The app asks "Is it yours?" about each device that was not
+approved in that browser (`ui/known-devices.ts`), so one added with a copied main key is seen. Revoking it does not take the
+key back from whoever has it: nothing can yet (PROPOSALS D38 (b)).
 
 **A device's private files are its own** (found 2027-01-01, open). They are encrypted under the key of the account that stored them
 (`core/crypto.ts` → `deriveContentKey`), and a device's key has no recovery blob. So the person's other devices cannot open them, and

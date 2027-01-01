@@ -2,12 +2,14 @@
 import { writeReloadLog } from '../core/reload-monitor';
 import { saveContentLibrary } from './content-library';
 import { $, toast } from './dom';
+import { KNOWN_DEVICES_KEY } from './known-devices';
 import { api, wallet } from './state';
 
 /** What only this app's screens keep, beside what the wallet clears; every way to a reset ends in both. */
 function wipeScreens(): void {
   saveContentLibrary([]);
   localStorage.removeItem('neuronchain_tab');
+  localStorage.removeItem(KNOWN_DEVICES_KEY);
 }
 
 /** A reset that arrived from the network. */
