@@ -87,7 +87,7 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**Three since 2027-01-01, 16:25, generation 13** (table below), built by the checklist.
+**Three since 2027-01-01, 16:25, generation 13** (table below), built by the checklist. Relay program and app at `9bfb171`, which has the face-check changes of 2027-01-01 and adding a device by QR code. `g1-resolve-smoke` and `backfill-smoke` passed, served files compared, all three judge, STUN and TURN answer; relay-1 rebooted for system updates. **Not run:** opening an account with one of the three down; the new head-turn rule with real cameras here.
 
 **Before that there were none since 2027-01-01, 14:33.** The three before these were deleted by the two-hour rule. They held only the probes' own records (one account, no face), and nothing was copied.
 
