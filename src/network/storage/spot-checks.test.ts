@@ -320,8 +320,10 @@ describe('runSpotChecks — the work is per holder, not per file', () => {
 
 describe('SpotCheckMemory.doubt — a holder that did not say what it has', () => {
   it('is asked for every doubted file by a fetch, so keeping quiet hides no loss', async () => {
-    const t = shelf(200, ['a'], (_, cid) => (cid === 'file-150' ? 'gone' : true));
+    let lost = false;
+    const t = shelf(200, ['a'], (_, cid) => (lost && cid === 'file-150' ? 'gone' : true));
     await t.run();
+    lost = true;   // only now: the first sweep draws at random, and might have found it
     t.deps.memory.doubt('a', t.cids);
     await t.run();
     expect(t.asked.length).toBe(200);
