@@ -58,7 +58,7 @@ describe('the data of a file, not only its root', () => {
     const t = setup({ good: bytesOf, cheat: () => null });
     const roots = {
       ...t.deps, localKeys: new Map([['me', {}]]), store: { ...t.deps.store, fetchBlockFromProvider: async () => new Uint8Array(1), verifyBlockIntegrity: async () => true },
-      recordCoFailure: () => {}, recordProbe: () => {}, liveHolderCount: () => 99, handleReceipt: async () => {}, reconsider: () => {}, memory: new SpotCheckMemory(), localDeviceId: () => 'x',
+      recordCoFailure: () => {}, recordProbe: () => {}, isShort: () => false, handleReceipt: async () => {}, reconsider: () => {}, memory: new SpotCheckMemory(), localDeviceId: () => 'x',
     } as unknown as SpotCheckDeps;
     (roots.ledger.providerLedger as unknown as { liveness: unknown }).liveness = { record: () => {} };
     for (let i = 0; i < FAILURES_BEFORE_EVICTION; i++) {

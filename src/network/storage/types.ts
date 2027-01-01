@@ -3,6 +3,7 @@
  */
 
 import type { HolderProof } from './holder-proofs';
+import type { SlicedFile } from './slice-files';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { presenceRepostMs } from '../../engine/content/presence';
 
@@ -150,8 +151,13 @@ export interface TrackedCid {
    * when the proven set is smaller, kept so short sessions add up to the wait.
    * `toldAt`: when it was last sent to the holders themselves.
    */
-  listed?: { holders: string[]; standIns?: string[]; at: number; shrunkAt?: number; toldAt?: number };
+  listed?: { holders: string[]; standIns?: string[]; /** Of a file in slices: the numbers beside them. */ numbers?: number[]; at: number; shrunkAt?: number; toldAt?: number };
+  /** Others keep it in slices, each holder another one (slice-files.ts). `additionalCids` stays what the file is made of. */
+  slices?: SlicedFile;
 }
+
+/** The blocks besides the root that every holder of the file has alike, so their answers about them can be compared. */
+export const sharedParts = (t: TrackedCid): readonly string[] => (t.slices ? t.slices.lists.map(l => l.cid) : t.additionalCids);
 
 /**
  * Storage messages, delivered POINT TO POINT to the parties they name

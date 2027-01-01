@@ -92,7 +92,7 @@ export class StandIn {
     if (!key || this.waiting.has(key) || this.waiting.size >= CALLS_WAITING || now - (this.looked.get(key)?.at ?? -Infinity) < lookAgainMs()) return;
     if (this.working && `${this.working.call.list.cid} ${this.working.call.list.owner}` === key) return;
     const me = await deps.me();
-    if (!me || !deps.store.isStarted() || !list.standIns.includes(me.pub)) return;
+    if (!me || !deps.store.isStarted() || !list.standIns.includes(me.pub) || list.slices) return;   // slices: watch.ts → pick
     const call = parseCall(raw, deps.network());
     if (!call || call.to !== me.pub || call.from === me.pub || !names(list, call.from) || Math.abs(now - call.ts) > SHELF_CLOCK_MS) return;
     if (listExpired(list, now) || list.timestamp > now + SHELF_CLOCK_MS || partsHash(call.parts) !== list.parts) return;

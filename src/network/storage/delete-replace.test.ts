@@ -138,7 +138,7 @@ function node(
     markCached: async (c: string, owner?: string) => { held.add(c); if (owner) meta.set(c, { claims: [{ uploaderPub: owner, publishedAt: 0 }] }); },
     recordOwner,
     releaseClaim,
-    saveCacheGroup: async () => {},
+    saveCacheGroup: async () => {}, partsOf: async () => [],
     storageUsedBytes: async () => 0,
     notes: { list: async () => [], read: async () => undefined, write: async () => {}, drop: async () => {} },
     deleteBlock: async (c: string) => { held.delete(c); meta.delete(c); },

@@ -28,7 +28,7 @@ import { attestedOpenText } from '../../engine/core/open-identity';
 import type { QuorumPolicy } from '../../engine/core/attestation';
 import { verifyStorageMsg } from '../storage-signing';
 import type { SmokeStore } from '../smoke-store';
-import type { TrackedCid } from './types';
+import { sharedParts, type TrackedCid } from './types';
 
 /** Calibration results I/O against the relays (account-resolver.ts → postCalibration / fetchCalibration). */
 export interface CalibrationTransport {
@@ -407,8 +407,8 @@ export class CalibrationBook {
     // Our own blocks this holder was confirmed for — the throughput leg's only
     // candidates, members (content, chunks) before roots (manifests).
     const held = [...trackedCids.entries()].filter(([, t]) => t.confirmedProviders.has(target));
-    const ownBlocks = [...new Set([...held.flatMap(([, t]) => t.additionalCids), ...held.map(([root]) => root)])];
-    const own = new Set([...trackedCids.entries()].flatMap(([root, t]) => [root, ...t.additionalCids]));
+    const ownBlocks = [...new Set([...held.flatMap(([, t]) => sharedParts(t)), ...held.map(([root]) => root)])];
+    const own = new Set([...trackedCids.entries()].flatMap(([root, t]) => [root, ...sharedParts(t)]));
     for (const c of [...this.blockBytes.keys()]) if (!own.has(c)) this.blockBytes.delete(c);
 
     console.log(`[StorageManager] Calibrating ${target.slice(0, 12)}… against ${cid.slice(0, 16)}…`);

@@ -68,18 +68,23 @@ function reachable(relays: Relay[]): void {
 const lose = (d: World['others'][number], cid: string) => (d.store as unknown as { blocks: LocalBlocks }).blocks.delete(cid);
 
 /** A paying owner's file on ten devices; early in a day, so nothing here runs past it. */
-async function stored() {
+async function stored(slices = false) {
   const kept = new Map<string, string>();
   vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); } });
-  const w = await world(12), relays = [await relay(TEST_ATTESTERS[0]!, 'http://r0'), await relay(TEST_ATTESTERS[1]!, 'http://r1')];
+  const w = await world(slices ? 56 : 12), relays = [await relay(TEST_ATTESTERS[0]!, 'http://r0'), await relay(TEST_ATTESTERS[1]!, 'http://r1')];
   reachable(relays);
   const pays = (d: World['owner']) => {
     d.sm.setPayBases(() => ['http://r0', 'http://nobody', 'http://r1']);
     Object.assign((d.inner.ownerLines as unknown as { deps: OwnerLinesDeps }).deps, { reservedOf: () => GB });
   };
   for (const d of [w.owner, ...w.others]) pays(d);
-  await w.publish();
-  const held = await w.having(), midnight = () => { vi.setSystemTime((dayOf(Date.now()) + 1) * 24 * HOUR + HOUR); };
+  if (slices) {
+    Object.assign((w.owner.sm as unknown as { sliceFiles: object }).sliceFiles, { wants: async () => true });
+    Object.assign(w.owner.inner.intakes, { isSteady: () => true });
+    await w.owner.sm.distributeContent(w.root, w.owner.pub, w.owner.app, w.cids.slice(1));
+    await vi.waitFor(() => expect(w.owner.sm.holderCounts(w.root).live).toBe(50), { timeout: 60_000, interval: 200 });
+  } else await w.publish();
+  const has = w.owner.inner.trackedCids.get(w.root)!.confirmedProviders, held = slices ? w.others.filter(d => has.has(d.pub)) : await w.having(), midnight = () => { vi.setSystemTime((dayOf(Date.now()) + 1) * 24 * HOUR + HOUR); };
   midnight();
   const given = await w.owner.inner.ownerLines.round();
   const lay = async () => { for (const d of held) await d.inner.dayShelf.round(); };
@@ -104,6 +109,33 @@ describe('from an owner\'s copies to shelves both relays can pay by', () => {
     for (let i = 0; i < DAY_SLOTS - 3; i++) { await h!.inner.ownCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
     for (const r of w.relays) expect(r.own.ownPassed(N, day, h!.pub)).toBe(h!.inner.dayShelf.signedOn(day)!.root.hash);
   }, 120_000);
+
+  it('a file in slices: fifty lines, each over its holder\'s own slices, and a shelf of them passes', async () => {
+    const w = await stored(true), day = dayOf(Date.now()), t = w.owner.inner.trackedCids.get(w.root)!, [h, other, third] = w.held;
+    expect(w.given).toBe(50);
+    expect(await w.owner.inner.ownerLines.round()).toBe(0);
+    // Another number: both agree on a new line over the other slices, though the files on it are the same.
+    const free = Array.from({ length: 70 }, (_, n) => n).find(n => ![...t.slices!.numbers.values()].includes(n))!;
+    t.slices!.numbers.set(third!.pub, free);
+    t.confirmedProviders.delete(third!.pub);
+    Object.assign(t, { lastDistributed: 0 });
+    t.slices!.placed = false;
+    const off = new Set(w.others.filter(d => !t.confirmedProviders.has(d.pub) && d !== third).map(d => d.addr));
+    for (const a of off) net.off.add(a);
+    await w.owner.inner.retryUnconfirmedDistributions();
+    await vi.waitFor(() => expect(t.confirmedProviders.has(third!.pub)).toBe(true), { timeout: 30_000, interval: 200 });
+    vi.setSystemTime(Date.now() + HOUR / 20);                              // it answers an owner once a minute
+    expect(await w.owner.inner.ownerLines.round()).toBe(1);
+    for (const a of off) net.off.delete(a);
+
+    for (const d of [h!, other!]) await d.inner.dayShelf.round();
+    const sizes = await Promise.all((await h!.store.listCached()).map(async c => (await h!.store.blockSize(c))!)), bytes = sizes.reduce((n, b) => n + b, 0);
+    expect(sizes).toHaveLength(4);
+    expect(h!.inner.dayShelf.signedOn(day)!.root).toMatchObject({ people: 1, bytes });
+    expect(other!.inner.dayShelf.signedOn(day)!.root.hash).not.toBe(h!.inner.dayShelf.signedOn(day)!.root.hash);
+    for (let i = 0; i < DAY_SLOTS - 3; i++) { await h!.inner.ownCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
+    for (const r of w.relays) expect(r.own.ownPassed(N, day, h!.pub)).toBe(h!.inner.dayShelf.signedOn(day)!.root.hash);
+  }, 240_000);
 
   it('a block missing from the disk fails the relays\' check of that day', async () => {
     const w = await stored(), day = dayOf(Date.now()), [h] = w.held;
@@ -419,6 +451,8 @@ describe('who is on the lines', () => {
   it('ten a file, those that are there first, of them who has a line; one away keeps its line until ten others have the file', () => {
     expect([...planLines([file('f', all)], 100, who('abcdefghijklm', 'klm')).keys()].join('')).toBe('klmabcdefg');
     expect([...planLines([file('f', all)], 100, who('', 'abc')).keys()].join('')).toBe('abc');
+    const sliced = { ...file('f', all), file: { ...file('f', all).file, numbers: new Map(all.map((h, i) => [h, i])) } };
+    expect([...planLines([sliced], 100, who(all.join(''), '')).keys()].join('')).toBe(all.join(''));   // each of them has another part of it
     expect([...planLines([file('f', all)], 100, who('defghijk', 'abc')).keys()].join('')).toBe('defghijkab');
     expect([...planLines([file('f', all)], 100, who('defghijklm', 'abc')).keys()].join('')).toBe('defghijklm');
     expect([...planLines([file('f', all)], 100, who('abcdefghijklm', '', 'ab')).keys()].join('')).toBe('cdefghijkl');

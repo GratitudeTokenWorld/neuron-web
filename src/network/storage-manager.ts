@@ -103,6 +103,9 @@ import { cachePayload, deletePayload, replacePayload } from './storage/payloads'
 import { GossipObservations } from './storage/gossip-observations';
 import { WithdrawalClock } from './storage/withdrawal-clock';
 import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
+import { isSliced, MAX_SLICE_HOLDERS, SliceFiles, slicedFromRecord, slicedRecord, type SlicedFile } from './storage/slice-files';
+import { SLICES_SAFE } from '../engine/content/slice-plan';
+import { SLICES_AIM } from '../engine/content/slices';
 import { Nominations, type Nomination } from './storage/nominations';
 import { StorageCommits } from './storage/storage-commits';
 import type { OwnWriteGate } from './node/own-writes';
@@ -221,6 +224,9 @@ export class StorageManager extends EventEmitter {
 
   /** What each provider got to keep lately: whose turn it is (selection.ts → pickSpread). */
   private readonly intakes = new Intakes({ network: () => this.ledger.network, referees: () => this.ledger.identityPolicy.trustedAttesters });
+  /** ⚠ Stays false until the storage fee counts what is really kept (docs/research/2027-01-01/pieces.md §10, step 8). Set by tests. */
+  private slicesOn = false;
+  private readonly sliceFiles: SliceFiles;
 
   /** Holders a receipt named, queued for this owner's own probe (nominations.ts, D7). */
   private readonly nominations: Nominations;
@@ -369,7 +375,7 @@ export class StorageManager extends EventEmitter {
       network: () => ledger.network,
       saveTracked: (cid, tracked) => this.saveTracked(cid, tracked),
       pickStandIns: (cid, tracked, taken, count) =>
-        this.selectProviders(count, taken, this.dropped.of(cid), [...tracked.assigned ?? []]).map(p => p.pub),
+        this.selectProviders(count, taken, this.dropped.of(cid), [...tracked.assigned ?? []]).map(p => p.pub).filter(p => !tracked.slices || this.intakes.isSteady(p)),
       tell: list => this.deliver('list', list, list.holders).length,
     });
     const ownWriteGate = () => this.ownWriteGate;
@@ -520,6 +526,7 @@ export class StorageManager extends EventEmitter {
     store.onTodaysShelf = cid => this.dayShelf.has(cid) || this.freeShelf.has(cid);
     this.ownCheck = new OwnCheck({ ...drawn, shelf: this.dayShelf, relays: this.payRelays });
     this.freeCheck = new OwnCheck({ ...drawn, shelf: this.freeShelf, relays: this.payRelays, kind: 'free' });
+    this.sliceFiles = new SliceFiles({ store, on: () => this.slicesOn, steadyPeople: () => this.intakes.steadyPeople() });
     this.ownPieces = new OwnPieces(store, (owner, cid, from) => this.readOwnBlocks(owner, cid, from));
     this.ownerLines = new OwnerLines({
       store, network: drawn.network, sign: drawn.sign,
@@ -530,11 +537,16 @@ export class StorageManager extends EventEmitter {
       lastWithdrawal: () => this.files.lastWithdrawal(),
       filesOf: owner => priorityOrder(this.files.filesOf(owner)).flatMap(({ cid }) => {
         const t = this.trackedCids.get(cid);
-        return t?.ownerPub === owner ? [{ cid, parts: t.additionalCids, holders: [...t.confirmedProviders] }] : [];
+        return t?.ownerPub === owner ? [{ cid, parts: t.additionalCids, holders: isSliced(t) ? [...t.confirmedProviders].filter(p => t.slices.numbers.has(p)) : [...t.confirmedProviders], numbers: t.slices?.numbers }] : [];
       }),
       isLive: pub => this.ledger.isProviderLive(pub),
       goneSoon: pub => this.presence.pauseStandingOf(pub) === 'lapsed',
-      blocksOf: (owner, file) => this.ownPieces.of(owner, file),
+      blocksOf: async (owner, file, holder) => {
+        const t = this.trackedCids.get(file.cid), whole = await this.ownPieces.of(owner, file);
+        if (!whole || !t?.slices) return whole;
+        const rest = await this.sliceFiles.blocksAt(t.slices, holder), root = whole.find(b => b.cid === file.cid);
+        return rest && root && [root, ...rest];
+      },
       personOf: pub => this.proofs.humanOf(pub),
       addrOf: pub => this.addrOf(pub),
       findAddresses: pubs => this.findAddresses(pubs),
@@ -561,7 +573,7 @@ export class StorageManager extends EventEmitter {
       signals: this.signals,
       recordCoFailure: (pub, ok) => this.domains.record(pub, ok),
       recordProbe: (pub, level, ok, latencyMs) => this.calibration.recordProbe(pub, level, ok, latencyMs),
-      liveHolderCount: confirmed => this.liveHolderCount(confirmed),
+      isShort: t => (isSliced(t) ? this.sliceFiles.isShort(t.slices, this.liveOf(t)) : this.liveOf(t) < REDUNDANCY_TARGET),
       handleReceipt: receipt => this.handleReceipt(receipt),
       reconsider: cid => {
         const t = this.trackedCids.get(cid);
@@ -1090,6 +1102,7 @@ export class StorageManager extends EventEmitter {
         assigned: new Set(rec.assignedProviders ?? []),
         listed: rec.listed,
         proofs: rec.proofs,
+        slices: slicedFromRecord(rec.slices),
       });
       for (const pub of rec.confirmedProviders) if (rec.proofs?.[pub]) this.proofs.restore(pub, rec.proofs[pub]);
     }
@@ -1231,7 +1244,7 @@ export class StorageManager extends EventEmitter {
     const prev = this.trackedCids.get(cid);
     if (prev && prev !== entry) this.unindexOwn(cid, prev);
     this.trackedCids.set(cid, entry);
-    for (const c of [cid, ...entry.additionalCids]) {
+    for (const c of [cid, ...entry.additionalCids, ...entry.slices?.lists.map(l => l.cid) ?? []]) {
       let primaries = this.ownCids.get(c);
       if (!primaries) this.ownCids.set(c, (primaries = new Set()));
       primaries.add(cid);
@@ -1255,7 +1268,7 @@ export class StorageManager extends EventEmitter {
   }
 
   private unindexOwn(cid: string, entry: TrackedCid): void {
-    for (const c of [cid, ...entry.additionalCids]) {
+    for (const c of [cid, ...entry.additionalCids, ...entry.slices?.lists.map(l => l.cid) ?? []]) {
       const primaries = this.ownCids.get(c);
       primaries?.delete(cid);
       if (primaries?.size === 0) this.ownCids.delete(c);
@@ -1316,6 +1329,7 @@ export class StorageManager extends EventEmitter {
       assignedProviders: tracked.assigned ? [...tracked.assigned] : undefined,
       listed: tracked.listed,
       proofs: tracked.proofs,
+      slices: slicedRecord(tracked.slices),
     });
   }
 
@@ -1328,6 +1342,11 @@ export class StorageManager extends EventEmitter {
    */
   private liveHolderCount(confirmed: Iterable<string>, now = Date.now()): number {
     return this.domains.liveHolderCount(confirmed, pub => this.ledger.isProviderLive(pub, now));
+  }
+
+  /** The same of a tracked file: of one in slices, the slices that count (engine/content/slice-plan.ts). */
+  private liveOf(t: TrackedCid, now = Date.now()): number {
+    return isSliced(t) ? this.sliceFiles.live(t, pub => this.ledger.isProviderLive(pub, now), this.domains.domainOf()) : this.liveHolderCount(t.confirmedProviders, now);
   }
 
   /** One provider by key — a Map lookup; never scan the fleet (SCREENING.md §9). */
@@ -1369,7 +1388,7 @@ export class StorageManager extends EventEmitter {
     this.cidStuckCount.delete(cid);          // a real failure outranks any backoff
     tracked.lastDistributed = 0;
     console.warn(`[StorageManager] Read failed for ${cid.slice(0, 16)}… — repairing now `
-      + `(${this.liveHolderCount(tracked.confirmedProviders)} live holder(s))`);
+      + `(${this.liveOf(tracked)} live holder(s))`);
     this.repairSoon();
   }
 
@@ -1775,6 +1794,10 @@ export class StorageManager extends EventEmitter {
       // for is neither repaired nor released — its holders keep it as an
       // uncounted spare, and a top-up finds the copies still there.
       if (!this.commits.isCovered(tracked.ownerPub, cid, now)) continue;
+      if (isSliced(tracked)) { await this.repairSlices(cid, tracked, now); continue; }
+      if (this.sliceFiles.isNaming(cid)) continue;
+      // Staged before its slices had names: a restart came between.
+      if (tracked.confirmedProviders.size === 0 && !tracked.assigned?.size && await this.sliceFiles.wants(tracked.additionalCids)) { this.placeInSlices(cid); continue; }
       // Durability counts LIVE leases only.
       const target = this.targetFor(cid, tracked.confirmedProviders, now);
       const live = this.liveHolderCount(tracked.confirmedProviders, now);
@@ -1864,6 +1887,67 @@ export class StorageManager extends EventEmitter {
     }
   }
 
+  /** Names the slices of an own file and gives them out. Minutes for a film, so nobody waits for it: the file is staged meanwhile. */
+  private placeInSlices(cid: string): void {
+    const t = this.trackedCids.get(cid);
+    if (!t) return;
+    void (async () => {
+      const named = await this.sliceFiles.name(cid, t);
+      if (this.trackedCids.get(cid) !== t) return;      // withdrawn meanwhile
+      if (!named || !isSliced(t)) { console.warn(`[StorageManager] ${cid.slice(0, 16)}… has no slices: not all of it is here`); return; }
+      this.track(cid, t);                                // its lists are own blocks now
+      t.lastDistributed = 0;
+      this.saveTracked(cid, t);
+      await this.askPresenceIfStale();
+      await this.repairSlices(cid, t, Date.now());
+    })().catch((e: unknown) => console.warn(`[StorageManager] ${cid.slice(0, 16)}… not given out in slices yet: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
+  /** What the repair loop does for a file in slices: a request of its own for each new holder, for each gets another number. */
+  private async repairSlices(cid: string, t: TrackedCid & { slices: SlicedFile }, now: number): Promise<void> {
+    const isLive = (pub: string) => this.ledger.isProviderLive(pub, now), domainOf = this.domains.domainOf(), live = this.liveOf(t, now);
+    if (live >= SLICES_AIM && !t.slices.placed) { t.slices.placed = true; this.saveTracked(cid, t); }
+    if (!this.sliceFiles.isShort(t.slices, live)) return;
+    const rounds = this.cidStuckCount.get(cid) ?? 0;
+    if (now - t.lastDistributed < Math.min(25_000 * 2 ** rounds, 5 * 60_000) || this.pushing >= MAX_REPAIR_PUSHES) return;
+
+    // Only who is on most of the time: with others, lost ones would be made again all day (sim/slices-network.ts).
+    const keys = this.localKeys.get(t.ownerPub), pending = new Set(this.sliceFiles.pending(t, rounds)), fit = (pub: string) => pending.has(pub) || this.intakes.isSteady(pub);
+    // And who has just gone: in the hours after a start everybody else is taken for live.
+    const last = new Set([...this.dropped.of(cid, now), ...[...t.confirmedProviders].filter(p => !isLive(p)), ...this.ledger.getStorageProviders().map(p => p.pub).filter(p => !fit(p))]);
+    const offered = keys ? this.selectProviders(SLICES_AIM - live, t.confirmedProviders, last, [...pending]).filter(p => fit(p.pub)) : [];
+    const plan = this.sliceFiles.plan(t, offered.map(p => p.pub), isLive, domainOf);
+    for (const gone of plan.drop) t.confirmedProviders.delete(gone);
+    if (plan.drop.length > 0) {
+      console.log(`[StorageManager] Lease lapsed for ${plan.drop.length} holder(s) of ${cid.slice(0, 16)}… — ${plan.live} slice(s) left`);
+      this.saveTracked(cid, t);
+    }
+    if (!keys || plan.add.length === 0) return;
+
+    t.lastDistributed = now;
+    this.cidStuckCount.set(cid, rounds + 1);              // `admitProven` clears it
+    this.sliceFiles.give(t.slices, plan.add);
+    noteAssigned(t.assigned ??= new Set(), plan.add.map(a => a.pub), t.confirmedProviders, MAX_SLICE_HOLDERS);
+    this.pushing++;
+    try {
+      const to = new Map(offered.map(p => [p.pub, p])), lists = t.slices.lists.map(l => l.cid);
+      this.withdrawalClock.note([cid, ...t.additionalCids, ...lists], t.ownerPub, now, 'publish');
+      for (const { pub, number } of plan.add) {
+        const blocks = await this.sliceFiles.blocksOf(t.slices, number);
+        if (!blocks) { console.warn(`[StorageManager] A slice list of ${cid.slice(0, 16)}… cannot be read here now`); return; }
+        const request = await this.buildCacheRequest(cid, t.ownerPub, keys, blocks.map(b => b.cid), [to.get(pub)!], undefined, undefined, { lists: lists.length, number });
+        if (this.trackedCids.get(cid) !== t) return;      // withdrawn: a later request would bring it back
+        t.publishedAt = Math.max(t.publishedAt ?? request.timestamp, request.timestamp);
+        this.deliver('cache', request, request.targetProviders);
+        this.intakes.gave([pub], blocks.reduce((n, b) => n + b.size, 0));
+      }
+      this.saveTracked(cid, t);
+      console.log(`[StorageManager] Slices: ${cid.slice(0, 16)}… at ${live}/${SLICES_AIM} → ${plan.add.length} more asked`);
+      // What all of them keep alike; each fetches its slices itself.
+      await pushBlocksToProviders(this.store, cid, lists, plan.add.map(a => to.get(a.pub)!)).catch(() => {});
+    } finally { if (this.pushing-- === MAX_REPAIR_PUSHES && this.started) this.repairSoon(); }
+  }
+
   /**
    * A signed cache request naming `targets`. Once released we are not a
    * source, so our address is left out — offering ourselves makes every
@@ -1871,12 +1955,11 @@ export class StorageManager extends EventEmitter {
    */
   private async buildCacheRequest(
     cid: string, uploaderPub: string, keys: KeyPair, additionalCids: string[],
-    targets: StorageProvider[], live: number, target: number,
+    targets: StorageProvider[], live: number | undefined, target: number | undefined, slices?: CacheRequest['slices'],
   ): Promise<CacheRequest> {
     const ts = Date.now();
-    const cids = [cid, ...additionalCids];
-    // Our own signed publish: a delete of these CIDs signed before it is stale here too.
-    this.withdrawalClock.note(cids, uploaderPub, ts, 'publish');
+    // Our own signed publish: a delete of these CIDs signed before it is stale here too. (Slices are never here: `repairSlices` notes the file's own.)
+    if (!slices) this.withdrawalClock.note([cid, ...additionalCids], uploaderPub, ts, 'publish');
     const ownAddr = await this.store.getSmokeHostname();
     const uploaderSmokeAddr = this.releasedCids.has(cid) ? undefined : ownAddr;
     const fallbacks = this.buildFallbackAddrs(cid, uploaderSmokeAddr);
@@ -1891,6 +1974,7 @@ export class StorageManager extends EventEmitter {
       confirmedProviderCount: live,
       redundancyTarget: target,
       confirmedProviderSmokeAddrs: fallbacks.length > 0 ? fallbacks : undefined,
+      slices,
     };
     return {
       ...terms, ownerOpen: this.ownerOpenOf(uploaderPub), signature: this.signMsg(cachePayload(this.ledger.network, terms), keys),
@@ -1911,6 +1995,11 @@ export class StorageManager extends EventEmitter {
     console.log(`[StorageManager] distributeContent: cid=${cid.slice(0, 20)}… additionalCids=${additionalCids.length} uploader=${uploaderPub.slice(0, 12)}…`);
 
     const existing = this.trackedCids.get(cid);
+    if (existing?.slices || (!existing?.confirmedProviders.size && await this.sliceFiles.wants(additionalCids))) {
+      this.stage(cid, uploaderPub, additionalCids);
+      this.placeInSlices(cid);
+      return { providers: [...existing?.confirmedProviders ?? []] };
+    }
     const target = this.targetFor(cid, existing?.confirmedProviders ?? [], Date.now());
     const alreadyLive = existing ? this.liveHolderCount(existing.confirmedProviders) : 0;
 
@@ -1991,7 +2080,7 @@ export class StorageManager extends EventEmitter {
     this.withdrawalClock.note([cid, ...additionalCids], ownerPub, now, 'publish');
     this.track(cid, entry);
     this.saveTracked(cid, entry);
-    this.emit('storage:staging', { cid, live: this.liveHolderCount(entry.confirmedProviders) });
+    this.emit('storage:staging', { cid, live: this.liveOf(entry) });
   }
 
   /**
@@ -2002,7 +2091,7 @@ export class StorageManager extends EventEmitter {
   isHandedOff(cid: string): boolean {
     const tracked = this.trackedCids.get(cid);
     if (!tracked) return false;
-    return this.liveHolderCount(tracked.confirmedProviders) >= MIN_REPLICAS;
+    return this.liveOf(tracked) >= (tracked.slices ? SLICES_SAFE : MIN_REPLICAS);
   }
 
   /**
@@ -2018,6 +2107,7 @@ export class StorageManager extends EventEmitter {
     if (!tracked) return;
     if (!this.localKeys.has(tracked.ownerPub)) return;   // not ours to release
     if (this.releasedCids.has(cid)) return;
+    if (tracked.slices) return;                          // it alone can make lost ones again so far (pieces.md §10, step 7)
 
     // Cheap gate first: proving costs one fetch per holder.
     const live = this.liveHolderCount(tracked.confirmedProviders);
@@ -2073,10 +2163,10 @@ export class StorageManager extends EventEmitter {
    */
   async awaitHandoff(cid: string, timeoutMs = 60_000): Promise<{ handedOff: boolean; live: number }> {
     const deadline = Date.now() + timeoutMs;
-    const live = () => this.liveHolderCount(this.trackedCids.get(cid)?.confirmedProviders ?? []);
+    const live = () => { const t = this.trackedCids.get(cid); return t ? this.liveOf(t) : 0; };
     while (Date.now() < deadline) {
       const n = live();
-      if (n >= MIN_REPLICAS) {
+      if (this.isHandedOff(cid)) {
         this.emit('storage:handoff-complete', { cid, live: n });
         return { handedOff: true, live: n };
       }
@@ -2211,7 +2301,7 @@ export class StorageManager extends EventEmitter {
    */
   private admitHolder(cid: string, tracked: TrackedCid, pub: string): boolean {
     const { admitted, evicted } = admitConfirmedHolder(
-      tracked.confirmedProviders, pub, p => this.ledger.isProviderLive(p));
+      tracked.confirmedProviders, pub, p => this.ledger.isProviderLive(p), tracked.slices ? MAX_SLICE_HOLDERS : undefined);
     for (const gone of evicted) this.holderAddrs.get(cid)?.delete(gone);
     return admitted;
   }
@@ -2325,7 +2415,11 @@ export class StorageManager extends EventEmitter {
     const start = Date.now();
     let ok = false;
     try {
-      ok = await this.store.verifyBlockIntegrity(cid, await this.store.fetchBlockFromProvider(addr, cid, 8_000));
+      // Everybody can have the root from anybody; of a file in slices it is asked for one only its own number has.
+      const t = this.trackedCids.get(cid), own = t?.slices && (await this.sliceFiles.blocksAt(t.slices, pub))?.slice(t.slices.lists.length);
+      if (t?.slices && !own?.length) throw new Error('no number');
+      const block = own ? own[Math.floor(Math.random() * own.length)]!.cid : cid;
+      ok = await this.store.verifyBlockIntegrity(block, await this.store.fetchBlockFromProvider(addr, block, own ? 30_000 : 8_000));
     } catch { ok = false; }
     if (!ok) {
       console.log(`[StorageManager] Probe of ${pub.slice(0, 12)}… for ${cid.slice(0, 16)}… failed — not counted, nothing recorded`);
@@ -2371,7 +2465,7 @@ export class StorageManager extends EventEmitter {
 
   /** What follows any own observation of an own CID: handoff, release, repair pacing, persistence. */
   private afterEvidence(cid: string, tracked: TrackedCid, prevSize: number, wasHandedOff: boolean, mayRelease = true): void {
-    const live = this.liveHolderCount(tracked.confirmedProviders);
+    const live = this.liveOf(tracked);
     // Say why a confirmed holder does not count (SCREENING.md §2): unknown to
     // discovery, lease lapsed, or sharing a failure domain with another.
     let why = '';
@@ -2387,11 +2481,11 @@ export class StorageManager extends EventEmitter {
         + `${paused} paused longer than a lease, the rest share failure domains)`;
     }
     console.log(`[StorageManager] ${cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed${why}`);
-    if (!wasHandedOff && live >= MIN_REPLICAS) {
+    if (!wasHandedOff && this.isHandedOff(cid)) {
       console.log(`[StorageManager] Handoff complete for ${cid.slice(0, 16)}… (${live} live holders) — safe to close`);
       this.emit('storage:handoff-complete', { cid, live });
       // Say why the bytes stay (SCREENING.md §2): a small fleet may never reach it.
-      if (live < RELEASE_AT && !this.releasedCids.has(cid)) {
+      if (!tracked.slices && live < RELEASE_AT && !this.releasedCids.has(cid)) {
         console.log(`[StorageManager] Keeping own copy of ${cid.slice(0, 16)}… — ${live} live failure domain(s); `
           + `it is released at ${RELEASE_AT} proven (DECISIONS.md D6)`);
       }
@@ -2401,7 +2495,7 @@ export class StorageManager extends EventEmitter {
     // asks every holder, and after a restart that would be all files at once.
     if (mayRelease && live >= RELEASE_AT) void this.releasePublisherCopy(cid);
     // Still short: make it eligible again ~5 s from now (the backoff was just cleared).
-    if (live < this.targetFor(cid, tracked.confirmedProviders, Date.now())) {
+    if (tracked.slices ? this.sliceFiles.isShort(tracked.slices, live) : live < this.targetFor(cid, tracked.confirmedProviders, Date.now())) {
       tracked.lastDistributed = Date.now() - 20_000;
     }
     this.saveTracked(cid, tracked);
@@ -2448,7 +2542,7 @@ export class StorageManager extends EventEmitter {
     const tracked = this.trackedCids.get(cid);
     if (!tracked) return { live: 0, ever: 0 };
     return {
-      live: this.liveHolderCount(tracked.confirmedProviders),
+      live: this.liveOf(tracked),
       ever: tracked.confirmedProviders.size,
     };
   }

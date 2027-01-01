@@ -14,7 +14,7 @@
 import type { KeyPair } from '../../core/crypto';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import { PeerRefusal, type SmokeStore } from '../smoke-store';
-import { REDUNDANCY_TARGET, type CustodySignals } from '../../engine/content/custody';
+import { type CustodySignals } from '../../engine/content/custody';
 import { signReceipt } from './receipts';
 import { isOtherDevice } from './selection';
 import type { StorageReceipt, TrackedCid } from './types';
@@ -75,7 +75,8 @@ export interface SpotCheckDeps {
   signals: CustodySignals;
   recordCoFailure: (pub: string, ok: boolean) => void;
   recordProbe: (pub: string, level: number, ok: boolean, latencyMs: number) => void;
-  liveHolderCount: (confirmed: Iterable<string>) => number;
+  /** Fewer live holders than it should have. */
+  isShort: (tracked: TrackedCid) => boolean;
   handleReceipt: (receipt: StorageReceipt) => Promise<void>;
   /** It said, or was shown, that it does not have a file it held: others are asked for the next copy first. */
   noteDropped?: (cid: string, pub: string) => void;
@@ -107,7 +108,7 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
       const h = holders.get(pub);
       if (h) h.cids.push(cid); else holders.set(pub, { pub, provider, cids: [cid] });
     }
-    if (deps.liveHolderCount(tracked.confirmedProviders) < REDUNDANCY_TARGET) under.push(cid);
+    if (deps.isShort(tracked)) under.push(cid);
   }
 
   const sweep = ++memory.sweep;

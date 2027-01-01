@@ -15,11 +15,11 @@
  * is removed once its cooldown has passed (`sweep`) or its CID is untracked.
  */
 
-import { MAX_CONFIRMED_PER_CID } from './confirmed-holders';
+import { MAX_SLICE_HOLDERS } from './slice-files';
 import { spotCheckBaseMs } from './types';
 
 /** Entries per own CID — the confirmed-set cap, since only assigned or confirmed holders are nominated. */
-export const MAX_NOMINATIONS_PER_CID = MAX_CONFIRMED_PER_CID;
+export const MAX_NOMINATIONS_PER_CID = MAX_SLICE_HOLDERS;
 
 /**
  * Probes at once, node-wide. ASSUMED, not measured: one root fetch each, and a

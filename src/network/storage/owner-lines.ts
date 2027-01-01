@@ -7,6 +7,7 @@
 
 import { LINE_AGAIN_DAYS, MAX_LINES, partOf, signLines, type Line, type LinesPost } from '../../engine/content/day-pay';
 import { PAID_COPIES } from '../../engine/content/escrow';
+import { SLICES_MAX } from '../../engine/content/slices';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
 import { fileWord, lineOf, pairSecret, type PieceBlock } from '../../engine/content/line-names';
@@ -24,7 +25,9 @@ const NOTHING = '0'.repeat(64);
 
 export interface GivenLine { holder: string; part: string; number: number; filesRoot: string; bytes: number; /** The most a version of it that still counts was over. */ stands: number }
 /** `holders`: those that were shown to have it, away or not, in the order they came. */
-export interface PaidFile { cid: string; /** Not known of one another device placed. */ parts?: readonly string[]; holders: readonly string[] }
+export interface PaidFile { cid: string; /** Not known of one another device placed. */ parts?: readonly string[]; holders: readonly string[]; /** In slices: each holder's, who has other blocks than the next (slice-files.ts). */ numbers?: ReadonlyMap<string, number> }
+/** A file as one holder has it. CIDs have no `#`. */
+const asHeld = (f: PaidFile, holder: string): string => (f.numbers ? `${f.cid}#${f.numbers.get(holder)}` : f.cid);
 
 export interface OwnerLinesDeps {
   store: Pick<SmokeStore, 'isStarted' | 'askLine'>;
@@ -40,8 +43,8 @@ export interface OwnerLinesDeps {
   lastWithdrawal: () => number;
   /** Those this device placed, in the order they are covered. */
   filesOf: (owner: string) => PaidFile[];
-  /** The blocks of one of its files; undefined: cannot be read now. */
-  blocksOf: (owner: string, file: PaidFile) => Promise<PieceBlock[] | undefined>;
+  /** The blocks this holder has of one of its files; undefined: cannot be read now. */
+  blocksOf: (owner: string, file: PaidFile, holder: string) => Promise<PieceBlock[] | undefined>;
   /** Its lease runs, as far as this device knows. */
   isLive: (holder: string) => boolean;
   /** Paused longer than a lease, or leaving for good: it keeps its line only until ten others have the file. */
@@ -58,7 +61,7 @@ export interface OwnerLinesDeps {
 }
 
 /**
- * Which files are on whose line: up to ten holders a file, in all no more than ten times what is reserved, or the relays take nothing. Files in the order
+ * Which files are on whose line: up to ten holders a file, or all of one in slices, which has more than ten for the room of five, in all no more than ten times what is reserved, or the relays take nothing. Files in the order
  * they are covered, so what does not fit is the newest. Of the holders those that are there first, and of them who has a line already. One that is away
  * keeps its line until ten others have the file: to an app that has just started everybody is away. `stands`: what each one's line still takes up at the
  * relays, given up in the last days or not; only what comes on top of it needs room.
@@ -71,7 +74,7 @@ export function planLines(
   let left = PAID_COPIES * reserved - [...stands.values()].reduce((n, b) => n + b, 0);
   for (const { file, bytes } of files) {
     const rank = (h: string): number => (holder.live(h) ? (holder.lined(h) ? 0 : 1) : holder.lined(h) ? 2 : 3);
-    const first = [0, 1, 2].flatMap(k => file.holders.filter(h => holder.paid(h) && rank(h) === k)).slice(0, PAID_COPIES);
+    const first = [0, 1, 2].flatMap(k => file.holders.filter(h => holder.paid(h) && rank(h) === k)).slice(0, file.numbers ? SLICES_MAX : PAID_COPIES);
     for (const h of first) {
       const mine = out.get(h) ?? [];
       const had = planned.get(h) ?? 0, room = stands.get(h) ?? 0, more = Math.max(room, had + bytes) - Math.max(room, had);
@@ -135,11 +138,15 @@ export class OwnerLines {
     const blocks = new Map<string, PieceBlock[]>(), sized: Array<{ file: PaidFile; bytes: number }> = [], unsure = new Set<string>();
     for (const file of deps.filesOf(owner.pub)) {
       if (file.holders.length === 0) continue;
-      const b = await deps.blocksOf(owner.pub, file);
-      // Its holders' lines stay as they are, or one manifest that cannot be read now would take a file off all of them.
-      if (!b) { for (const h of file.holders) unsure.add(h); continue; }
-      blocks.set(file.cid, b);
-      sized.push({ file, bytes: b.reduce((s, x) => s + x.size, 0) });
+      let bytes = 0;
+      for (const h of file.numbers ? file.holders : file.holders.slice(0, 1)) {
+        const b = await deps.blocksOf(owner.pub, file, h);
+        // Its holders' lines stay as they are, or one manifest that cannot be read now would take a file off all of them.
+        if (!b) { for (const x of file.holders) unsure.add(x); bytes = 0; break; }
+        blocks.set(asHeld(file, h), b);
+        bytes = b.reduce((s, x) => s + x.size, 0);   // the slices of a file are all of one size
+      }
+      if (bytes > 0) sized.push({ file, bytes });
     }
     const me = deps.personOf(owner.pub), lined = (h: string) => own.has(h);
     const plan = planLines(sized, reserved - taken / PAID_COPIES, { lined, live: h => deps.isLive(h) && !deps.goneSoon(h), paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } }, own.stands());
@@ -151,8 +158,8 @@ export class OwnerLines {
       if (!plan.has(h) && !unsure.has(h)) { lines.push({ holder: h, filesRoot: NOTHING, bytes: 0 }); this.agreed.delete(`${owner.pub} ${h} ${part}`); }
     }
     const soon = now - GROWN_AGAIN_MS([own, ...others.map(inPart)].reduce((k, g) => k + g.holders().length, 0)), waits = (holder: string, files: readonly PaidFile[]): boolean => {
-      const had = own.alike(holder), kept = this.agreed.get(`${owner.pub} ${holder} ${part}`), cids = new Set(files.map(f => f.cid));
-      return !!had && had.bytes > 0 && had.number > soon && files.reduce((n, f) => n + blocks.get(f.cid)!.reduce((s, b) => s + b.size, 0), 0) > had.bytes && (!kept || [...kept].every(c => cids.has(c)));
+      const had = own.alike(holder), kept = this.agreed.get(`${owner.pub} ${holder} ${part}`), cids = new Set(files.map(f => asHeld(f, holder)));
+      return !!had && had.bytes > 0 && had.number > soon && files.reduce((n, f) => n + blocks.get(asHeld(f, holder))!.reduce((s, b) => s + b.size, 0), 0) > had.bytes && (!kept || [...kept].every(c => cids.has(c)));
     };
     for (const [holder, files] of plan) if (!unsure.has(holder) && !waits(holder, files)) await this.add(lines, owner, part, holder, files, blocks, own);
     let n = await this.give(owner.pub, part, lines, Math.max(now, own.newest() + 1));
@@ -178,7 +185,7 @@ export class OwnerLines {
         const files: PaidFile[] = [], blocks = new Map<string, PieceBlock[]>();
         for (const cid of new Set(Array.isArray(list) ? list.slice(0, MAX_LINE_FILES) : [])) {
           if (typeof cid !== 'string' || !deps.isOwn(owner.pub, cid)) continue;
-          const file = { cid, holders: [holder] }, b = await deps.blocksOf(owner.pub, file);
+          const file = { cid, holders: [holder] }, b = await deps.blocksOf(owner.pub, file, holder);
           if (!b) throw new Error('one of its files cannot be read now');
           files.push(file);
           blocks.set(cid, b);
@@ -209,22 +216,22 @@ export class OwnerLines {
   /** Undefined: the line there is stands. Throws when the holder must be asked and does not answer. */
   private async lineFor(owner: { pub: string; priv: string }, part: string, holder: string, files: PaidFile[], blocks: ReadonlyMap<string, PieceBlock[]>, had: GivenLine | undefined): Promise<{ filesRoot: string; bytes: number } | undefined> {
     const { deps } = this, network = deps.network(), secret = pairSecret(network, owner, holder), key = `${owner.pub} ${holder} ${part}`;
-    const of = (fs: PaidFile[]) => (fs.length === 0 ? { filesRoot: NOTHING, bytes: 0 } : lineOf(secret, fs.map(f => blocks.get(f.cid)!)));
+    const of = (fs: PaidFile[]) => (fs.length === 0 ? { filesRoot: NOTHING, bytes: 0 } : lineOf(secret, fs.map(f => blocks.get(asHeld(f, holder))!)));
     const old = !!had && had.number < Date.now() - LINE_AGAIN_DAYS * STORAGE_EPOCH_MS;
     const same = (l: { filesRoot: string; bytes: number }) => !old && l.filesRoot === had?.filesRoot && l.bytes === had!.bytes;
     const all = of(files);
     if (same(all)) return undefined;
     const kept = this.agreed.get(key);
     let set = files;
-    const now = new Set(files.map(f => f.cid));
-    if (files.length > 0 && (!kept || !files.every(f => kept.has(f.cid)) || [...kept].some(c => !now.has(c) && deps.isOwn(owner.pub, c)))) {
+    const now = new Set(files.map(f => asHeld(f, holder)));
+    if (files.length > 0 && (!kept || ![...now].every(c => kept.has(c)) || [...kept].some(c => !now.has(c) && deps.isOwn(owner.pub, c.split('#')[0]!)))) {
       const to = deps.addrOf(holder);
       if (!to) throw new Error('its address is not known');
-      const bits = await this.ask(to, owner, part, holder, files.map(f => f.cid), files.map(f => fileWord(secret, blocks.get(f.cid)!)).join(''));
+      const bits = await this.ask(to, owner, part, holder, files.map(f => f.cid), files.map(f => fileWord(secret, blocks.get(asHeld(f, holder))!)).join(''));
       set = files.filter((_, i) => bits[i >> 3]! & (1 << (i & 7)));
       if (set.length < files.length) console.log(`[StorageManager] ${holder.slice(0, 12)}… has ${set.length} of ${files.length} file(s) ready for its line`);
     }
-    this.agreed.set(key, new Set(set.map(f => f.cid)));
+    this.agreed.set(key, new Set(set.map(f => asHeld(f, holder))));
     const line = of(set);
     return same(line) || (line.bytes === 0 && !had) ? undefined : line;
   }

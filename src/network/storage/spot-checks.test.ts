@@ -41,7 +41,7 @@ function setup(store: Partial<SpotCheckDeps['store']>) {
     signals,
     recordCoFailure: coFailure,
     recordProbe: vi.fn(),
-    liveHolderCount: () => 99,          // fully replicated: no unconfirmed probing
+    isShort: () => false,          // fully replicated: no unconfirmed probing
     handleReceipt,
     reconsider: vi.fn(),
     localDeviceId: () => 'this-device',
@@ -87,7 +87,7 @@ describe('runSpotChecks — an unreachable holder', () => {
   it('an unconfirmed provider failing a probe still gets no receipt', async () => {
     const t = setup({ fetchBlockFromProvider: async () => { throw new Error('dial failed'); } });
     t.tracked.confirmedProviders.clear();
-    (t.deps as unknown as { liveHolderCount: () => number }).liveHolderCount = () => 0;
+    (t.deps as unknown as { isShort: () => boolean }).isShort = () => true;
     (t.deps.ledger as unknown as { getStorageProviders: () => unknown[] }).getStorageProviders =
       () => [{ pub: HOLDER, smokeAddr: 'holder-addr', deviceId: 'other-device' }];
     await runSpotChecks(t.deps);
@@ -122,7 +122,7 @@ function shelf(files: number, pubs: string[], has: (pub: string, cid: string) =>
     },
     localKeys: new Map([[ownerPub, owner]]), trackedCids, cidStuckCount: new Map(), signals: new CustodySignals(),
     recordCoFailure: (p: string, ok: boolean) => coFailure.push([p, ok]), recordProbe: () => {},
-    liveHolderCount: () => 99, handleReceipt: async () => {}, reconsider: (c: string) => reconsidered.push(c),
+    isShort: () => false, handleReceipt: async () => {}, reconsider: (c: string) => reconsidered.push(c),
     localDeviceId: () => 'me', memory: new SpotCheckMemory(),
   } as unknown as SpotCheckDeps;
   const run = async () => { asked.length = 0; lease.length = 0; coFailure.length = 0; reconsidered.length = 0; await runSpotChecks(deps); };
@@ -310,7 +310,7 @@ describe('runSpotChecks — the work is per holder, not per file', () => {
   it('a file that is short of copies: the providers this owner assigned are asked first, and not for every file', async () => {
     const t = shelf(50, [], () => true);
     t.trackedCids.get('file-37')!.assigned = new Set(['s']);
-    Object.assign(t.deps, { liveHolderCount: () => 0 });
+    Object.assign(t.deps, { isShort: () => true });
     (t.deps.ledger as unknown as { getStorageProviders: () => unknown[] }).getStorageProviders = () => [{ pub: 's', smokeAddr: 's', deviceId: 'other' }];
     await t.run();
     expect(t.asked[0]).toEqual({ pub: 's', cid: 'file-37' });

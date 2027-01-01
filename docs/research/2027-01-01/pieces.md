@@ -299,7 +299,17 @@ owner's signed request to each holder and in its signed list of holders, where a
 
 **Built so far** (the same night, used by nothing): 1; 2, with a list for every 256 parts (2 GB), for the names of a large file would fill a phone's memory; the storer's side of 3 (`smoke/slice-maker.ts`, `slice-source.ts`): naming takes 3.2 s
 of a laptop for 8 MB (MEASURED, in Node) and goes on after a restart, making four slices 0.14 s; of 4 the choice of whom to ask (`smoke/slice-reader.ts`), not yet joined to a read; of 5 the formats: the request to a holder carries its
-number (`cache-v3`), the signed list of holders everybody's (`holders-v3`), and a holder fetches its slices by it. Missing of 5: that the owner gives the numbers out and counts by them.
+number (`cache-v3`), the signed list of holders everybody's (`holders-v3`), and a holder fetches its slices by it; and the owner's side of 5 (`storage/slice-files.ts`, `engine/content/slice-plan.ts`): it names the slices, gives
+fifty people a number each, asks a new holder for one of its own slices before it counts, makes up for lost ones once ten are gone, and gives each holder a pay line over its own blocks. Tested between 56 whole devices and two relays' own code
+(`slices-devices.test.ts`, `relay/day-pay-devices.test.ts`), not in a browser.
+
+**Still wrong while the switch is off**, to be done before it goes on:
+
+- The hourly checks see the root and the slice lists of such a file, which all its holders have alike, and not the slices (step 6). Holders do not watch it while its owner is away, and no stand-in takes it (steps 6 and 7).
+- The storer keeps its whole copy for good (step 7).
+- A second device of the account cannot give lines for what the first one placed in slices: after a deletion it would take them off the line (`owner-lines.ts` → `afterDeletion`). The holder has the owner's signed list and could show it.
+- The app says "sent to 0 providers" while the slices are being named, which takes a laptop 3 s for 8 MB, and does not say that it must stay open.
+- One message holds 64 KB, so a request for a file over some 8 GB would not be sent.
 
 **The slice list is open** because a stand-in must make slices of a private file while its owner is away, and cannot read the manifest. It says how large the file is and nothing else, which the holders know anyway.
 

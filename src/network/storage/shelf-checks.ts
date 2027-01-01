@@ -16,7 +16,7 @@ import { PeerRefusal, type SmokeStore } from '../smoke-store';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { PauseStanding } from '../../engine/content/presence-pause';
 import { askOf, GONE, SHELF_LINES, SHELF_ROOTS, shelfWordOf, UNSURE, type ShelfQuestion } from '../smoke/shelf';
-import type { TrackedCid } from './types';
+import { sharedParts, type TrackedCid } from './types';
 
 /** In each sweep one in this many parts of a large file, drawn anew: each about daily on average. Its root, and a file without parts, in every sweep. */
 export const PART_SWEEPS = 24;
@@ -63,7 +63,7 @@ export async function runShelfChecks(deps: ShelfCheckDeps): Promise<void> {
   const asked = new Map<string, { owner: string; blocks: string[] }>(), shelves = new Map<string, Shelf>(), addrOf = new Map<string, string>();
   for (const [cid, t] of trackedCids) {
     if (!deps.isMine(t.ownerPub)) continue;
-    const blocks = shelfBlocks(cid, t.additionalCids, random);
+    const blocks = shelfBlocks(cid, sharedParts(t), random);
     for (const pub of t.confirmedProviders) {
       const addr = deps.ledger.providerLedger.get(pub)?.smokeAddr;
       if (!addr || deps.pauseStandingOf(pub) !== 'serving') continue;   // a paused holder's pause decides (D33.3)

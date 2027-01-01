@@ -120,11 +120,11 @@ export function numbersIn(list: HolderList): Map<string, number> | undefined {
 }
 
 /** Which confirmed holders a list names: live ones first when there are more than fit. */
-export function chooseHolders(confirmed: Iterable<string>, isLive: (pub: string) => boolean): string[] {
+export function chooseHolders(confirmed: Iterable<string>, isLive: (pub: string) => boolean, most = MAX_LISTED_HOLDERS): string[] {
   const all = [...new Set(confirmed)].filter(p => ENGINE_ID.test(p)).sort();
   const live = all.filter(isLive);
   const lapsed = all.filter(p => !live.includes(p));
-  return [...live, ...lapsed].slice(0, MAX_LISTED_HOLDERS).sort();
+  return [...live, ...lapsed].slice(0, most).sort();
 }
 
 /**

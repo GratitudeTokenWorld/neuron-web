@@ -314,6 +314,23 @@ export class CacheIntake {
   }
 
   /**
+   * What this owner had here of the file besides what it asks for now: the whole of it, or slices of another number. Its line
+   * is over what it asks for (line-book.ts → blocksOf), so the rest would only take room and keep the two from agreeing.
+   */
+  private async dropOthers(cids: readonly string[], owner: CachedOwner): Promise<void> {
+    const { store } = this.deps, root = cids[0]!, asked = new Set(cids), gone: string[] = [];
+    if ((claimOf(await store.getClaims(root), owner.uploaderPub)?.publishedAt ?? Infinity) > owner.publishedAt) return;   // an older request, sent again
+    for (const c of await store.partsOf(root)) {
+      if (asked.has(c) || this.deps.isOwnUpload(c) || await store.listedByAnotherRoot(c, root, owner.uploaderPub)) continue;
+      const set = await store.getClaims(c);
+      if (heldForSomeone(set) && !claimOf(set, owner.uploaderPub)) continue;   // another claimant's part of the same file
+      gone.push(c);
+      if (await store.releaseClaim(c, owner.uploaderPub)) await store.deleteHeld(c);
+    }
+    if (gone.length > 0) await store.dropFromGroup(root, gone);
+  }
+
+  /**
    * A pushed block (POST from the uploader). The push path exists because
    * outbound WebRTC from a phone behind strict NAT works where the provider's
    * pull fails. Held for the owner of a request awaiting it — otherwise for no
@@ -559,6 +576,7 @@ export class CacheIntake {
           + `No receipt sent; will retry.`);
         return false;
       }
+      if (slices.size > 0) await this.dropOthers(allCids, owner);
       const latencyMs = Date.now() - start;
       const why = await confirmCustody(this.deps, allCids, req.uploaderPub,
         { pub: myProviderPub, keys: localKeys.get(myProviderPub) }, latencyMs, entry.replyAddr, spare);

@@ -11,7 +11,7 @@ import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { CustodySignals } from '../../engine/content/custody';
 import type { PauseStanding } from '../../engine/content/presence-pause';
 import { checksFor, Doubts, FULL_PASS_EVERY } from './spot-checks';
-import type { TrackedCid } from './types';
+import { sharedParts, type TrackedCid } from './types';
 
 /** Bytes asked for. ASSUMED: small beside one packet train, far too many to guess. */
 export const DATA_CHECK_BYTES = 16 * 1024;
@@ -90,7 +90,7 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
   }
   const failing = ([cid, t]: [string, TrackedCid]) => [...t.confirmedProviders].some(pub => signals.failuresOf(streak(cid), pub) > 0);
   for (const [cid, tracked] of [...order.filter(failing), ...order.filter(f => !failing(f))]) {
-    const parts = tracked.additionalCids;
+    const parts = sharedParts(tracked);
     if (parts.length === 0) continue;   // the root is the whole file, and the spot check hashes it
     const holders = [...tracked.confirmedProviders].flatMap(pub => {
       const addr = deps.ledger.providerLedger.get(pub)?.smokeAddr;

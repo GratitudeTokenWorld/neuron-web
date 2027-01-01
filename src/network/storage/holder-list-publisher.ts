@@ -12,10 +12,13 @@
 
 import type { KeyPair } from '../../core/crypto';
 import type { FileIndexRecord } from '../libp2p-network';
-import type { TrackedCid } from './types';
+import { sharedParts, type TrackedCid } from './types';
 import { chooseHolders, holderListPayload, MAX_LISTED_HOLDERS, parseHolderList, partsHash, type HolderList } from '../../engine/content/holder-list';
 import { REDUNDANCY_TARGET } from '../../engine/content/custody';
+import { giveNumbers, numbersFor } from '../../engine/content/slice-plan';
+import { SLICES_AIM, SLICES_MAX } from '../../engine/content/slices';
 import { noteAssigned } from './confirmed-holders';
+import { MAX_SLICE_HOLDERS } from './slice-files';
 import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { signStorageMsg } from '../storage-signing';
 
@@ -92,7 +95,8 @@ export class HolderListPublisher {
     if (!record || record.uploaderPub !== tracked.ownerPub || !this.deps.keysOf(tracked.ownerPub)) return undefined;
     const isPrivate = record.public !== true;   // fails closed: a record not marked public never reaches a relay
     if (!isPrivate && !this.transport) return undefined;
-    const holders = chooseHolders(tracked.confirmedProviders, p => this.deps.isLive(p, now));
+    const numbers = tracked.slices?.numbers;
+    const holders = chooseHolders(numbers ? [...tracked.confirmedProviders].filter(p => numbers.has(p)) : tracked.confirmedProviders, p => this.deps.isLive(p, now), numbers && SLICES_MAX);
     // Announced again: the old list no longer counts beside the newer record, so nothing is kept back.
     const listed = tracked.listed && tracked.listed.at >= record.timestamp ? tracked.listed : undefined;
     // A set that shrank waits one lease: repair drops lapsed holders before it has replaced
@@ -107,11 +111,12 @@ export class HolderListPublisher {
     }
     if (holders.length === 0) return undefined;
     if (now - (this.triedAt.get(cid) ?? -Infinity) < LIST_RETRY_MS) return undefined;
-    const others = holders.join() !== listed?.holders.join();
-    const filling = !!listed && listed.holders.length < REDUNDANCY_TARGET && holders.length > listed.holders.length;
+    // In slices, a holder that got another number is another one.
+    const others = holders.join() !== listed?.holders.join() || !!numbers && holders.some((p, i) => numbers.get(p) !== listed?.numbers?.[i]);
+    const filling = !!listed && listed.holders.length < (numbers ? SLICES_AIM : REDUNDANCY_TARGET) && holders.length > listed.holders.length;
     if (listed && others && now - listed.at < (filling ? listFillingMs() : listMinIntervalMs())) return undefined;
     const standIns = this.standInsFor(cid, tracked, holders, others, now);
-    const changed = others || [...standIns].sort().join() !== [...listed?.standIns ?? []].sort().join();
+    const changed = others || (!!numbers && standIns.some(p => !numbers.has(p))) || [...standIns].sort().join() !== [...listed?.standIns ?? []].sort().join();
     if (listed && now - listed.at < (changed ? listFillingMs() : isPrivate ? listTellMs() : listRepostMs())) return undefined;
     return { holders, standIns, changed, isPrivate };
   }
@@ -121,7 +126,7 @@ export class HolderListPublisher {
    * first those this owner has already asked to hold the file, some of whom may have it.
    */
   private standInsFor(cid: string, tracked: TrackedCid, holders: readonly string[], others: boolean, now: number): string[] {
-    const want = Math.min(STAND_INS, MAX_LISTED_HOLDERS - holders.length);
+    const want = Math.min(STAND_INS, (tracked.slices ? SLICES_MAX : MAX_LISTED_HOLDERS) - holders.length);
     const kept = (tracked.listed?.standIns ?? []).filter(p => !holders.includes(p));
     const live = kept.filter(p => this.deps.isLive(p, now));
     if (!others && (2 * live.length >= want || now - (this.lookedAt.get(cid) ?? -Infinity) < standInLookMs())) return kept.slice(0, want);
@@ -139,8 +144,13 @@ export class HolderListPublisher {
     const owner = tracked.ownerPub;
     // Newer than the last list either way: dueNames waited past it, or the record is newer than it.
     const timestamp = Math.max(now, this.deps.fileRecord(cid)?.timestamp ?? 0);
+    const s = tracked.slices;
+    // Stand-ins have theirs before they are called: the owner is away then. Nobody else named has the same.
+    if (s) giveNumbers(s.numbers, numbersFor(standIns, s.numbers, [...holders, ...standIns]));
+    const numbers = s && [...holders, ...standIns].map(p => s.numbers.get(p)!);
     const unsigned = {
-      cid, owner, timestamp, holders, standIns, parts: partsHash(tracked.additionalCids), ...(isPrivate ? { private: true as const } : {}),
+      cid, owner, timestamp, holders, standIns, parts: partsHash(sharedParts(tracked)),
+      ...(s ? { slices: { lists: s.lists.map(l => l.cid), numbers: numbers! } } : {}), ...(isPrivate ? { private: true as const } : {}),
     };
     const keys = this.deps.keysOf(owner);
     if (!keys) return false;
@@ -161,9 +171,9 @@ export class HolderListPublisher {
       return false;
     }
     this.triedAt.delete(cid);
-    tracked.listed = { holders, standIns, at: timestamp, toldAt: told > 0 ? now : toldAt };
+    tracked.listed = { holders, standIns, ...(numbers ? { numbers } : {}), at: timestamp, toldAt: told > 0 ? now : toldAt };
     // So one that took the file over in the owner's absence may be counted (storage-manager.ts → selectProviders).
-    noteAssigned(tracked.assigned ??= new Set(), standIns, tracked.confirmedProviders);
+    noteAssigned(tracked.assigned ??= new Set(), standIns, tracked.confirmedProviders, s && MAX_SLICE_HOLDERS);
     this.deps.saveTracked(cid, tracked);
     console.log(`[StorageManager] Holder list for ${cid.slice(0, 16)}… published: ${holders.length} holder(s), `
       + `${standIns.length} stand-in(s), ${relays} relay(s), sent to ${told} holder(s)`);

@@ -473,6 +473,14 @@ export class SmokeStore {
     await this.relist(rootCid, before);
   }
 
+  /** These are no longer part of what is held of `root`: a holder in slices was given another number (storage/cache-intake.ts). */
+  async dropFromGroup(root: string, members: readonly string[]): Promise<void> {
+    const group = await this.loadCacheGroup(root), before = await this.reachedBy(root);
+    if (!group?.some(c => members.includes(c))) return;
+    await this.writes.write(`/cache-groups/${root}`, new TextEncoder().encode(JSON.stringify(group.filter(c => !members.includes(c)))));
+    await this.relist(root, before);
+  }
+
   // ── /listed-by: the reverse of cache groups and chunk indexes ─────────────
   // One file of identical bytes (same content and chunk CIDs) published twice
   // is two roots listing the same members; deleting one root must not reach a

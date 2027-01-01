@@ -257,7 +257,8 @@ export class Watch {
       if (lists.length === 0) { this.files.delete(cid); this.took.delete(cid); continue; }
       this.files.set(cid, now);
       for (const { list, publishedAt } of lists) {
-        if (listExpired(list, now) || !(list.holders.includes(me) || list.standIns.includes(me))) continue;
+        // In slices each has another one, and there is nothing to hold an answer against yet (pieces.md §10, steps 6 and 7).
+        if (list.slices || listExpired(list, now) || !(list.holders.includes(me) || list.standIns.includes(me))) continue;
         // Its own times count as signs of life only when they can be true.
         const seen = Math.max(...[this.asked.get(list.owner) ?? 0, publishedAt, list.timestamp].filter(t => t <= now));
         if (now - seen < awayMs()) continue;

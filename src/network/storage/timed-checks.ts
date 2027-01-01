@@ -9,7 +9,7 @@ import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { PauseStanding } from '../../engine/content/presence-pause';
 import { SHELF_ROOTS } from '../smoke/shelf';
 import { TIMED_LIMIT_MS, TIMED_LINES, TIMED_STEPS, type TimedQuestion } from '../smoke/timed';
-import { spotCheckBaseMs, type TrackedCid } from './types';
+import { sharedParts, spotCheckBaseMs, type TrackedCid } from './types';
 
 /** Sweeps are hourly: each device about daily. */
 export const TIMED_SWEEPS = 24;
@@ -69,7 +69,7 @@ async function sweep(deps: TimedCheckDeps, now: number): Promise<void> {
       const key = `${addr} ${t.ownerPub}`, s = shelves.get(key) ?? { key, owner: t.ownerPub, addr, pub, roots: [], parts: [] };
       shelves.set(key, s);
       s.roots.push(cid);
-      s.parts.push(...t.additionalCids);
+      s.parts.push(...sharedParts(t));
     }
   }
   for (const key of memory.last.keys()) if (!shelves.has(key)) memory.last.delete(key);

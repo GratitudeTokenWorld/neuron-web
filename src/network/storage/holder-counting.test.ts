@@ -172,7 +172,7 @@ describe('holders known from a relay page only', () => {
     await o.sm.showHumans();
     vi.spyOn(o.sm, 'handleReceipt').mockResolvedValue();
     const seen = vi.spyOn(o.ledger.providerLedger.liveness, 'record');
-    await runSpotChecks({ ...o.inner.spotCheckDeps, handleReceipt: async () => {}, liveHolderCount: () => 99 });
+    await runSpotChecks({ ...o.inner.spotCheckDeps, handleReceipt: async () => {}, isShort: () => false });
     expect(o.fetched).toEqual([`addr-${h!.pub}`]);
     expect(seen).toHaveBeenCalledWith(h!.pub, true);
   });

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Nominations, MAX_NOMINATIONS_PER_CID, MAX_PROBES_IN_FLIGHT } from './nominations';
-import { MAX_CONFIRMED_PER_CID } from './confirmed-holders';
+import { MAX_SLICE_HOLDERS } from './slice-files';
 
 /**
  * The nomination queue is keyed by an own CID and a provider a receipt names,
@@ -26,8 +26,8 @@ function queue(opts: { tracked?: Set<string>; hold?: boolean } = {}) {
 }
 
 describe('Nominations', () => {
-  it('per-CID entries are capped at the confirmed-set cap', () => {
-    expect(MAX_NOMINATIONS_PER_CID).toBe(MAX_CONFIRMED_PER_CID);
+  it('per-CID entries are capped at the most holders a file can have', () => {
+    expect(MAX_NOMINATIONS_PER_CID).toBe(MAX_SLICE_HOLDERS);
     const q = queue({ hold: true });
     for (let i = 0; i < 3 * MAX_NOMINATIONS_PER_CID; i++) q.n.nominate('cid', `k${i}`, { bound: true });
     expect(q.n.sizes().entries).toBe(MAX_NOMINATIONS_PER_CID);
