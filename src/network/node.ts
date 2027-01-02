@@ -35,7 +35,7 @@ import { OwnDevices } from './node/own-devices';
 import { gated, type OwnWriteGate } from './node/own-writes';
 import { ClaimEvidence } from './node/claim-evidence';
 import { ChainStarts } from './node/chain-starts';
-import { Interest, humanShown } from './node/interest';
+import { Interest, deviceFits, humanShown } from './node/interest';
 import { checkpointBeforeSend, checkpointForStorage } from './node/checkpoints';
 import { revokeSub, type RevokeAttempt } from './node/sub-cut';
 import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './node/recall';
@@ -188,6 +188,7 @@ export class NeuronNode extends EventEmitter {
       ledger: this.ledger,
       isOwn: (pub) => this.localKeys.has(pub),
       admits: (genesis) => this.admits(genesis),
+      fits: (genesis) => this.fits(genesis),
       fetchStart: (pub, accept) => fetchCheckpointStart(this.relayResolveBases(), pub, this.ledger.network, accept),
       fetchEarlier: (hash, accept) => fetchEarlierBlock(this.relayResolveBases(), hash, this.ledger.network, accept),
       load: () => this.net.loadChainStarts(),
@@ -362,7 +363,8 @@ export class NeuronNode extends EventEmitter {
   /** What gossip delivered, by what it is to us. What others hand over because this node asked for it goes straight to handleIncomingEngineBlock. */
   private async takeGossiped(block: EngineBlock): Promise<void> {
     const want = this.interest.wants(block);
-    if (want === 'chain' && await this.admits(block, () => this.interest.mayQuestion(block.accountId))) {
+    // Asked twice: the relays may take seconds to say who is behind a device, and a reset or a stop() meanwhile ends the wish.
+    if (want === 'chain' && await this.admits(block, () => this.interest.mayQuestion(block.accountId)) && this.interest.wants(block) === 'chain') {
       await this.handleIncomingEngineBlock(block);
       return;
     }
@@ -376,6 +378,10 @@ export class NeuronNode extends EventEmitter {
       ledger: this.ledger, isLocal: (pub) => this.localKeys.has(pub),
       genesis: (pubs) => fetchProviderGenesis(this.relayResolveBases(), this.ledger.network, pubs),
     }, mayAsk);
+  }
+
+  private fits(genesis: EngineBlock): boolean {
+    return deviceFits(genesis, { ledger: this.ledger, isLocal: (pub) => this.localKeys.has(pub) });
   }
 
   /** A transfer to us from an account not followed: what the inbox signal would have started, should that be lost. */
@@ -422,6 +428,7 @@ export class NeuronNode extends EventEmitter {
       this.net.forgetEngineBlock(block.hash);
       return;
     }
+    if (!this.fits(block)) { this.net.forgetEngineBlock(block.hash); return; }
     const seenAt = Date.now();
     let result = this.ledger.addBlock(block, seenAt);
     // Its chain is held from a checkpoint and it names an older send: fetch that, then judge it again.

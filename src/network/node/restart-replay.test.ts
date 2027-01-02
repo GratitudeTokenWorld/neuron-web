@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
   pending: [] as { sender: string; blockHash: string; shard: number; type: string }[],
   genesis: new Map<string, string>(),
   genesisAsked: 0, proofsAsked: [] as string[],
+  /** Set: the relays answer about genesis blocks only once this resolves. */
+  genesisWaits: undefined as Promise<void> | undefined,
 }));
 
 vi.mock('libp2p', () => ({ createLibp2p: async () => { throw new Error('unused: start() is stubbed'); } }));
@@ -103,7 +105,7 @@ vi.mock('../account-resolver', async (importOriginal) => ({
   fetchProviders: async () => [],
   SENDS_NAMED_MAX: 50,
   fetchPendingSends: async () => ({ headIndex: -1, sends: h.pending }),
-  fetchProviderGenesis: async (_bases: unknown, _net: string, pubs: string[]) => { h.genesisAsked++; return [pubs.flatMap(p => h.genesis.get(p) ?? [])]; },
+  fetchProviderGenesis: async (_bases: unknown, _net: string, pubs: string[]) => { h.genesisAsked++; await h.genesisWaits; return [pubs.flatMap(p => h.genesis.get(p) ?? [])]; },
   fetchHeadProof: async (_bases: unknown, _sender: string, hash: string) => { h.proofsAsked.push(hash); return h.proofs.get(hash) ?? null; },
   fetchMintProof: async () => null,
   fetchCheckpointStart: async (_b: unknown, pub: string, _n: string, accept: (s: unknown) => Promise<boolean>) => {
@@ -149,7 +151,7 @@ const nodes: NeuronNode[] = [];
 beforeEach(() => {
   h.rows.clear(); h.version = 0; h.duringStart = null; h.proofs.clear();
   h.starts.clear(); h.startAnswers.clear(); h.earlier.clear(); h.published = [];
-  h.pending = []; h.genesis.clear(); h.genesisAsked = 0; h.proofsAsked = [];
+  h.pending = []; h.genesis.clear(); h.genesisAsked = 0; h.proofsAsked = []; h.genesisWaits = undefined;
   // No sockets, no relay lookups: the transport is "up" and empty.
   vi.spyOn(Libp2pNetwork.prototype, 'start').mockImplementation(async function (this: Libp2pNetwork) {
     this.running = true;
@@ -695,6 +697,60 @@ describe('a client holds its own chains and those it dealt with, not what its sh
     expect(node.ledger.subAccountsOf(pub(main))).toHaveLength(16);
   });
 
+  it('nor when they wait: first blocks dated ahead, or many at once beside a held main', async () => {
+    const { node } = await me(), later = openChain(), at = Date.now() + 10 * 60_000;
+    h.genesis.set(pub(later), blockToBase64(head(later)));
+    for (let i = 0; i < 40; i++) await gossip(node, head(device(later, `d${i}`, at)));
+    await settled();
+    expect(node.ledger.subAccountsOf(pub(later))).toHaveLength(0);
+    vi.useFakeTimers({ now: at, toFake: ['Date'] });
+    try { await (node as unknown as { releaseDeferredBlocks(): Promise<void> }).releaseDeferredBlocks(); } finally { vi.useRealTimers(); }
+    expect(node.ledger.subAccountsOf(pub(later))).toHaveLength(16);
+
+    const held = openChain();
+    await gossip(node, head(held));
+    await Promise.all(Array.from({ length: 40 }, (_, i) => gossip(node, head(device(held, `d${i}`)))));
+    await settled();
+    expect(node.ledger.subAccountsOf(pub(held))).toHaveLength(16);
+  });
+
+  it('nor by starts at a checkpoint that were all asked for at once', async () => {
+    const t0 = Date.now() - 3 * YEAR, main = openChain(t0), ds = Array.from({ length: 18 }, (_, i) => device(main, `d${i}`, t0 + DAY + i));
+    for (const d of ds) {
+      const v = worldLedger();
+      for (const b of [...main.blocks, ...d.blocks]) expect(v.addBlock(b).success).toBe(true);
+      expect(v.addBlock(checkpointAt(d, v, t0 + 400 * DAY)).success).toBe(true);
+      h.startAnswers.set(pub(d), [v.checkpointStart(pub(d))]);
+    }
+    h.genesis.set(pub(main), blockToBase64(head(main)));
+    const node = await startNode();
+    node.ledger.setCheckpointPolicy(WORLD_POLICY);
+    await Promise.all(ds.map(d => inner(node).startChain(pub(d))));
+    expect([node.ledger.subAccountsOf(pub(main)).length, h.starts.size]).toEqual([16, 16]);
+  });
+
+  it('a reset or a stop while the relays are asked who is behind a device: its block is dropped, gossiped or as a start', async () => {
+    const t0 = Date.now() - 3 * YEAR, v = worldLedger(), main = openChain(t0), d = device(main, 'home', t0 + DAY), other = device(main, 'car', t0 + DAY);
+    for (const b of [...main.blocks, ...d.blocks]) expect(v.addBlock(b).success).toBe(true);
+    expect(v.addBlock(checkpointAt(d, v, t0 + 400 * DAY)).success).toBe(true);
+    h.startAnswers.set(pub(d), [v.checkpointStart(pub(d))]);
+    h.genesis.set(pub(main), blockToBase64(head(main)));
+    for (const end of ['reset', 'stop'] as const) {
+      let answer = () => {};
+      h.genesisWaits = new Promise(r => { answer = r; });
+      const { node } = await me();
+      node.ledger.setCheckpointPolicy(WORLD_POLICY);
+      await gossip(node, head(other));
+      const starting = end === 'reset' ? inner(node).startChain(pub(d)) : undefined;   // after a stop its row is still this network's
+      await settled();
+      h.rows.clear();
+      if (end === 'reset') node.net.emit('generation:changed', true); else await node.stop();
+      answer();
+      await starting; await settled();
+      expect([node.ledger.getAccountHead(pub(other)), node.ledger.getAccountHead(pub(d)), h.rows.size, h.starts.size]).toEqual([null, null, 0, 0]);
+    }
+  });
+
   it('a device\'s chain is not started at a checkpoint either before its main is shown', async () => {
     const t0 = Date.now() - 3 * YEAR, v = worldLedger(), main = openChain(t0), d = device(main, 'home', t0 + DAY);
     for (const b of [...main.blocks, ...d.blocks]) expect(v.addBlock(b).success).toBe(true);
@@ -782,12 +838,27 @@ describe('a client holds its own chains and those it dealt with, not what its sh
 
   it('a block that could not be saved is left to the 20 s pass, which saves as it sends', async () => {
     const { node } = await me(), c = openChain();
-    vi.spyOn(node.net, 'saveEngineBlock').mockRejectedValueOnce(new Error('quota'));
+    // The browser's own store, over a database that is full once.
+    const { NeuronStore } = await vi.importActual<typeof import('../p2p/store')>('../p2p/store');
+    const store = new NeuronStore('testnet');
+    let full = true;
+    store.db = { put: async (_: string, r: { hash: string; accountId: string; index: number; block: Uint8Array }) => { if (full) { full = false; throw new Error('QuotaExceededError'); } h.rows.set(r.hash, r); } } as never;
+    (node.net as unknown as { store: { saveEngineBlock: unknown } }).store.saveEngineBlock = store.saveEngineBlock.bind(store);
     await gossip(node, head(c));
     expect(h.rows.has(head(c).hash)).toBe(false);
     await node.publishLocalData(false);
     await settled();
     expect(h.rows.has(head(c).hash)).toBe(true);
+  });
+
+  it('a payment made while the store takes nothing is sent, and does not look failed', async () => {
+    const { node, own } = await me(), sent = vi.spyOn(fakeLibp2p.services.pubsub, 'publish');
+    // Not a mock: a mock handles its own rejections, and hides one that nothing catches.
+    (node.net as unknown as { store: { saveEngineBlock(): Promise<void> } }).store.saveEngineBlock = async () => { throw new Error('quota'); };
+    const pay = send(own, openChain(), 3n);
+    expect(await node.submitBlock(pay)).toEqual({ success: true });
+    await settled();                                          // an uncaught rejection fails the run
+    expect((sent.mock.calls as unknown[][]).map(c => c[0])).toContain(topicEngineBlocks('testnet', pay.shard));
   });
 
   it('another device with our key, and our own new device, are heard without being asked for', async () => {

@@ -62,17 +62,24 @@ export interface HumanHost {
   genesis(pubs: string[]): Promise<string[][]>;
 }
 
+/** Is there still room for this foreign device beside its main's others? Asked in the same step as the block is held: what passed earlier may have waited beside many more. */
+export function deviceFits(genesis: EngineBlock, { ledger, isLocal }: Pick<HumanHost, 'ledger' | 'isLocal'>): boolean {
+  const main = genesis.parent;
+  return genesis.type !== 'sub-open' || !main || isLocal(genesis.accountId) || isLocal(main) || !!ledger.getAccountHead(genesis.accountId)
+    || ledger.subAccountsOf(main).length < MAX_SUBS_PER_PARENT;
+}
+
 /**
  * May a chain that begins with `genesis` be held here? An open carries its own attestations, which the ledger checks. A
  * foreign device's first block names as its main whatever key signed it, and keys are free: it counts once that main's
- * attested open is shown, and no more devices a main than relays archive. A rule of this node, never of `addBlock`:
+ * attested open is shown, and no more devices a main than relays archive (deviceFits). A rule of this node, never of `addBlock`:
  * there it would differ by what each node holds, and fork them.
  */
 export async function humanShown(genesis: EngineBlock, host: HumanHost, mayAsk: () => boolean = () => true): Promise<boolean> {
   const { ledger } = host, main = genesis.parent;
   if (genesis.type !== 'sub-open' || !main) return true;
   if (host.isLocal(genesis.accountId) || host.isLocal(main) || ledger.getAccountHead(genesis.accountId)) return true;
-  const shown = ledger.getAccountChain(main)[0]?.type === 'open'
+  if (!deviceFits(genesis, host)) return false;
+  return ledger.getAccountChain(main)[0]?.type === 'open'
     || (mayAsk() && (await host.genesis([main])).flat().some(text => attestedOpenText(text, main, ledger.identityPolicy)));
-  return shown && ledger.subAccountsOf(main).length < MAX_SUBS_PER_PARENT;
 }

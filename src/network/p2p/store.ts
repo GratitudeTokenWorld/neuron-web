@@ -282,22 +282,21 @@ export class NeuronStore implements NodeRecords {
   /**
    * SOLE writer of the _engVersion watermark — bump+save here only so
    * loadEngineBlocksSince never skips a block (a second writer would create
-   * version gaps).
+   * version gaps). Rejects when the write failed: the caller must not count the
+   * block as kept.
    */
   async saveEngineBlock(block: EngineBlock, seenAt = Date.now()): Promise<void> {
-    try {
-      // S42: a receive keeps its FIRST sight (and any claim evidence) across re-saves — a later
-      // write must not make an old claim look fresh.
-      const prior = block.type === 'receive' ? await this.db.get('engineblocks', block.hash) : undefined;
-      this.engineBlockVersion.value++;
-      this.engineBlockVersion.save();
-      await this.db.put('engineblocks', {
-        hash: block.hash, accountId: block.accountId, index: block.index,
-        block: encodeBlock(block), _engVersion: this.engineBlockVersion.value,
-        ...(block.type === 'receive' ? { seenAt: prior?.seenAt ?? seenAt } : {}),
-        ...(prior?.claimShown ? { claimShown: true } : {}),
-      });
-    } catch { /* best-effort local persistence */ }
+    // S42: a receive keeps its FIRST sight (and any claim evidence) across re-saves — a later
+    // write must not make an old claim look fresh.
+    const prior = block.type === 'receive' ? await this.db.get('engineblocks', block.hash) : undefined;
+    this.engineBlockVersion.value++;
+    this.engineBlockVersion.save();
+    await this.db.put('engineblocks', {
+      hash: block.hash, accountId: block.accountId, index: block.index,
+      block: encodeBlock(block), _engVersion: this.engineBlockVersion.value,
+      ...(block.type === 'receive' ? { seenAt: prior?.seenAt ?? seenAt } : {}),
+      ...(prior?.claimShown ? { claimShown: true } : {}),
+    });
   }
 
   /** S42: k referees answered `claim` for this receive's source — kept so a reload does not ask again. */

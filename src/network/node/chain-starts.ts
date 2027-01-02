@@ -28,6 +28,8 @@ export interface ChainStartsHost {
   fetchStart(pub: string, accept: (s: CheckpointStart) => boolean | Promise<boolean>): Promise<CheckpointStart | null>;
   /** May a chain with this genesis be held here (interest.ts → humanShown)? */
   admits(genesis: Block): Promise<boolean>;
+  /** The part of that which holds only at the moment it is asked (deviceFits). */
+  fits(genesis: Block): boolean;
   fetchEarlier(hash: string, accept: (e: EarlierBlock) => boolean): Promise<EarlierBlock | null>;
   load(): Promise<StoredStart[]>;
   save(row: StoredStart): Promise<void>;
@@ -41,6 +43,8 @@ export class ChainStarts {
   /** Rows of the chains started here: O(followed). */
   private readonly rows = new Map<string, StoredStart>();
   private readonly fetching = new Map<string, Promise<Block | null>>();
+  /** Counts resets: an answer asked for before one belongs to a network that is gone. */
+  private era = 0;
 
   constructor(private readonly host: ChainStartsHost) {}
 
@@ -76,10 +80,10 @@ export class ChainStarts {
   }
 
   private async fetchStart(pub: string): Promise<Block | null> {
-    const seenAt = Date.now();
+    const seenAt = Date.now(), era = this.era;
     // A relay may answer with a valid start of ANOTHER account; and the key may have arrived here meanwhile.
-    const s = await this.host.fetchStart(pub, async x => x.checkpoint.accountId === pub && await this.host.admits(x.genesis) && !this.host.isOwn(pub)
-      && this.host.ledger.startFromCheckpoint(x, seenAt).success);
+    const s = await this.host.fetchStart(pub, async x => x.checkpoint.accountId === pub && await this.host.admits(x.genesis) && era === this.era && !this.host.isOwn(pub)
+      && this.host.fits(x.genesis) && this.host.ledger.startFromCheckpoint(x, seenAt).success);
     if (!s) return null;
     const row: StoredStart = {
       pub, seenAt, genesis: encodeBlock(s.genesis), checkpoint: encodeBlock(s.checkpoint), parent: encodeBlock(s.parent),
@@ -111,5 +115,5 @@ export class ChainStarts {
   forget(pub: string): Promise<void> { return this.host.remove(pub); }
 
   /** A reset wiped the store. */
-  clear(): void { this.rows.clear(); }
+  clear(): void { this.era++; this.rows.clear(); }
 }

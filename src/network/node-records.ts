@@ -89,7 +89,7 @@ export interface NodeRecords {
   loadFileIndex(): Promise<FileIndexRecord[]>;
   deleteFileIndexRecord(cid: string): Promise<void>;
 
-  /** Stamps the next engine-block version; a receive keeps its first `seenAt` and any claim shown (S42). */
+  /** Stamps the next engine-block version; a receive keeps its first `seenAt` and any claim shown (S42). Rejects when it was not written. */
   saveEngineBlock(block: EngineBlock, seenAt?: number): Promise<void>;
   markEngineClaimShown(receiveHash: string): Promise<void>;
   loadEngineBlockMeta(): Promise<Map<string, EngineBlockMeta>>;
