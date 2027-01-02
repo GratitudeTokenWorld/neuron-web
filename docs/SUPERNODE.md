@@ -325,7 +325,7 @@ change one.
 | `PEER_RELAYS` | empty | comma-separated multiaddrs of the *other* relays, each ending `/p2p/<peerId>`. Dev boxes: `/ip4/<ip>/tcp/9091/p2p/<peerId>`, one per other box. Drives federation **and** the 60 s generation follower **and** backfill — an unset value fails silently (see ⚠ below) |
 | `ARCHIVE` | on | `ARCHIVE=0` → pure relay: no engine-block, account, file or key-blob archival (recovery shares are still held) |
 | `DEBUG_ARCHIVE` | off | `1` → per-block / per-request `[Archive]`, `[Backfill]` and `[Limits]` lines |
-| `RELAY_DATA_DIR` | `.relay-data` | base directory for every file below. One relay per directory: a second on the same `PORT` ends before it opens a file, but one on ANOTHER `PORT` is not noticed, and two writers damage the archive and the send outcomes |
+| `RELAY_DATA_DIR` | `.relay-data` | base directory for every file below. One relay per directory: a second on the same `PORT` ends before it opens a file, but one on ANOTHER `PORT` is not noticed (on Windows neither is one with another `RELAY_LISTEN`), and two writers damage the archive and the send outcomes |
 | `PEER_ID_FILE` / `SIGNING_KEY_FILE` / `ATTESTER_KEY_FILE` | `.relay-peer-id.json` / `.relay-signing-key.json` / `.relay-attester-key.json` | identity (generated on first start) |
 | `FACE_DB_FILE` | `.relay-face-db.json` | |
 | `ENGINE_BLOCKS_FILE` | `.relay-engine-blocks.bin`: the files are named after it, with `-testnet` and `-mainnet` before `.bin` | the archive |
