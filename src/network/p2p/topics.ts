@@ -24,7 +24,7 @@ export function topicGeneration(network: string): string { return `${base(networ
 export function topicRelays(network: string): string { return `${base(network)}/relays`; }
 export function topicFileAnnouncements(network: string): string { return `${base(network)}/files`; }
 
-// Per-shard engine-block topics: a node subscribes only to own + followed shards,
+// Per-shard engine-block topics: a node subscribes to its own and its devices' shards, and for a while to those it deals with,
 // so bandwidth is O(own + followed), never O(network).
 export function engineBlocksPrefix(network: string): string { return `${base(network)}/engine-blocks/`; }
 export function topicEngineBlocks(network: string, shard: number): string { return `${engineBlocksPrefix(network)}${shard}`; }

@@ -28,6 +28,7 @@ vi.mock('libp2p', () => ({
     services: {
       pubsub: {
         subscribe: (t: string) => { h.subscribed.push(t); },
+        unsubscribe: (t: string) => { h.subscribed = h.subscribed.filter(x => x !== t); },
         publish: async (t: string) => { h.published.push(t); },
         addEventListener: () => {},
       },
@@ -88,13 +89,47 @@ describe('Libp2pNetwork timers', () => {
     expect(vi.getTimerCount()).toBe(0);
     await net.start();
     const armed = vi.getTimerCount();
-    // home-relay, circuit-check, relay-info and relay-ping intervals, the 20-min relay
+    // shard sweep, home-relay, circuit-check, relay-info and relay-ping intervals, the 20-min relay
     // re-gossip, the 3 s relay-info retry (no relay here) and the 5 s relay dial.
-    expect(armed).toBe(7);
+    expect(armed).toBe(8);
     await net.stop();
     expect(vi.getTimerCount()).toBe(0);
     await net.start();
     expect(vi.getTimerCount()).toBe(armed);
+    await net.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('Libp2pNetwork shards of others are heard for a while, our own for good', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const MIN = 60_000;
+  /** Shards with all four topics, each joined once. */
+  const heard = () => {
+    const n = new Map<number, number>();
+    for (const t of h.subscribed) { const s = /\/engine-[a-z-]+\/(\d+)$/.exec(t); if (s) n.set(Number(s[1]), (n.get(Number(s[1])) ?? 0) + 1); }
+    expect([...n.values()].every(c => c === 4)).toBe(true);
+    return [...n.keys()].sort((a, b) => a - b);
+  };
+
+  it('a thousand strangers\' shards end, one of them heard of again later, our own never', async () => {
+    const net = new Libp2pNetwork('testnet');
+    net.subscribeEngineShard(1); net.watchEngineShard(2, 15 * MIN);   // before start: joined by it
+    await net.start();
+    expect(heard()).toEqual([1, 2]);
+    for (let s = 1; s <= 1_000; s++) net.watchEngineShard(s, 15 * MIN);
+    expect(heard()).toHaveLength(1_000);
+    await vi.advanceTimersByTimeAsync(10 * MIN);
+    net.watchEngineShard(7, 15 * MIN);      // paid again
+    net.subscribeEngineShard(9);            // a device of ours is there too
+    net.watchEngineShard(9, 15 * MIN);
+    await vi.advanceTimersByTimeAsync(6 * MIN);
+    expect(heard()).toEqual([1, 7, 9]);
+    await vi.advanceTimersByTimeAsync(10 * MIN);
+    expect(heard()).toEqual([1, 9]);
+    net.watchEngineShard(7, 15 * MIN);
+    expect(heard()).toEqual([1, 7, 9]);
     await net.stop();
     expect(vi.getTimerCount()).toBe(0);
   });

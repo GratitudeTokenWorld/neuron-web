@@ -17,7 +17,7 @@ import type { RelayWord } from './storage/watch';
 import type { KeyPair } from '../core/crypto';
 import { EventEmitter } from '../core/events';
 import { multiaddr } from '@multiformats/multiaddr';
-import { type Block as EngineBlock } from '../engine/core/block';
+import { verifyBlock, type Block as EngineBlock } from '../engine/core/block';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { sign as engineSign, verify as engineVerify } from '../engine/core/keys';
 import { type CommitteeVote } from '../engine/consensus/finality';
@@ -35,7 +35,7 @@ import { OwnDevices } from './node/own-devices';
 import { gated, type OwnWriteGate } from './node/own-writes';
 import { ClaimEvidence } from './node/claim-evidence';
 import { ChainStarts } from './node/chain-starts';
-import { Interest, deviceFits, humanShown } from './node/interest';
+import { FOREIGN_SHARD_MS, Interest, deviceFits, humanShown } from './node/interest';
 import { checkpointBeforeSend, checkpointForStorage } from './node/checkpoints';
 import { revokeSub, type RevokeAttempt } from './node/sub-cut';
 import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './node/recall';
@@ -498,8 +498,10 @@ export class NeuronNode extends EventEmitter {
     // Verbose; enable in the browser console with localStorage.neuron_debug = '1'.
     try { if (localStorage.getItem('neuron_debug') === '1') console.log(`[engine] pull acct=${accountId.slice(0, 12)}… shard=${shard} have=${this.ledger.getAccountHead(accountId)?.index ?? -1}`); } catch { /* no localStorage */ }
     this.interest.ask(accountId);
-    // Follow on demand, so the holder's re-broadcast reaches us.
-    this.net.subscribeEngineShard(shard);
+    // The holder's answer comes on the shard's topic. Our own devices are heard for good, others for a while.
+    const own = (pub?: string) => pub !== undefined && this.localKeys.has(pub);
+    if (own(accountId) || own(this.ledger.subParentOf(accountId))) this.net.subscribeEngineShard(shard);
+    else this.net.watchEngineShard(shard, FOREIGN_SHARD_MS);
     const ask = () => this.net.requestEngineDelta(accountId, this.ledger.getAccountHead(accountId)?.index ?? -1, shard);
     const epoch = this.lifecycleEpoch;
     void this.startChain(accountId, sendHash).then(() => {
@@ -938,6 +940,9 @@ export class NeuronNode extends EventEmitter {
         bases, this.ledger.network, limit, undefined, undefined,
         (base, ok) => this.reportRelayBase(base, ok),
       );
+      // A held chain hides what discovery says of its account, and its shard is no longer heard: one that was left behind is pulled.
+      const behind = new Set(blocks.filter(b => b.index > (this.ledger.getAccountHead(b.accountId)?.index ?? Infinity) && verifyBlock(b)).map(b => b.accountId));
+      for (const pub of behind) this.engineResyncAccount(pub);
       const records = foldProviderBlocks(blocks);
       this.ledger.setDiscoveredProviders(records);
       this.storage.applyKnownPresence();

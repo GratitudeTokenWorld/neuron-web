@@ -154,7 +154,7 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
     Object.assign(h, {
       localKeys: new Map([['me', appKeys]]),
       ownWriteGate: () => gate,
-      net: { publishEngineBlock: () => {}, saveEngineBlock: async () => {}, subscribeEngineShard: () => {} },
+      net: { publishEngineBlock: () => {}, saveEngineBlock: async () => {}, watchEngineShard: () => {} },
     });
     Object.assign(h.ledger, {
       isEquivocated: () => false, inChallengeWindow: () => false,

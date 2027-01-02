@@ -83,7 +83,7 @@ async function world(o: { checkpoint?: boolean } = {}) {
   const resynced: string[] = [], started: string[] = [];
   const host = {
     ledger: owner,
-    net: { publishEngineBlock: (b: Block) => ok(relay.ledger!, b), saveEngineBlock: async () => {}, subscribeEngineShard: () => {} },
+    net: { publishEngineBlock: (b: Block) => ok(relay.ledger!, b), saveEngineBlock: async () => {}, watchEngineShard: () => {} },
     localKeys: new Map([[main.pub, app]]),
     bases: () => ['http://relay'],
     // The chain pull: the relay serves the device's chain, and the owner's ledger takes it.

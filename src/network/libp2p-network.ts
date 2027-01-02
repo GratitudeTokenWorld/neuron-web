@@ -91,6 +91,8 @@ export function useServerTransport(on = true): void { serverTransport = on; }
 const CIRCUIT_CHECK_MS = 15_000;
 /** How often a home relay that is not connected is dialled again. */
 const HOME_RELAY_REDIAL_MS = 10_000;
+/** How often shards whose time is over are looked for. */
+const SHARD_SWEEP_MS = 60_000;
 
 export interface NetworkStats {
   peerId: string;
@@ -116,8 +118,11 @@ export class Libp2pNetwork extends EventEmitter {
   private trackedPeers: Set<string> = new Set();
   private processedEngineBlocks: Set<string> = new Set();
   private blockFilter: (block: EngineBlock) => boolean = () => true;
-  /** Shards this node subscribes to (own accounts + followed). */
+  /** Shards heard for good: own accounts and own devices. */
   private subscribedEngineShards: Set<number> = new Set();
+  /** Shards of others → heard until then. Never one of the above; an entry leaves by the sweep. */
+  private watchedEngineShards: Map<number, number> = new Map();
+  private shardSweepTimer: ReturnType<typeof setInterval> | null = null;
   /** accountIds allowed to reset the network (union across relays' /relay-info). */
   private operators: string[] = [];
   private generation = 0;
@@ -375,10 +380,11 @@ export class Libp2pNetwork extends EventEmitter {
 
     const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
     for (const topic of startupTopics(this.network)) pubsub.subscribe(topic);
-    // Per-shard topics: whatever subscribeEngineShard() accumulated before start.
-    for (const shard of this.subscribedEngineShards) {
+    // Per-shard topics: whatever was asked for before start.
+    for (const shard of [...this.subscribedEngineShards, ...this.watchedEngineShards.keys()]) {
       for (const topic of engineShardTopics(this.network, shard)) pubsub.subscribe(topic);
     }
+    this.shardSweepTimer = setInterval(() => this.sweepEngineShards(), SHARD_SWEEP_MS);
 
     pubsub.addEventListener('message', (evt) => {
       const msg = evt.detail as { topic: string; data: Uint8Array; from?: { toString(): string } };
@@ -479,6 +485,7 @@ export class Libp2pNetwork extends EventEmitter {
     this.relayAddrsAvailable = false;
     this.relayPeerId = null;
     this.relayReconnectBackoff = 2_000;
+    if (this.shardSweepTimer) { clearInterval(this.shardSweepTimer); this.shardSweepTimer = null; }
     if (this.circuitCheckTimer) { clearInterval(this.circuitCheckTimer); this.circuitCheckTimer = null; }
     if (this.relayPingTimer) { clearInterval(this.relayPingTimer); this.relayPingTimer = null; }
     if (this.homeRelayTimer) { clearInterval(this.homeRelayTimer); this.homeRelayTimer = null; }
@@ -630,14 +637,35 @@ export class Libp2pNetwork extends EventEmitter {
 
   /**
    * Subscribe to a shard's engine-block, delta-req, conflict and vote topics
-   * (idempotent). Own accounts' shards, plus on demand for accounts we follow.
+   * for good (idempotent): the shards of own accounts and own devices.
    */
   subscribeEngineShard(shard: number): void {
     if (this.subscribedEngineShards.has(shard)) return;
     this.subscribedEngineShards.add(shard);
-    if (!this.running) return; // start() subscribes the accumulated set
+    if (!this.watchedEngineShards.delete(shard)) this.joinEngineShard(shard);
+  }
+
+  /** The same for a stranger's shard, for `ms` from now; each call renews it. */
+  watchEngineShard(shard: number, ms: number): void {
+    if (this.subscribedEngineShards.has(shard)) return;
+    const heard = this.watchedEngineShards.has(shard);
+    this.watchedEngineShards.set(shard, Date.now() + ms);
+    if (!heard) this.joinEngineShard(shard);
+  }
+
+  private joinEngineShard(shard: number): void {
+    if (!this.running) return; // start() subscribes what was asked for before it
     const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
     for (const topic of engineShardTopics(this.network, shard)) pubsub.subscribe(topic);
+  }
+
+  private sweepEngineShards(now = Date.now()): void {
+    const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
+    for (const [shard, until] of this.watchedEngineShards) {
+      if (until > now) continue;
+      this.watchedEngineShards.delete(shard);
+      for (const topic of engineShardTopics(this.network, shard)) pubsub.unsubscribe(topic);
+    }
   }
 
   /** Which gossiped blocks are wanted at all: asked of each new one, still unverified. Unset, every one is. */

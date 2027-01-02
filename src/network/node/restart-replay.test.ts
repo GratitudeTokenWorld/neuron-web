@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
   pending: [] as { sender: string; blockHash: string; shard: number; type: string }[],
   genesis: new Map<string, string>(),
   genesisAsked: 0, proofsAsked: [] as string[],
+  /** What the relays list as storage offers. */
+  offers: [] as unknown[],
   /** Set: the relays answer about genesis blocks only once this resolves. */
   genesisWaits: undefined as Promise<void> | undefined,
 }));
@@ -102,7 +104,7 @@ vi.mock('../storage-manager', async () => {
 
 vi.mock('../account-resolver', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../account-resolver')>()),
-  fetchProviders: async () => [],
+  fetchProviders: async () => h.offers,
   SENDS_NAMED_MAX: 50,
   fetchPendingSends: async () => ({ headIndex: -1, sends: h.pending }),
   fetchProviderGenesis: async (_bases: unknown, _net: string, pubs: string[]) => { h.genesisAsked++; await h.genesisWaits; return [pubs.flatMap(p => h.genesis.get(p) ?? [])]; },
@@ -136,10 +138,11 @@ import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { sign } from '../../engine/core/keys';
 import { createSubOpenBlock } from '../../engine/core/sub-accounts';
 import { inboxSignalPayload } from './ingest';
+import { FOREIGN_SHARD_MS } from './interest';
 
 const fakeLibp2p = {
   peerId: { toString: () => '12D3KooWSelf' },
-  services: { pubsub: { publish: async () => {}, subscribe: () => {}, addEventListener: () => {}, removeEventListener: () => {} } },
+  services: { pubsub: { publish: async () => {}, subscribe: () => {}, unsubscribe: () => {}, addEventListener: () => {}, removeEventListener: () => {} } },
   getConnections: () => [],
   getMultiaddrs: () => [],
   dial: async () => {},
@@ -151,7 +154,7 @@ const nodes: NeuronNode[] = [];
 beforeEach(() => {
   h.rows.clear(); h.version = 0; h.duringStart = null; h.proofs.clear();
   h.starts.clear(); h.startAnswers.clear(); h.earlier.clear(); h.published = [];
-  h.pending = []; h.genesis.clear(); h.genesisAsked = 0; h.proofsAsked = []; h.genesisWaits = undefined;
+  h.pending = []; h.genesis.clear(); h.genesisAsked = 0; h.proofsAsked = []; h.genesisWaits = undefined; h.offers = [];
   // No sockets, no relay lookups: the transport is "up" and empty.
   vi.spyOn(Libp2pNetwork.prototype, 'start').mockImplementation(async function (this: Libp2pNetwork) {
     this.running = true;
@@ -849,6 +852,44 @@ describe('a client holds its own chains and those it dealt with, not what its sh
     await node.publishLocalData(false);
     await settled();
     expect(h.rows.has(head(c).hash)).toBe(true);
+  });
+
+  type Shards = { subscribedEngineShards: Set<number>; watchedEngineShards: Map<number, number>; sweepEngineShards(now: number): void };
+  it('free keys make us hear their shards for a while only; our own and our devices\' stay', async () => {
+    const { node, own } = await me(), net = node.net as unknown as Shards, phone = device(own), payer = openChain(), pay = send(payer, own, 7n);
+    await hear(node, head(phone));
+    inner(node).engineResyncAccount(pub(phone));
+    h.proofs.set(pay.hash, buildPacketFromChain(payer.blocks, pay.hash));
+    expect(await inner(node).claims.claimViaProof(pub(own), pub(payer), pay.hash)).toBe(true);
+    const ours = new Set([own, phone].map(c => node.ledger.getShardOf(pub(c)))), others = [payer];
+    for (let i = 0; i < 30; i++) {
+      const k = openChain(), hash = `${i}`.padStart(64, '0');
+      others.push(k);
+      node.net.emit('inbox:signal', { sender: pub(k), blockHash: hash, amount: 1, signature: sign(inboxSignalPayload(hash, pub(k), pub(own), 1), k.keys.priv) });
+    }
+    await settled();
+    expect(net.subscribedEngineShards).toEqual(ours);
+    expect(new Set(net.watchedEngineShards.keys())).toEqual(new Set(others.map(c => node.ledger.getShardOf(pub(c))).filter(s => !ours.has(s))));
+    net.sweepEngineShards(Date.now() + FOREIGN_SHARD_MS);
+    expect([net.watchedEngineShards.size, net.subscribedEngineShards]).toEqual([0, ours]);
+  });
+
+  it('a held chain left behind is pulled when a relay lists a newer offer of space of its account, or that it was withdrawn', async () => {
+    const { node } = await me(), c = openChain(), stranger = openChain(), asked = vi.spyOn(node.net, 'requestEngineDelta');
+    const offer = append(c, { type: 'storage-register', storage: { deviceId: 'd', capacityGB: 5 } });
+    for (const b of c.blocks) await gossip(node, b);
+    const providers = () => node.ledger.providerLedger.get(pub(c))?.capacityGB;
+    expect(providers()).toBe(5);
+    asked.mockClear();
+    const gone = append(c, { type: 'storage-deregister' });
+    h.offers = [offer, { ...gone, signature: offer.signature }, head(stranger)];   // known already, not signed, not held
+    await node.refreshStorageProviders(); await settled();
+    expect(asked).not.toHaveBeenCalled();
+    h.offers = [offer, gone];
+    await node.refreshStorageProviders(); await settled();
+    expect(asked.mock.calls).toEqual([[pub(c), offer.index, node.ledger.getShardOf(pub(c))]]);
+    await hear(node, gone);                                     // the holder answers
+    expect(providers()).toBeUndefined();
   });
 
   it('a payment made while the store takes nothing is sent, and does not look failed', async () => {

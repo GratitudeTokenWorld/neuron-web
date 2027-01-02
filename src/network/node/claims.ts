@@ -14,13 +14,14 @@ import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { fetchPendingSends, fetchHeadProof, fetchMintProof, SENDS_NAMED_MAX, type PendingSendsResult } from '../account-resolver';
 import { claimViaProofWith, ownHeadIsCurrent } from './proof-claim';
 import { gated, type OwnWriteGate } from './own-writes';
+import { FOREIGN_SHARD_MS } from './interest';
 
 export interface ClaimHost {
   ledger: Pick<EngineLedger,
     | 'isEquivocated' | 'createReceive' | 'createReceiveNft' | 'addBlock'
     | 'unshownClaims' | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'transferSettled' | 'getAccountHead'
     | 'getAccountChain' | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'inChallengeWindow' | 'getShardOf' | 'network'>;
-  net: Pick<Libp2pNetwork, 'publishEngineBlock' | 'saveEngineBlock' | 'subscribeEngineShard'>;
+  net: Pick<Libp2pNetwork, 'publishEngineBlock' | 'saveEngineBlock' | 'watchEngineShard'>;
   /** Keyed by engine accountId; app keys (the engine signer is derived). */
   localKeys: ReadonlyMap<string, KeyPair>;
   /** Archive query bases. */
@@ -222,7 +223,7 @@ export class Claims {
       registerVerifiedMint: (mint, tokenId) => ledger.registerVerifiedMint(mint, tokenId),
       registerVerifiedSend: (packet, recipient) => ledger.registerVerifiedSend(packet, recipient),
       saveEngineBlock: (block) => net.saveEngineBlock(block).then(() => this.host.fromOthers?.(block)),
-      watchSender: (sender) => net.subscribeEngineShard(ledger.getShardOf(sender)),
+      watchSender: (sender) => net.watchEngineShard(ledger.getShardOf(sender), FOREIGN_SHARD_MS),
       autoReceive: (block) => this.autoReceiveEngine(block),
     }, recipientPub, senderId, sendBlockHash);
   }

@@ -1036,7 +1036,12 @@ the normal claim (four at once). The rest leaves no trace. A foreign device's
 chain is held only once its main's attested open is shown, held here or asked of
 the relays, both by gossip and when started at a checkpoint: its first block names
 as main whatever key signed it. That is a rule of the node, never of `addBlock`,
-where it would fork holders by arrival order. The 20 s pass sends only what this
+where it would fork holders by arrival order. At most 16 devices of one person are
+held, counted in the step that holds them (`deviceFits`). The shards of our own
+accounts and devices are heard for good, a stranger's for 15 min after its last
+payment or pull (`Libp2pNetwork.watchEngineShard`, ASSUMED). A held chain whose
+shard is no longer heard is pulled when a relay lists a newer offer of space of
+its account, or that it was withdrawn (`refreshStorageProviders`). The 20 s pass sends only what this
 node made; a new peer is offered everything held. A send taken on a proof is left
 alone by the claim sweep for the challenge window (`EngineLedger.inChallengeWindow`).
 
@@ -1067,7 +1072,7 @@ cap 10 msg/s after a 50-message burst (`BUCKET_REFILL_PER_SEC` /
 clientMode: true })`; relays run it in server mode, still unused for content).
 
 Design:
-- **Interest-based subscription.** Subscribe only to: your shards, the inbox
+- **Interest-based subscription.** Subscribe only to: your shards, for a while those you deal with, the inbox
   topics of accounts you follow (`inbox/{pubShort}` is pub-sharded), and your
   assigned shards (super-nodes). No node
   ingests the global write stream. *(Partly built — see the table above.)*
@@ -3393,10 +3398,10 @@ Not security findings, recorded so they are not lost:
 - Dev and test only: `e2e/device.ts` → `RELAY_BASES` defaults to localhost
   plus the two TLS relays; the automated rows still run with
   `E2E_RELAYS=http://localhost:9092`.
-- **A client still RECEIVES its own shard, and the shards of those who paid it**
-  (held and stored whole until 2027-01-02, §6.1): `O(N/4096)` bytes, decoded and
-  dropped. A foreign shard's subscription ends only with the program, so a shop
-  that stays open hears more of the network with each new payer. Leaving one's
+- **A client still RECEIVES its own shard, and for 15 min the shards of those who
+  paid it or whose chain it pulled** (held and stored whole until 2027-01-02,
+  §6.1): `O(N/4096)` bytes a shard, decoded and dropped. There is no cap on how
+  many at once, so a busy shop hears much of the network. Leaving one's
   own shard must come last: relays archive from the topics clients keep open
   (`relay/topic-mirror.ts`), so first they take blocks by POST, then a delta goes
   to who asked, then topics are per account.
@@ -3406,7 +3411,9 @@ Not security findings, recorded so they are not lost:
   devices each may have, not by size in time.
 - **Chains can be asked for by anyone with a free key** (an inbox signal, or a
   send of a chain that does not exist): nothing of them is held (§6.1), but
-  each costs relay requests, and 256 at once push an honest pull out of the list
+  each costs relay requests and 15 min of its shard: who goes on sending signed
+  signals from fresh keys, spread over the 4,096 shards, keeps a client hearing most
+  of the network for as long as it goes on. And 256 at once push an honest pull out of the list
   (`node/interest.ts`) until the next minute's check.
 - **The relay archive is held whole** (`relay/engine-blocks.ts`). Since 2027-01-02 a save appends what is
   new (`relay/append-log.ts`) and no longer rewrites the file, but three things stay `O(archive)`: memory
