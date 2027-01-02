@@ -420,6 +420,28 @@ describe('a person who gives too little space', () => {
     expect(given()).toEqual(both('').map(() => ['h1 rest', 'h2 rest']));
   });
 
+  it('with less free, two accounts are told what each of them keeps: together that is what is free, or both would pay for it', async () => {
+    const M = GiB / 1024;
+    expect([post([[h1, 600 * M]], D * DAY), post([[h1, 900 * M]], D * DAY, second)].map(x => x[0])).toEqual(['stored', 'stored']);
+    await day(D);
+    const free = (of: Key): number => {
+      let body = '';
+      const ts = Date.now(), q = new URLSearchParams({ network: N, pub: of.pub, ts: String(ts), sig: sign(myPayPayload(N, of.pub, ts), of.priv) });
+      relays[0].mod.handleMyPay({ url: `/my-pay?${q}`, headers: {}, socket: { remoteAddress: '198.51.100.7' } } as never, { writeHead: () => {}, end: (b: string) => { body = b; } } as never, () => a, () => [], relays[0].key);
+      return (JSON.parse(body) as { free: number }).free;
+    };
+    vi.spyOn(Date, 'now').mockReturnValue((D + 1) * DAY + DAY / 2);
+    expect([free(owner), free(second)]).toEqual([600 * M, 424 * M]);
+  });
+
+  it('a relay that was away is shown no more days at once than the asker reads, and is told that there are more', async () => {
+    const names = Array.from({ length: 20_000 }, (_, i) => `02${hashHex(utf8ToBytes(`p${i}`))}`), x = relays[0];
+    for (let d = D; d < D + 4; d++) await x.mod.dayPayTick(N, { ...a, me: x.key, referees: [x.key.pub, relays[1].key.pub], passed: () => true, failed: () => false, there: () => true, storers: () => [], small: () => names, now: after(d), ask: async () => [{}] });
+    const shown = await get(x, `/day-pay?network=${N}&from=0&closed=0`) as { upTo: number; statements: Array<{ day: number }> };
+    expect([shown.upTo, shown.statements.map(s => s.day), JSON.stringify(shown).length < 4_000_000]).toEqual([D + 1, [D, D + 1], true]);
+    expect(await get(x, `/day-pay?network=${N}&from=${D + 2}&closed=0`)).toMatchObject({ statements: [{ day: D + 2 }, { day: D + 3 }] });
+  });
+
   it('whoever takes all lines away and comes back does not begin with the large part again', async () => {
     expect(post([[h1, LESS]], D * DAY)).toEqual(both('stored'));
     await day(D);

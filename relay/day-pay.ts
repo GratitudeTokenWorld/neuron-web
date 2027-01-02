@@ -58,8 +58,8 @@ const SHOWN_DAYS = 14, SHOWN_FREE_DAYS = FREE_KEPT_DAYS;
 const SHOWN_OF_ONE = GB_BYTES;
 /** Who has only the small free part is asked about for so long after the last line. */
 const SMALL_KEPT_DAYS = 180;
-/** Statements shown in one answer. */
-const SHOWN_AT_ONCE = 10;
+/** Days of statements shown in one answer, and letters of it after which no further day is added: the asker drops a longer one than 4 MB (backfill.ts), and would again every minute. */
+const SHOWN_AT_ONCE = 10, SHOWN_LETTERS = 1_500_000;
 /** A period some referee never closed is given up after this many more, or nobody could collect a later one. What it would have paid is lost. */
 const GIVEN_UP_AFTER = 3;
 
@@ -158,17 +158,21 @@ const paidBytes = (reserved: number): number => Math.max(0, reserved - FREE_TIER
 const freeFor = (n: Net, person: Hex): number => (n.small?.of.has(person) ? FREE_SMALL_BYTES : FREE_TIER_BYTES);
 const listedBy = (n: Net, owner: Hex): number => [...n.lines.get(owner)?.values() ?? []].reduce((s, v) => s + v[0]!.bytes, 0);
 const standingOf = (n: Net, owner: Hex, today: number): number => [...n.lines.get(owner)?.values() ?? []].reduce((s, v) => s + standing(v, today), 0);
+/** By what its accounts list and do not pay for, the least first: in this order they have what is free for a person (overOf). */
+const byUse = (x: { owner: Hex; more: number }, y: { owner: Hex; more: number }): number => x.more - y.more || (x.owner < y.owner ? -1 : 1);
+const othersOf = (n: Net, a: Pick<Archive, 'personOf'>, owner: Hex, person: Hex, today: number): Hex[] => [...personsIn(n, a, today).get(person) ?? []].filter(o => o !== owner);
 /**
- * What is free for an account: for its person, less what the person's other accounts use of it. Who came first has it. By the lines there are (`size`), which is what its app pays by;
+ * What is free for an account, which is what its app pays by: what the person's other accounts leave of it, or what it uses already and would keep. By the lines there are;
  * those given up in the last days count only against new ones (mayHave), or what another account deleted would have to be paid for here.
  */
-function freeOf(n: Net, a: Pick<Archive, 'personOf' | 'reservedOf'>, owner: Hex, person: Hex, today: number, all = freeFor(n, person), size = (o: Hex): number => listedBy(n, o)): number {
-  const others = [...personsIn(n, a, today).get(person) ?? []].filter(o => o !== owner);
-  return Math.max(0, all - others.reduce((s, o) => s + Math.max(0, size(o) - paidBytes(a.reservedOf(o))), 0));
+function freeOf(n: Net, a: Pick<Archive, 'personOf' | 'reservedOf'>, owner: Hex, person: Hex, today: number, all = freeFor(n, person)): number {
+  const use = (o: Hex) => ({ owner: o, more: Math.max(0, listedBy(n, o) - paidBytes(a.reservedOf(o))) }), me = use(owner), others = othersOf(n, a, owner, person, today).map(use);
+  const less = (of: typeof others): number => Math.max(0, all - of.reduce((s, o) => s + o.more, 0));
+  return Math.max(less(others), Math.min(me.more, less(others.filter(o => byUse(o, me) < 0))));
 }
 /** Bytes others may keep for an owner, all its lines together: what it pays for, and what is free for it. */
 const mayHave = (n: Net, a: Pick<Archive, 'personOf' | 'reservedOf' | 'reservedOn'>, owner: Hex, person: Hex, today: number): number =>
-  Math.min(paidBytes(a.reservedOf(owner)) + freeOf(n, a, owner, person, today, undefined, o => standingOf(n, o, today)), n.full?.since === undefined ? Infinity : Math.max(a.reservedOn?.(owner, n.full.since + 1) ?? 0, FREE_TIER_BYTES));
+  Math.min(paidBytes(a.reservedOf(owner)) + Math.max(0, freeFor(n, person) - othersOf(n, a, owner, person, today).reduce((s, o) => s + Math.max(0, standingOf(n, o, today) - paidBytes(a.reservedOf(o))), 0)), n.full?.since === undefined ? Infinity : Math.max(a.reservedOn?.(owner, n.full.since + 1) ?? 0, FREE_TIER_BYTES));
 /**
  * Too full for more: from here on an owner lists no more than it paid for when that began, until the network is below the second mark again. A file on no line is
  * an unpaid spare and the first to go (network/storage/room.ts), so an app that does not ask whether there is room (storage/upload-room.ts) gains nothing that lasts.
@@ -325,6 +329,8 @@ function shownIn(n: Net, a: Pick<Archive, 'personOf' | 'humanOf'>, today: number
   return n.proven = { day: today, of, gives };
 }
 
+/** Has this person only the small free part? */
+export const isSmall = (network: string, person: Hex): boolean => nets.get(network)?.small?.of.has(person) ?? false;
 /** For who only counts (gives.ts): the `gives` of {@link shownIn}, and how full the network was on the newest day all referees stated, 0 to 1. */
 export const shownNow = (network: string, a: Archive, now = Date.now()): ReadonlyMap<Hex, number> => shownIn(netOf(network), a, dayOf(now)).gives;
 export const fullNow = (network: string): number | undefined => { const full = nets.get(network)?.full?.full; return full === undefined ? undefined : full / 100; };
@@ -557,6 +563,7 @@ async function step(network: string, t: Closing): Promise<void> {
       const storers = t.storers(day).map(o => ({ ...o, reserved: Math.min(o.reserved, paidBytes(o.reserved) + freeOf(n, t, o.owner, o.person, today)) }));
       // Also who has had none for a while: whoever takes all lines away and comes back would else begin with the large part each time.
       const lately = [...n.small?.of ?? []].filter(([, s]) => s.seen > today - SMALL_KEPT_DAYS).map(([p]) => p);
+      // Past MAX_STATED those with the highest keys are not named: long before that the referees need groups of accounts (day-pay.ts).
       const small = t.small(day, new Set([...personsIn(n, t, today).keys(), ...storers.map(o => o.person), ...lately])).sort().slice(0, MAX_STATED);
       const s = signStatement({ network, day, holders, storers, small, failed: [...n.shelves.keys()].filter(h => t.failed(day, h)), ...(full === undefined ? {} : { full }) }, me);
       noteMissed(network, n, day, new Set(holders.map(h => h.holder)), t);
@@ -705,7 +712,7 @@ function overOf(n: Net, t: Pick<Closing, 'personOf' | 'reservedOf'>, today: numb
     const of = [...owners].map(owner => {
       const lines = [...n.lines.get(owner) ?? []].map(([key, [v]]) => ({ name: `${owner} ${key}`, rest: isRest(key), number: v!.number, bytes: v!.bytes })).filter(l => l.bytes > 0);
       return { owner, lines, more: lines.reduce((s, l) => s + l.bytes, 0) - paidBytes(t.reservedOf(owner)) };
-    }).filter(o => o.more > 0).sort((x, y) => x.more - y.more || (x.owner < y.owner ? -1 : 1));
+    }).filter(o => o.more > 0).sort(byUse);
     let left = free;
     for (const { lines, more } of of) {
       let over = more - left;
@@ -800,10 +807,14 @@ export function handleDayPay(req: IncomingMessage, res: ServerResponse): void {
   if (!isPeerRelay(req)) { send(res, 403, {}); return; }
   const q = new URL(req.url!, 'http://localhost').searchParams, n = nets.get(networkParam(q)), from = Number(q.get('from')), closed = Number(q.get('closed'));
   if (!n || !Number.isSafeInteger(from) || !Number.isSafeInteger(closed)) { send(res, n ? 400 : 200, {}); return; }
-  const days = [...n.statements].filter(([d]) => d >= from).sort((a, b) => a[0] - b[0]), told = days.slice(0, SHOWN_AT_ONCE);
-  const statements = told
-    .flatMap(([d, m]) => [...m.values()].filter(s => n.shown.has(d) || !ownKeys.has(s.referee)).map(statementToWire));
-  send(res, 200, { first: n.first, ...(told.length < days.length ? { upTo: told[told.length - 1]![0] } : {}), statements, closed: [...n.closed].filter(([p]) => p >= closed).sort((a, b) => a[0] - b[0]).slice(0, 2).map(([p, c]) => [p, [...c.sigs], rowsToWire(c.rows)]) });
+  const days = [...n.statements].filter(([d]) => d >= from).sort((a, b) => a[0] - b[0]), statements: unknown[] = [];
+  let told = 0;
+  for (let letters = 0; told < Math.min(days.length, SHOWN_AT_ONCE) && letters < SHOWN_LETTERS; told++) {
+    const [d, m] = days[told]!, of = [...m.values()].filter(s => n.shown.has(d) || !ownKeys.has(s.referee)).map(statementToWire);
+    letters += JSON.stringify(of).length;
+    statements.push(...of);
+  }
+  send(res, 200, { first: n.first, ...(told < days.length ? { upTo: days[told - 1]![0] } : {}), statements, closed: [...n.closed].filter(([p]) => p >= closed).sort((a, b) => a[0] - b[0]).slice(0, 2).map(([p, c]) => [p, [...c.sigs], rowsToWire(c.rows)]) });
 }
 const ownKeys = new Set<Hex>();
 /** Its own statements are shown only once they are on disk. */

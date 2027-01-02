@@ -6,7 +6,7 @@ import { MINT } from './engine/types.js';
 import { attestAt, TEST_ATTESTERS, testIdentityPolicy } from '../engine/core/test-identity.js';
 import { balanceAfter, checkpointFromHex, checkpointToHex, cosign, lightBackingError, type CheckpointStatement } from '../engine/core/checkpoint.js';
 import { coveredUntil, lockOn, lockPlan, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf, whenFree, type LockWish } from '../engine/core/storage-lock.js';
-import { dayFee, GRACE_DAYS, lockError as lockErrorOf, payPeriodOf, raiseFee } from '../engine/content/escrow.js';
+import { dayFee, drained, GRACE_DAYS, lockError as lockErrorOf, payPeriodOf, raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
 import { FREE_TIER_BYTES, GB_BYTES } from '../engine/content/storage-price.js';
 import { buildPacketFromChain, verifyPacket } from '../engine/core/counterparty-proof.js';
@@ -308,13 +308,18 @@ describe('until when it is paid, and what the owner writes', () => {
       asked++;
       expect(lockErrorOf(s.lock, { locked: plan.wish.locked, bytes: plan.wish.reserved, day }, spend, s.stored), JSON.stringify([s.stored, String(s.lock.locked), s.lock.bytes, day, String(spend)])).toBeNull();
       // Without a month's fee for all of it, what was paid for before still is.
-      if (s.stored > free && plan.wish.reserved - FREE_TIER_BYTES < s.stored - free) { poor++; expect(plan).toEqual(lockPlan(s, day, spend)); }
+      if (s.stored > free && plan.wish.reserved - FREE_TIER_BYTES < s.stored - free) { poor++; expect([plan.wish.reserved, plan.wish.locked >= s.lock.locked - drained(s.lock, day)]).toEqual([Math.max(s.lock.bytes, s.stored), true]); }
     }
     expect(asked).toBeGreaterThan(200);
     expect(poor).toBeGreaterThan(10);
     const s = { lock: { locked: 0n, bytes: 0, day: 100 }, stored: FREE_TIER_BYTES / 2 };
     expect([coveredUntil(s), coveredUntil(whenFree(s, free))]).toEqual([null, 0]);
     expect([lockPlan(whenFree(s, free), 100, 10n ** 9n)!.due, lockPlan(whenFree(s, free), 100, 10n ** 9n, false)!.due]).toEqual([true, false]);
+    // With too little for a month of all of it, a lock that still pays is neither cut nor given back.
+    const G = FREE_TIER_BYTES / 10, poorly = (bytes: number, left: number, stored: number, more: number) => lockPlan(whenFree({ lock: { locked: BigInt(left) * dayFee(bytes), bytes, day: 100 }, stored }, free), 100, BigInt(more) * dayFee(bytes));
+    expect(poorly(20 * G, 10, 12 * G, 15)!.wish).toEqual({ reserved: 20 * G, locked: 25n * dayFee(20 * G) });
+    expect(poorly(14 * G, 20, 6 * G, 0)).toEqual({ wish: { reserved: 14 * G, locked: 20n * dayFee(14 * G) }, due: false });
+    expect(poorly(0, 0, 6 * G, 0)).toBeUndefined();
     expect(whenFree({ ...s, stored: free }, free).stored).toBe(free);
     expect(whenFree(s, FREE_TIER_BYTES)).toBe(s);
   });

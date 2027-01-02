@@ -82,7 +82,7 @@ describe('who loses the free gigabyte', () => {
   });
 
   it('who never offered enough has less at once, who did only after 60 days\' notice, and both are told', async () => {
-    const w = { offers: { a: 20, b: 5, 'b-2': 5, c: 20 }, shown: { a: 11 } }, small = (day: number) => smallOf(N, ['a', 'b', 'c', 'none'], deps(w).offers, day);
+    const w = { offers: { a: 20, b: 5, 'b-2': 5, c: 20 }, shown: { a: 11 } }, small = (day: number) => smallOf(N, ['a', 'b', 'c', 'none'], deps(w), day);
     expect([small(D), lessFrom(N, 'b', false)]).toEqual([['b', 'none'], undefined]);          // what it would say is not told before it has counted once
     await days(D, D + 50, w);
     expect(told('c')).toBe(D + 49);
@@ -95,10 +95,17 @@ describe('who loses the free gigabyte', () => {
     const none = { offers: { b: 20 }, shown: { b: 11 } }, named: number[] = [];
     for (let d = D; d < D + 200; d++) {
       const hour = { ...none, offers: { b: 20, ...(d % 7 === 0 ? { m: 20 } : {}) } };
-      if (smallOf(N, ['m'], deps(hour).offers, d).length) named.push(d);
+      if (smallOf(N, ['m'], deps(hour), d).length) named.push(d);
       await givesTick(N, deps(none), after(d));
     }
     expect([named.at(-1), named.length >= 130, named.filter(d => d >= D + 70).length]).toEqual([D + 199, true, 130]);
+  });
+
+  it('who had only the small part gets two weeks by a new offer, not two months: it can be shown to one relay at a time', async () => {
+    const w = { ...deps({ offers: { m: 20, c: 20 } }), named: (p: string) => p === 'm' };
+    smallOf(N, ['m', 'c'], w, D);
+    await days(D, D + 1, { offers: { b: 20 } });
+    expect(['m', 'c'].map(p => lessFrom(N, p, false))).toEqual([D + 14, D + 60]);
   });
 
   it('a week of space shown every few months is not enough: after the first notice the next is two weeks', async () => {
@@ -106,7 +113,7 @@ describe('who loses the free gigabyte', () => {
     let less = 0;
     for (let d = D; d < D + 600; d++) {
       await givesTick(N, deps({ offers, shown: { b: 11, ...((d - D) % 60 >= 49 ? { m: 11 } : {}) } }), after(d));   // eleven days of sixty
-      less += smallOf(N, ['m'], deps({ offers }).offers, d).length;
+      less += smallOf(N, ['m'], deps({ offers }), d).length;
     }
     expect(less).toBeGreaterThan(200);                                                        // none at all when a week wiped everything
   });

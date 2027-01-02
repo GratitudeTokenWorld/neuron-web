@@ -22,8 +22,9 @@ const MAX_PEOPLE = 20_000;
 /** A day is counted once its statements are in (day-pay.ts). */
 const COUNT_AFTER_MS = STORAGE_EPOCH_MS / 12;
 
-/** Of a person who offers, or offered, {@link GIVES_GB}. `told`: the day from which the notice runs. `before`: an earlier one was taken back. */
+/** Of a person who offers, or offered, {@link GIVES_GB}. `told`: the day from which the notice runs. `before`: an earlier one was taken back, or the person had only the small free part: an offer shown to one relay at a time would else bring a whole notice at each. */
 export interface Giver { first: number; last: number; short: number[]; told?: number; before?: true }
+const newcomer = (p: Hex, day: number, t: Pick<GivesDeps, 'named'>): Giver => ({ first: day, last: day, short: [], ...(t.named?.(p) ? { before: true as const } : {}) });
 /** The day from which less is free. */
 const endsOn = (g: Giver): number => (g.told === undefined ? Infinity : g.told + (g.before ? NOTICE_AGAIN_DAYS : NOTICE_DAYS));
 interface Net { people: Map<Hex, Giver>; /** The last day counted. */ through?: number }
@@ -36,6 +37,8 @@ export interface GivesDeps {
   offers: (day: number) => Iterable<{ person: Hex; bytes: number; heard: boolean }>;
   /** What each person was shown to have: files kept for others, and empty space, in bytes; and who was shown to lie about empty space. */
   shown: (day: number) => { shown: ReadonlyMap<Hex, number>; lied: ReadonlySet<Hex> };
+  /** Has this person only the small free part now, by the word of all relays? */
+  named?: (person: Hex) => boolean;
   /** How full the person in the middle is, 0 to 1, as all relays stated; undefined: too few people to say. For the log only. */
   full: () => number | undefined;
 }
@@ -57,7 +60,7 @@ function count(n: Net, day: number, t: GivesDeps): string | undefined {
   const offers = new Map<Hex, { bytes: number; heard: boolean }>();
   for (const { person, bytes, heard } of t.offers(day)) { const o = offers.get(person); offers.set(person, { bytes: (o?.bytes ?? 0) + bytes, heard: heard || !!o?.heard }); }
   const givers = new Map([...offers].filter(([, o]) => o.bytes >= GIVES_GB * GB_BYTES)), heard = [...givers.values()].filter(o => o.heard).length;
-  for (const p of givers.keys()) if (!n.people.has(p) && n.people.size < MAX_PEOPLE) n.people.set(p, { first: day, last: day, short: [] });
+  for (const p of givers.keys()) if (!n.people.has(p) && n.people.size < MAX_PEOPLE) n.people.set(p, newcomer(p, day, t));
   if (n.people.size === 0) return undefined;
   // When most were not heard, or nobody showed anything, it was this relay, or the way to it.
   const full = t.full(), { shown, lied } = t.shown(day), deaf = 2 * heard < givers.size || shown.size === 0, kept: number[] = [];
@@ -85,14 +88,14 @@ function count(n: Net, day: number, t: GivesDeps): string | undefined {
  * Of these people, who has only the small free part on `day` by this relay's own count: who offers too little and never offered more, and whose notice is over.
  * One that is spared for an offer not counted yet is written down: an offer made for the hour in which this is asked, and taken back, would else be nobody's.
  */
-export function smallOf(network: string, people: Iterable<Hex>, offers: GivesDeps['offers'], day: number): Hex[] {
+export function smallOf(network: string, people: Iterable<Hex>, t: Pick<GivesDeps, 'offers' | 'named'>, day: number): Hex[] {
   const n = netOf(network), offered = new Map<Hex, number>();
-  for (const { person, bytes } of offers(day)) offered.set(person, (offered.get(person) ?? 0) + bytes);
+  for (const { person, bytes } of t.offers(day)) offered.set(person, (offered.get(person) ?? 0) + bytes);
   return [...people].filter((p) => {
     const g = n.people.get(p);
     if (g) return day >= endsOn(g);
     if ((offered.get(p) ?? 0) < GIVES_GB * GB_BYTES) return true;
-    if (n.people.size < MAX_PEOPLE) { n.people.set(p, { first: day, last: day, short: [] }); saver.mark(); }
+    if (n.people.size < MAX_PEOPLE) { n.people.set(p, newcomer(p, day, t)); saver.mark(); }
     return false;
   });
 }
