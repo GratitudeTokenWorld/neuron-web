@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('./state', () => ({ appState: {}, wallet: {}, api: {} }));
 import { defaultFilter, type Count } from '../engine/core/label';
-import { filterHtml, frameHtml, hiddenHtml, mineHtml, saysHtml, wanted } from './labels';
+import { filterHtml, frameHtml, hiddenHtml, mineHtml, refusedHtml, saysHtml, wanted } from './labels';
 import { HOSTILE, hasInjectedMarkup } from './test-html';
 
 const c = (label: Count['label'], people: number, lately = 0, self = false): Count => ({ label, people, lately, self }), me = { pub: 'me', username: 'me' };
@@ -44,6 +44,8 @@ it('who says something is told that relay operators can see it', () => {
   expect(frameHtml([me], 'me')).not.toContain('Hide this account');
   expect(frameHtml([me])).not.toContain('Hide this account');
   expect(frameHtml([], 'other')).not.toContain('Say what you saw');
+  expect([frameHtml([me]), frameHtml([me], undefined, false, false), frameHtml([me], undefined, false, true)].map(h => /label-refuse"[^>]*>([^<]*)/.exec(h)?.[1]))
+    .toEqual([undefined, 'Do not keep this file for others on this device', 'Let this device keep this file for others']);
 });
 
 it('names and addresses are shown as text, wherever they stand', () => {

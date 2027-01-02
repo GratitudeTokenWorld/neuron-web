@@ -28,7 +28,10 @@ export const ASK_MAX = 50;
 /** `a:` and an account's key, or `f:` and a file's address. */
 export type Subject = string;
 const KEY = /^0[23][0-9a-f]{64}$/, CID = /^[a-zA-Z0-9]{20,128}$/, SIG = /^[0-9a-f]{128}$/;
-export const isSubject = (s: unknown): s is Subject => typeof s === 'string' && ((s.startsWith('a:') && KEY.test(s.slice(2))) || (s.startsWith('f:') && CID.test(s.slice(2))));
+export const isSubject = (s: unknown): s is Subject => typeof s === 'string' && ((s.startsWith('a:') && KEY.test(s.slice(2))) || (s.startsWith('f:') && isFileAddress(s.slice(2))));
+export const isFileAddress = (s: unknown): s is string => typeof s === 'string' && CID.test(s);
+/** Files one device refuses to keep (network/storage/refused.ts). ASSUMED: far more than anybody says by hand; some 120 KB of what a browser keeps. */
+export const MAX_REFUSED = 2_000;
 export const isFile = (s: Subject): boolean => s.startsWith('f:');
 
 /** `on: false` takes it back. `at`: the signer's own clock, which orders only what one person said. */

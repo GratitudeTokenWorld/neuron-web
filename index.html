@@ -1531,6 +1531,11 @@
         <p class="vote-text">People can say what an account or a public file shows. You see how many say so. That blurs or hides nothing unless you choose it here; only what somebody says of their own account or file is blurred from the start. Your filter stays on this device.</p>
         <div id="labelFilter"></div>
         <details><summary>Accounts you hid</summary><div id="labelHidden" style="margin-top:8px;"></div></details>
+        <details><summary>Files you do not keep for others</summary>
+          <p class="vote-text" style="margin-top:8px;">This device gives up what it has of them and does not take them in again. Others keep their copies. Until the person whose file it is opens the app again, you may not be paid for their other files.</p>
+          <div class="label-row"><input class="form-input" id="refuseCid" placeholder="Address of a file" aria-label="Address of a file you do not want to keep" /><button class="btn btn-outline" id="btnRefuse">Do not keep it</button></div>
+          <div id="labelRefused"></div>
+        </details>
         <details id="labelMineBox"><summary>What you said</summary>
           <div class="form-group" style="margin-top:8px;"><label class="form-label" for="labelAccount">Account</label><select class="form-select" id="labelAccount"></select></div>
           <div id="labelMine"></div>
@@ -2835,6 +2840,8 @@ interface PublishEstimate {
 <tr><td class="mono">myLabels(pub: string): Promise&lt;OwnLabel[]&gt;</td><td>What this account's person has said and not taken back, from any of their devices, and when each ends.</td></tr>
 <tr><td class="mono">labelFilter(): LabelFilter</td><td>What this person wants blurred or hidden, kept on this device: for each label from how many people on, what a publisher says of itself, and accounts hidden whatever anybody says. Until it is changed only the publisher's own word blurs. <code>labelAction</code> of this package says what it means for an account or file.</td></tr>
 <tr><td class="mono">setLabelFilter(f: LabelFilter): void</td><td>Changes it. What cannot be read in it is as it was at the beginning.</td></tr>
+<tr><td class="mono">refuseFile(cid: string, on = true): Promise&lt;void&gt;</td><td>Keeps a file of somebody else off this device: what is here of it is served to nobody from now on and gone within a day, and it is not taken in again. Other people's copies stay, and nobody is told why. With <code>on</code> false it may be placed here again. The same content published anew has another address.</td></tr>
+<tr><td class="mono">refusedFiles(): string[]</td><td>The addresses of the files this device refuses.</td></tr>
 </tbody>
 </table>
 <pre class="help-pre">interface OwnAccount { pub: string; username: string; createdAt: number; /** A device of another account of the same person. */ isDevice: boolean }

@@ -104,6 +104,14 @@ export class Labels {
     return [...by.values()];
   }
 
+  /** What is not kept for others on this device. No relay is asked or told. */
+  refused(): string[] { return this.node.storage.refused.list(); }
+  async refuse(file: string, on: boolean): Promise<void> {
+    subjectOf({ file });
+    if (!on) { this.node.storage.refused.remove(file); return; }
+    try { await this.node.storage.refused.add(file); } catch (e) { throw new NeuronError('NOT_PERMITTED', `Not refused: ${(e as Error).message}`); }
+  }
+
   private get referees(): ReadonlySet<string> { return this.node.ledger.identityPolicy.trustedAttesters; }
 
   /** By this device's own record, or by the description that is here already: looking for it would tell the relays its address. */

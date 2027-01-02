@@ -1136,6 +1136,22 @@ setLabelFilter(f: LabelFilter): void
 
 Changes it. What cannot be read in it is as it was at the beginning.
 
+### refuseFile
+
+```ts
+refuseFile(cid: string, on = true): Promise<void>
+```
+
+Keeps a file of somebody else off this device: what is here of it is served to nobody from now on and gone within a day, and it is not taken in again. Other people's copies stay, and nobody is told why. With `on` false it may be placed here again. The same content published anew has another address.
+
+### refusedFiles
+
+```ts
+refusedFiles(): string[]
+```
+
+The addresses of the files this device refuses.
+
 ## Its types
 
 ```ts

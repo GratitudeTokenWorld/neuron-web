@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isValidLabel } from '../engine/core/sub-accounts.js';
+import { isFileAddress, MAX_REFUSED } from '../engine/core/label.js';
 import { parseLimit, type BudgetLimits } from '../storage/transfer-budget.js';
 
 /** An S3-style server of the operator's own behind the node (step 9), never rented storage: {@link ownNetwork}. The key is not here: {@link S3Settings.credentialsFile}. */
@@ -29,6 +30,8 @@ export interface ProgramConfig {
   offerGB: number;
   /** The operator wants to switch it off for good: nothing new, and its files are copied to others first. */
   leaving: boolean;
+  /** Files the operator does not want on this server, by address; what is here of them goes (network/storage/refused.ts). */
+  refuse: string[];
   /** Undefined: the baked production relays. */
   relays?: string[];
   /** The UDP ports WebRTC may use, so a firewall can open just these. */
@@ -56,7 +59,7 @@ const SECRET_KEYS = /^(accessKeyId|secretAccessKey|secretKey|accessKey|secret|pa
 /** Account settings written at the top level: named, so the operator learns they go inside s3. */
 const S3_PARTS = ['bucket', 'endpoint', 'region', 'prefix', 'pathStyle', 'credentialsFile', 'allowHttp'];
 
-const KNOWN = ['dataDir', 'markDir', 'blocksDir', 'offerGB', 'leaving', 'relays', 'udpPorts', 'label', 's3', 'localGB', 'budget'];
+const KNOWN = ['dataDir', 'markDir', 'blocksDir', 'offerGB', 'leaving', 'refuse', 'relays', 'udpPorts', 'label', 's3', 'localGB', 'budget'];
 const S3_KNOWN = ['endpoint', 'bucket', 'region', 'prefix', 'pathStyle', 'credentialsFile', 'allowHttp'];
 const BUDGET_KNOWN = ['period', 'downloadBytes', 'reads', 'writes'];
 const NO_LIMIT = { period: 'month', downloadBytes: 'unlimited', reads: 'unlimited', writes: 'unlimited' };
@@ -98,6 +101,8 @@ export function parseConfig(text: string, source: string): ProgramConfig {
 
   if (o.leaving !== undefined && typeof o.leaving !== 'boolean') fail('leaving must be true or false');
 
+  if (o.refuse !== undefined && !(Array.isArray(o.refuse) && o.refuse.length <= MAX_REFUSED && o.refuse.every(isFileAddress))) fail(`refuse must be a list of file addresses, at most ${MAX_REFUSED}`);
+
   let relays: string[] | undefined;
   if (o.relays !== undefined) {
     if (!Array.isArray(o.relays) || o.relays.length === 0 || !o.relays.every(r => typeof r === 'string' && r)) {
@@ -136,7 +141,7 @@ export function parseConfig(text: string, source: string): ProgramConfig {
     fail('s3.credentialsFile must not be inside blocksDir or dataDir');
   }
 
-  return { dataDir, markDir, blocksDir, indexDir, offerGB: o.offerGB as number, leaving: o.leaving === true, relays, udpPorts, label, ...account };
+  return { dataDir, markDir, blocksDir, indexDir, offerGB: o.offerGB as number, leaving: o.leaving === true, refuse: [...new Set(o.refuse as string[] | undefined ?? [])], relays, udpPorts, label, ...account };
 }
 
 /** This machine only: 127.0.0.0/8, [::1] or localhost. */

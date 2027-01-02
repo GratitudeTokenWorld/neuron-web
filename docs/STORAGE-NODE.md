@@ -43,6 +43,7 @@ leave files the service cannot read.
 | `blocksDir` | the stored blocks; by default inside `dataDir`. One node per directory |
 | `offerGB` | the space you offer, in GB (1 GB = 1024³ bytes) |
 | `leaving` | `true` when you want to switch this server off for good; see *Switching it off for good* |
+| `refuse` | `["…", "…"]`: addresses of files you do not want on this server. Restart the service after a change. What it has of them goes within a day, and others keep their copies. While the person whose file it is stays away, you may not be paid for their other files |
 | `label` | the device's name in your account; by default the host name |
 | `relays` | the relays to use; by default the ones the app uses |
 | `udpPorts` | `[first, last]`: the UDP ports to use, so that a firewall can open just those |

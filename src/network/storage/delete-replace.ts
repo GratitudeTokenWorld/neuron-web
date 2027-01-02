@@ -43,6 +43,8 @@ export interface WithdrawalDeps {
    * for another key — as at intake (cache-intake.ts → IntakeDeps.isOwnUpload).
    */
   isOwnUpload: (cid: string) => boolean;
+  /** As IntakeDeps.refuses. */
+  refuses?: (cid: string) => boolean;
   /** The owner-signed records this node acted on — shared with the cache-request intake. */
   clock: Pick<WithdrawalClock, 'newest' | 'note' | 'newestWithdrawal'>;
   /** The publish time of `owner`'s request still taking `cid` in, if any (CacheIntake.takingInFor). */
@@ -173,7 +175,9 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
   // node's own upload as it would record the signer as owner of the uploader's
   // own (maybe only) copy, and the signer's tombstone would then delete it.
   const ownUploads = newCids.filter(c => deps.isOwnUpload(c));
-  if (wasProvider && myProviderPub && staleNew) {
+  if (deps.refuses?.(req.newCid)) {
+    console.log(`[StorageManager] Replace of ${req.oldCid.slice(0, 16)}…: its new content is refused on this device`);
+  } else if (wasProvider && myProviderPub && staleNew) {
     console.warn(`[StorageManager] Replace of ${req.oldCid.slice(0, 16)}…: not taking in its new content — ${staleNew}`);
   } else if (wasProvider && myProviderPub && ownUploads.length > 0) {
     console.warn(`[StorageManager] Replace of ${req.oldCid.slice(0, 16)}…: not taking in its new content for `

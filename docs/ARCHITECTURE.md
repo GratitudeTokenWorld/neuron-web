@@ -3520,8 +3520,17 @@ a publisher says of itself is blurred from the start.
   itself" needs all who publish it, and a second publisher can lift the blur. Who
   labelled a file and then publishes it alone is seen as having labelled it. Two
   relays that lie together decide the number.
-- **Not built**: lists by people one trusts; refusing a file on one's own disk (it
-  would change what a holder's checked shelf has).
+- **Refusing a file on one's own disk** (`network/storage/refused.ts`; in the app, or
+  `refuse` in a server's settings): what is here of it is served to nobody from then
+  on and is off the disk within a day, for blocks on a shelf signed today wait for
+  the day's end, as with a file its owner deletes. It is not taken in again by a
+  request, a push, a replacement or a stand-in's call. Nobody is told: to its owner
+  this is a holder that does not have it, and a repair follows. By address only: the
+  same content published anew is another file, since what a request lists under a
+  root may be anybody's, and refusing by parts would let one person have another's
+  files dropped. The price: the owner's line there no longer fits what is here, so
+  until their app asks again the holder is not paid for their other files.
+- **Not built**: lists by people one trusts; a relay operator refusing a file's record.
 
 ### 14.5 Other specified-but-unbuilt items
 

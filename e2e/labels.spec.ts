@@ -124,6 +124,27 @@ test.describe('labels', () => {
     await expect(got).toContainText('public / unencrypted', { timeout: 60_000 });
     await page.screenshot({ path: test.info().outputPath('file.png') });
 
+    // Not kept for others here: said beside the file, or by its address under Accounts.
+    await got.getByRole('button', { name: 'Do not keep this file for others on this device' }).click();
+    await expect(got.getByRole('button', { name: 'Let this device keep this file for others' })).toBeEnabled({ timeout: 30_000 });
+    await page.click('[data-tab="account"]');
+    await page.click('#labelsCard summary >> text=Files you do not keep for others');
+    const refused = page.locator('#labelRefused');
+    await expect(refused.locator(`[data-allow="${cid}"]`)).toBeVisible();
+    await page.locator('#labelsCard').screenshot({ path: test.info().outputPath('refused.png') });
+    await page.reload();
+    await expect(page.locator('[data-tab="account"]')).toBeEnabled({ timeout: 60_000 });
+    await page.click('[data-tab="account"]');
+    await page.click('#labelsCard summary >> text=Files you do not keep for others');
+    await refused.locator(`[data-allow="${cid}"]`).click();
+    await expect(refused).toContainText('You refuse no file');
+    await page.fill('#refuseCid', 'not an address');
+    await page.click('#btnRefuse');
+    await expect(page.locator('#toasts')).toContainText('CID', { timeout: 10_000 });
+    await page.fill('#refuseCid', cid);
+    await page.click('#btnRefuse');
+    await expect(refused.locator(`[data-allow="${cid}"]`)).toBeVisible();
+
     const asked: string[] = [];
     a.page.on('request', r => { if (/\/(my-)?labels?\b/.test(r.url())) asked.push(r.url()); });
     await a.page.selectOption('#storageVisibility', 'private');

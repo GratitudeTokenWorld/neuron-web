@@ -198,4 +198,11 @@ export class WalletAPI {
   labelFilter(): LabelFilter { return loadFilter(this.settings); }
   /** Changes it. What cannot be read in it is as it was at the beginning. */
   setLabelFilter(f: LabelFilter): void { saveFilter(this.settings, f); }
+  /**
+   * Keeps a file of somebody else off this device: what is here of it is served to nobody from now on and gone within a day, and it is not taken in again. Other people's copies
+   * stay, and nobody is told why. With `on` false it may be placed here again. The same content published anew has another address.
+   */
+  refuseFile(cid: string, on = true): Promise<void> { return this.labels.refuse(cid, on); }
+  /** The addresses of the files this device refuses. */
+  refusedFiles(): string[] { return this.labels.refused(); }
 }

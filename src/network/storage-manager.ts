@@ -96,6 +96,7 @@ import { callPayload, Watch, type RelayWord, type StandInCall } from './storage/
 import { StandIn } from './storage/stand-in';
 import { ListExchange } from './storage/list-exchange';
 import { DroppedCopies } from './storage/dropped-copies';
+import { RefusedFiles } from './storage/refused';
 import { PART_SWEEPS, runShelfChecks, ShelfMemory, type ShelfCheckDeps } from './storage/shelf-checks';
 import { DATA_CHECK_BYTES, DataCheckMemory, runDataChecks, type DataCheckDeps } from './storage/data-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
@@ -295,6 +296,8 @@ export class StorageManager extends EventEmitter {
   private seatsTransport?: SeatsTransport;
   /** Who lost which own file lately: asked again for it only when nobody else is left. */
   private readonly dropped = new DroppedCopies();
+  /** Files of others that are not kept here, because this device's owner said so. */
+  readonly refused: RefusedFiles;
   /** Pushes of repaired copies under way: a holder that lost everything must not start them all at once. */
   private pushing = 0;
   private shelfTimer: ReturnType<typeof setTimeout> | null = null;
@@ -428,8 +431,17 @@ export class StorageManager extends EventEmitter {
       paused: () => (this.goesSoon() ? 0 : this.paused),
       servesAll: () => this.servesAll(),
     });
+    this.refused = new RefusedFiles({
+      store, kv, isOwnUpload: cid => this.ownCids.has(cid),
+      dropped: cid => {
+        this.signals.forget(cid);
+        void this.broadcastStorageStatsForLocalProviders().catch(() => {});
+        this.emit('storage:providers-updated');
+      },
+    });
     this.intake = new CacheIntake({
       ledger, net, store, localKeys, emit, sendReceipt,
+      refuses: cid => this.refused.has(cid),
       servesFromThisDevice: servesHere,
       leaving: () => this.goesSoon(),
       localDeviceId: getDeviceId,
@@ -449,6 +461,7 @@ export class StorageManager extends EventEmitter {
       trackedOwnerOf: cid => this.trackedCids.get(cid)?.ownerPub,
       forgetOwned: cid => this.forgetOwnedCid(cid),
       isOwnUpload: cid => this.ownCids.has(cid),
+      refuses: cid => this.refused.has(cid),
       broadcastLocalProviders: () => this.broadcastStorageStatsForLocalProviders(),
     };
     const asHolder = {
@@ -1150,6 +1163,7 @@ export class StorageManager extends EventEmitter {
     this.domains.invalidate();
     // After the own CIDs are known: held bytes no request claimed expire too.
     void this.intake.adoptUnclaimed().catch(() => {});
+    void this.refused.dropAll();
 
     // Every storage message arrives point to point on the smoke channel: none rides a topic (DECISIONS.md D8).
     this.store.onProviderProof = async (nonce) => answerProviderProof(

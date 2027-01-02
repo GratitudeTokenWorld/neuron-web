@@ -98,6 +98,8 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
     if (!joined(server)) throw new ConfigError('this device has not joined an account: run join first');
     const s = server;
     s.setLeaving(cfg.leaving);
+    await s.setRefused(cfg.refuse);
+    if (cfg.refuse.length > 0) io.log(`${cfg.refuse.length} file(s) are refused here`);
     unwatchPause = watchPause({ pause: () => store.pause(), say: p => s.setPaused(p), dir: cfg.indexDir, log: io.log });
     const account = store.account;
     // Past the measured account: a refusal at the bucket's root, as a key limited to its prefix gets, says nothing of the blocks.

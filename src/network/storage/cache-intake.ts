@@ -44,6 +44,8 @@ export interface IntakeDeps {
    * tombstone could destroy the uploader's own — possibly only — copy.
    */
   isOwnUpload: (cid: string) => boolean;
+  /** Files this device's owner does not want here (refused.ts). Unset: none. */
+  refuses?: (cid: string) => boolean;
   /** Is there room for a file that is not here yet (room.ts)? Unset: always. */
   hasRoom?: (bytes?: number) => Promise<boolean>;
   /** What is held that counts (room.ts); unset: all of it. */
@@ -197,6 +199,9 @@ export class CacheIntake {
   private readonly unclaimed = new Map<string, { at: number; bytes: number }>();
   private unclaimedBytes = 0;
 
+  /** What requests for refused files named: pushed without a request that awaits it, it is not stored. CID → when; gone after UNCLAIMED_TTL_MS, the oldest first past MAX_AWAITED_CLAIMS. */
+  private readonly unwanted = new Map<string, number>();
+
   constructor(private readonly deps: IntakeDeps) {}
 
   /** The local provider registered on THIS device, if any — fails closed. */
@@ -213,7 +218,9 @@ export class CacheIntake {
   async admitPush(cid: string, bytes: number): Promise<boolean> {
     if (!this.servingPub() || !this.deps.net.running) return false;
     if (this.deps.isOwnUpload(cid)) return false;          // here already, as our own
-    if (this.awaitingBytes.has(cid) || this.unclaimed.has(cid)) return true;
+    if (this.awaitingBytes.has(cid)) return true;
+    if (this.deps.refuses?.(cid) || Date.now() - (this.unwanted.get(cid) ?? -Infinity) < UNCLAIMED_TTL_MS) return false;
+    if (this.unclaimed.has(cid)) return true;
     if (await this.deps.store.isCached(cid).catch(() => false)) return true;
     // Here but not a held copy (a read cache, an API write): marked cached as an
     // unclaimed push, it would be deleted once UNCLAIMED_TTL_MS passed.
@@ -282,6 +289,14 @@ export class CacheIntake {
     this.unclaimedBytes -= e.bytes;
   }
 
+  /** A request for a refused file: its owner also pushes what is small, before or after it. */
+  private async noteUnwanted(cids: readonly string[]): Promise<void> {
+    const now = Date.now();
+    for (const c of cids) { this.unwanted.delete(c); this.unwanted.set(c, now); }
+    for (const [c, at] of this.unwanted) { if (this.unwanted.size <= MAX_AWAITED_CLAIMS && now - at < UNCLAIMED_TTL_MS) break; this.unwanted.delete(c); }
+    for (const c of cids) if (this.unclaimed.has(c)) await this.evictUnclaimed(c);
+  }
+
   private async evictUnclaimed(cid: string): Promise<void> {
     this.releaseUnclaimed(cid);
     const { store } = this.deps;
@@ -309,6 +324,7 @@ export class CacheIntake {
       if (await store.listedByAnotherRoot(c, cids[0], owner.uploaderPub)) continue;
       if (await store.releaseClaim(c, owner.uploaderPub)) await store.deleteHeld(c);
     }
+    if (this.deps.refuses?.(cids[0]!)) await this.noteUnwanted(cids);
     console.warn(`[StorageManager] handleCacheRequest: ${cids[0].slice(0, 16)}… withdrawn while being taken in — `
       + `dropped what it recorded, no receipt: ${why}`);
   }
@@ -439,6 +455,11 @@ export class CacheIntake {
       console.warn('[StorageManager] Rejected cache request - invalid signature');
       return;
     }
+    if (this.deps.refuses?.(req.cid)) {
+      console.log(`[StorageManager] Not taking in ${req.cid.slice(0, 16)}…: refused on this device`);
+      await this.noteUnwanted(allCids);
+      return;
+    }
     const slices = sliceRefs(allCids, req.slices);
     if (!slices) {
       console.warn(`[StorageManager] Rejected cache request for ${req.cid.slice(0, 16)}…: its slices make no file`);
@@ -488,6 +509,7 @@ export class CacheIntake {
   async takeInSpare(
     file: { cid: string; parts: readonly string[]; owner: string; listedAt: number }, sources: readonly string[], myProviderPub: string, slices?: ReadonlyMap<string, TakenSlice>,
   ): Promise<boolean> {
+    if (this.deps.refuses?.(file.cid)) return false;
     const cids = [...new Set([file.cid, ...file.parts, ...slices?.keys() ?? []])];
     const stale = staleCacheRequest(this.deps.clock, cids, file.owner, file.listedAt);
     if (stale) { console.warn(`[StorageManager] Not standing in for ${file.cid.slice(0, 16)}…: ${stale}`); return false; }
@@ -520,6 +542,7 @@ export class CacheIntake {
     }
     if (!mine) this.takingIn.set(req.uploaderPub, (mine = new Map()));
     const entry = { cids: new Set(allCids), publishedAt: req.timestamp, replyAddr };
+    const gone = (): string | undefined => staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp) ?? (this.deps.refuses?.(req.cid) ? 'refused on this device' : undefined);
     mine.set(req.cid, entry);
 
     // Never fetch from ourselves (our address can be in the fallback list).
@@ -554,7 +577,7 @@ export class CacheIntake {
         }
         // A withdrawal that landed while this CID was being taken in: one
         // check before the fetch is not enough — chunks take minutes each.
-        const withdrawn = staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp);
+        const withdrawn = gone();
         if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return false; }
       }
 
@@ -572,7 +595,7 @@ export class CacheIntake {
         await this.notePublished(c, owner);
         this.releaseUnclaimed(c);
       }
-      const withdrawn = staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp);
+      const withdrawn = gone();
       if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return false; }
       // Custody is all-or-nothing: no receipt for a partial file, or the owner
       // would count us and stop retrying. The next round fetches only what is missing.
