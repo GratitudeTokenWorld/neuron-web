@@ -228,8 +228,6 @@ export class StorageManager extends EventEmitter {
 
   /** What each provider got to keep lately: whose turn it is (selection.ts → pickSpread). */
   private readonly intakes = new Intakes({ network: () => this.ledger.network, referees: () => this.ledger.identityPolicy.trustedAttesters });
-  /** ⚠ Stays false until the storage fee counts what is really kept (docs/research/2027-01-01/pieces.md §10, step 8). Set by tests. */
-  private slicesOn = false;
   private readonly sliceFiles: SliceFiles;
   private readonly changeOver: ChangeOver;
 
@@ -537,7 +535,7 @@ export class StorageManager extends EventEmitter {
     this.freeCheck = new OwnCheck({ ...drawn, shelf: this.freeShelf, relays: this.payRelays, kind: 'free' });
     this.sliceFiles = new SliceFiles({
       store, fetchList: async list => { const f = this.slicedBy(list); return f && store.bringBack(f.root, list, undefined, 60_000); },
-      on: () => this.slicesOn, steadyPeople: () => this.intakes.steadyPeople(),
+      steadyPeople: () => this.intakes.steadyPeople(),
     });
     this.changeOver = new ChangeOver({
       tracked: this.trackedCids, slices: this.sliceFiles, store,

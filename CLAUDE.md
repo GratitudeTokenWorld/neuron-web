@@ -152,7 +152,7 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   consensus/      VRF, sortition, committees, weight, slashing, fraud
   content/        CIDs, chunking, provider-ledger (+ lease clock), custody,
                   custody-sampling, presence, storage-price / storage-charge / escrow (the fee), checker-draw /
-                  day-check / shelf-root / line-names (the daily checks), filler (shows empty space), slices (parts of a part; their names: network/smoke/slice-list.ts; who gets which: slice-plan, network/storage/slice-files.ts; reading: smoke/slice-reads.ts; checking: storage/slice-checks.ts; old files: storage/change-over.ts; switched off), day-pay (statement, close, collecting), calibration,
+                  day-check / shelf-root / line-names (the daily checks), filler (shows empty space), slices (parts of a part; their names: network/smoke/slice-list.ts; who gets which: slice-plan, network/storage/slice-files.ts; reading: smoke/slice-reads.ts; checking: storage/slice-checks.ts; old files: storage/change-over.ts), day-pay (statement, close, collecting), calibration,
                   device-capacity, failure-domain, file-index
   net/            relay-directory, archive-backfill, window-limiter
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)

@@ -1,7 +1,5 @@
 /**
  * The owner's own files that others keep in slices (docs/research/2027-01-01/pieces.md §10): which ones, what each holder has of them, and who gets what next. The rule is engine/content/slice-plan.ts.
- *
- * ⚠ Off ({@link SliceFilesDeps.on}) until the network was reset for the fee that counts what is really kept (kept.ts).
  */
 import { STEADY_PEOPLE } from '../../engine/content/intake';
 import type { PieceBlock } from '../../engine/content/line-names';
@@ -34,7 +32,6 @@ export interface SliceFilesDeps {
   store: Pick<SmokeStore, 'getBlock' | 'blockSize'> & { slices: Pick<SmokeStore['slices'], 'list'> };
   /** A list of an own file that is not here any more: its holders have it. */
   fetchList?: (cid: string) => Promise<Uint8Array | undefined>;
-  on: () => boolean;
   steadyPeople: () => number;
 }
 
@@ -65,7 +62,7 @@ export class SliceFiles {
   }
 
   /** The same for a new file, before it is stored. */
-  wantsSize(fileBytes: number): boolean { return this.deps.on() && this.deps.steadyPeople() >= STEADY_PEOPLE && fileBytes >= SLICED_FROM_BYTES; }
+  wantsSize(fileBytes: number): boolean { return this.deps.steadyPeople() >= STEADY_PEOPLE && fileBytes >= SLICED_FROM_BYTES; }
 
   /** Names the slices of a file that is here whole: seconds for each part. Once at a time for a file. False: not all of it is here. */
   async name(cid: string, t: TrackedCid): Promise<boolean> {
