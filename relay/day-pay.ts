@@ -72,8 +72,9 @@ interface OpenMonth { sums: Month; days: Set<number>; devices: Devices }
 interface Missed { person: Hex; days: number[] }
 /** Bytes of each other person's files. */
 type Owned = Array<[person: Hex, bytes: number]>;
-/** `kept`: what of it is other people's, `of` whose. `passed`: of a day that was counted. `shown`: the last one that passed, which may be an earlier one (shownIn). */
-export interface FreeShelf { shelf: DayShelf; lines: number; kept: number; of: Owned; passed?: boolean; shown?: { day: number; of: Owned } }
+/** `kept`: what of it is other people's, `of` whose. `passed`: of a day that was counted. `shown`: the last one that passed, which may be an earlier one (shownIn). `before`: yesterday's, which may not be counted yet. */
+export interface FreeShelf extends FreeDay { shown?: { day: number; of: Owned }; before?: FreeDay }
+interface FreeDay { shelf: DayShelf; lines: number; kept: number; of: Owned; passed?: boolean }
 /** `before`: the one of the day before, which is counted when today's may be here already. `shown`: the last day it passed, and over how much. `lied`: the last day a block on it was shown to be no filler. */
 export interface FillerShelf { shelf: DayShelf; before?: DayShelf; shown?: { day: number; bytes: number }; lied?: number }
 interface Net {
@@ -402,7 +403,10 @@ export function acceptShelf(network: string, raw: unknown, a: Archive, now = Dat
   }
   if (!isShelfOf(post, lines)) return 'other-root';
   if (free) {
-    const of = ownedBy(lines, a.personOf(holder)), shown = n.free.get(holder)?.shown, f: FreeShelf = { shelf, lines: lines.length, kept: of.reduce((s, [, b]) => s + b, 0), of, ...(shown ? { shown } : {}) };
+    const was = n.free.get(holder), shown = was?.shown, of = ownedBy(lines, a.personOf(holder));
+    let before: FreeDay | undefined;
+    if (was?.shelf.day === today - 1) { const { shown: _, before: __, ...day } = was; before = day; }
+    const f: FreeShelf = { shelf, lines: lines.length, kept: of.reduce((s, [, b]) => s + b, 0), of, ...(shown ? { shown } : {}), ...(before ? { before } : {}) };
     n.free.set(holder, f);
     put(network, 'free', holder, f);
     return 'stored';
@@ -423,13 +427,16 @@ function keepShelf(network: string, n: Net, holder: Hex, day: number, day1: { sh
   putRun(network, holder, run);
 }
 const runOn = (n: Net, holder: Hex, day: number): Run | undefined => n.shelves.get(holder)?.find(r => r.days.has(day));
+const freeOn = (n: Net | undefined, holder: Hex, day: number): FreeDay | undefined => { const f = n?.free.get(holder); return [f, f?.before].find(s => s?.shelf.day === day); };
 /** The shelf this holder signed for a day, if it was taken. */
 export const shelfOn = (network: string, holder: Hex, day: number, kind?: ShelfKind): DayShelf | undefined => {
-  const n = nets.get(network), filler = kind === 'filler' ? n?.filler.get(holder) : undefined;
-  return kind ? [n?.[kind].get(holder)?.shelf, filler?.before].find(s => s?.day === day) : n && runOn(n, holder, day)?.days.get(day)?.shelf;
+  const n = nets.get(network);
+  if (kind === 'free') return freeOn(n, holder, day)?.shelf;
+  const filler = kind && n?.filler.get(holder);
+  return kind ? [filler?.shelf, filler?.before].find(s => s?.day === day) : n && runOn(n, holder, day)?.days.get(day)?.shelf;
 };
 /** The shelves of free files signed for a day. */
-export const freeShelvesOn = (network: string, day: number): Array<[Hex, FreeShelf]> => [...nets.get(network)?.free ?? []].filter(([, f]) => f.shelf.day === day);
+export const freeShelvesOn = (network: string, day: number): Array<[Hex, FreeDay]> => [...nets.get(network)?.free.keys() ?? []].flatMap((h): Array<[Hex, FreeDay]> => { const s = freeOn(nets.get(network), h, day); return s ? [[h, s]] : []; });
 /** The shelves of filler signed for a day. */
 export const fillerShelvesOn = (network: string, day: number): Array<[Hex, DayShelf]> => [...nets.get(network)?.filler.keys() ?? []].flatMap((h): Array<[Hex, DayShelf]> => { const s = shelfOn(network, h, day, 'filler'); return s ? [[h, s]] : []; });
 function noteOfFiller(network: string, holder: Hex, what: Partial<FillerShelf>): void {
@@ -462,11 +469,11 @@ export function emptyShown(network: string, a: Pick<Archive, 'personOf' | 'human
 }
 
 /** Once its day is counted. */
-export function noteFree(network: string, holder: Hex, passed: boolean): void {
-  const n = nets.get(network), f = n?.free.get(holder);
-  if (!n || !f) return;
-  f.passed = passed;
-  if (passed) { f.shown = { day: f.shelf.day, of: f.of }; n.proven = undefined; }
+export function noteFree(network: string, holder: Hex, day: number, passed: boolean): void {
+  const n = nets.get(network), f = n?.free.get(holder), on = freeOn(n, holder, day);
+  if (!n || !f || !on) return;
+  on.passed = passed;
+  if (passed) { f.shown = { day, of: on.of }; n.proven = undefined; }
   put(network, 'free', holder, f);
 }
 
@@ -615,12 +622,12 @@ async function step(network: string, t: Closing): Promise<void> {
   await saved();
 }
 
-/** What the others' statements say of the chains this relay lacks: to know how much an outage leaves behind. Nothing rests on it. Undefined: they name nobody. */
+/** What the others' statements say of the chains this relay lacks: to know how much an outage leaves behind. Nothing rests on it. A fee that one of them states too is no sign of it. Undefined: they name nobody. */
 function storersLacking(all: readonly DayStatement[], me: Hex): string | undefined {
   const here = new Map(all.find(s => s.referee === me)?.storers.map(o => [o.owner, o.fee])), theirs = new Map<Hex, Set<bigint>>();
   for (const s of all) if (s.referee !== me) for (const o of s.storers) theirs.set(o.owner, (theirs.get(o.owner) ?? new Set()).add(o.fee));
   if (theirs.size === 0) return undefined;
-  const known = [...theirs].filter(([owner]) => here.has(owner)), other = known.filter(([owner, fees]) => fees.size > 1 || !fees.has(here.get(owner)!));
+  const known = [...theirs].filter(([owner]) => here.has(owner)), other = known.filter(([owner, fees]) => !fees.has(here.get(owner)!));
   return `of ${theirs.size} storer(s) the other relays name, ${theirs.size - known.length} are not known here and ${other.length} have another fee`;
 }
 

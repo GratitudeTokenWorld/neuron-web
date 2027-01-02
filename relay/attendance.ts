@@ -262,6 +262,9 @@ export const saveAttendance = async (): Promise<void> => { await saver.save(); a
 export const numberOf = (network: string, day: number): Hex | undefined => nets.get(network)?.numbers.get(day)?.number;
 /** Who checks whom that day, once it has its number (day-checks.ts). */
 export const ringOf = (network: string, day: number): CheckerRing | undefined => nets.get(network)?.numbers.get(day)?.ring;
+/** May that day's ring still come here? Never at a relay that is no referee, nor for a day over on which this one signed no list. */
+export const awaitsRing = (network: string, day: number, me: Hex, now: number): boolean =>
+  !ringOf(network, day) && refereesOf(network).includes(me) && (day === dayOf(now) || !!nets.get(network)?.signed.has(day));
 /** The devices heard on a day; those with a `sig` keep files for others. */
 export const heardOn = (network: string, day: number): ReadonlyMap<Hex, Readonly<Heard>> => nets.get(network)?.heard.get(day) ?? new Map();
 /** Wipe, and tests. */

@@ -125,7 +125,7 @@ describe('the drawn checks at a relay', () => {
       const post = async (body: unknown) => {
         let status = 0;
         await handleCheckResult(Object.assign(Readable.from([JSON.stringify(body)]), { headers: { 'x-network': N }, socket: { remoteAddress: '10.0.0.1' } }) as never,
-          { writeHead: (s: number) => { status = s; }, end: () => {} } as never);
+          { writeHead: (s: number) => { status = s; }, end: () => {} } as never, me.pub);
         return status;
       };
       expect(await post(result(p, all[0]!.pub))).toBe(200);
@@ -230,7 +230,7 @@ describe('the shelf of empty space', () => {
     try {
       const post = async (body: unknown, i: number) => {
         let status = 0;
-        await handleCheckResult(Object.assign(Readable.from([JSON.stringify(body)]), { headers: { 'x-network': N }, socket: { remoteAddress: `10.1.0.${i}` } }) as never, { writeHead: (s: number) => { status = s; }, end: () => {} } as never);
+        await handleCheckResult(Object.assign(Readable.from([JSON.stringify(body)]), { headers: { 'x-network': N }, socket: { remoteAddress: `10.1.0.${i}` } }) as never, { writeHead: (s: number) => { status = s; }, end: () => {} } as never, me.pub);
         return status;
       };
       // A proof that proves nothing costs next to nothing, and waits its turn all the same.

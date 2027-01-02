@@ -13,7 +13,7 @@ import { isFillerLie } from '../src/engine/content/filler.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import type { Hex } from '../src/engine/core/hash.js';
 import { verify } from '../src/engine/core/keys.js';
-import { heardOn, isRevoked, personsOf, ringOf } from './attendance.js';
+import { awaitsRing, heardOn, isRevoked, personsOf, ringOf } from './attendance.js';
 import { DAY_CHECKS_FILE } from './config.js';
 import { mayCloseYesterday } from './day-over.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
@@ -72,18 +72,18 @@ export function seatsFor(network: string, checker: Hex, attester: { pub: Hex; pr
 }
 
 export type ResultAnswer = 'stored' | 'known' | 'malformed' | 'another-day' | 'not-drawn' | 'not-yet';
-export function acceptResult(network: string, raw: unknown, now = Date.now()): ResultAnswer {
+/** `me`: this relay's key, which says whether it is a referee. */
+export function acceptResult(network: string, raw: unknown, now = Date.now(), me?: Hex): ResultAnswer {
   const r = parseResult(raw, network), today = dayOf(now);
   if (!r) return 'malformed';
   if (r.day !== today && r.day !== today - 1) return 'another-day';
   const key = `${network} ${r.day}`, day = days.get(key) ?? { results: new Map<string, CheckResult>(), counted: false };
   if (day.counted) return 'another-day';
-  // After a start, who was drawn is worked out anew: until then a refusal would be final for the checker.
-  const ring = ringOf(network, r.day);
-  if (!ring) return 'not-yet';
+  // After a start, who was drawn is worked out anew: until then a refusal would be final for the checker. Only where that can come: the checker tells all relays again each hour.
+  if (me && awaitsRing(network, r.day, me, now)) return 'not-yet';
   const person = personOf(network, r.checker), holders = personsOf(network, r.holder);
   const heard = [r.day - 1, r.day].some(d => heardOn(network, d).has(r.holder));
-  if (!person || !heard || holders.length !== 1 || !ring.seatsOf(r.holder, holders[0]!).includes(person)) return 'not-drawn';
+  if (!person || !heard || holders.length !== 1 || !ringOf(network, r.day)?.seatsOf(r.holder, holders[0]!).includes(person)) return 'not-drawn';
   const id = seatKey(r.holder, person, r.kind);
   if (day.results.has(id)) return 'known';
   day.results.set(id, r);
@@ -155,7 +155,7 @@ export function countFree(network: string, day: number): string | undefined {
   let passed = 0, kept = 0, all = 0, longest = 0;
   for (const [holder, f] of shelves) {
     const root = f.shelf.root.hash, ok = ownPassed(network, day, holder, 'free') === root || two.get(holder) === root;
-    noteFree(network, holder, ok);
+    noteFree(network, holder, day, ok);
     if (ok) { passed++; kept += f.kept; }
     all += f.kept;
     longest = Math.max(longest, f.lines);
@@ -229,14 +229,14 @@ export function handleSeats(req: IncomingMessage, res: ServerResponse, attester:
 
 const REPLY: Record<ResultAnswer, number> = { stored: 200, known: 200, malformed: 400, 'another-day': 400, 'not-drawn': 403, 'not-yet': 503 };
 /** POST /check-result (x-network header). */
-export async function handleCheckResult(req: IncomingMessage, res: ServerResponse): Promise<void> {
+export async function handleCheckResult(req: IncomingMessage, res: ServerResponse, me: Hex): Promise<void> {
   if (limited(req, res)) return;
   let body: unknown;
   try { body = await readJsonBody(req); } catch (e) { res.writeHead(400, json); res.end(JSON.stringify({ error: (e as Error).message })); return; }
   const network = networkHeader(req), lie = (body as { lie?: unknown } | null)?.lie;
   // Not taken, so that it is told again: once it is, the proof is not sent a second time.
   if (lie && waiting >= LOOK_AT_ONCE) { res.writeHead(503, json); res.end(JSON.stringify({ error: 'too many to look at, tell it again' })); return; }
-  const result = acceptResult(network, body);
+  const result = acceptResult(network, body, Date.now(), me);
   if (lie && (result === 'stored' || result === 'known')) void lookAtLie(network, parseResult(body, network)!, lie);
   res.writeHead(REPLY[result], json);
   res.end(JSON.stringify({ result }));

@@ -139,6 +139,17 @@ describe('two relays close a period', () => {
     expect(said.filter(s => s.includes('the other relays name'))).toHaveLength(2);       // nobody named, nothing to say
   });
 
+  it('where the others differ among themselves, only the one behind says so', async () => {
+    const key = generateKeyPair(), file = path.join(TEST_DATA_DIR, `pay-${++n}.json`), said: string[] = [], of = (fee: bigint): Storer[] => [{ owner: owner.pub, person: owner.pub, fee, reserved: GB }];
+    relays.push({ key, file, mod: await start(key, file), storers: () => of(7n), passed: () => true });
+    relays[0].storers = relays[1].storers = () => of(FEE);
+    vi.mocked(console.log).mockImplementation((s: string) => { said.push(s); });
+    lines(D * DAY);
+    morning(D);
+    for (let i = 0; i < 4; i++) await tick(after(D) + i * 60_000);
+    expect(said.filter(s => s.includes('the other relays name')).map(s => Number(/ (\d+) have another fee/.exec(s)![1])).sort()).toEqual([0, 0, 1]);
+  });
+
   it('one that was down for days pays nobody for them, the fees go back, and both close alike', async () => {
     await tick(D * DAY); lines(D * DAY);
     await days(D, D + 10);
@@ -802,7 +813,7 @@ describe('a holder\'s shelf of files nobody pays for', () => {
     expect([take(freeShelf(h1, D, held)), take(freeShelf(h1, D, paid)), take(shelf(h1, D, free))]).toEqual(['unknown-line', 'unknown-line', 'unknown-line']);
     expect([take(good), take(good), take(freeShelf(h1, D, free)), take(shelf(h1, D, paid))]).toEqual(['stored', 'known', 'second', 'stored']);
     expect([r.mod.shelfOn(N, h1.pub, D)?.root.bytes, r.mod.shelfOn(N, h1.pub, D, 'free')?.root.bytes]).toEqual([100, 30]);
-    r.mod.noteFree(N, h1.pub, true);
+    r.mod.noteFree(N, h1.pub, D, true);
     r.mod = await restart(r);
     expect(r.mod.freeShelvesOn(N, D)).toMatchObject([[h1.pub, { kept: 30, lines: 1, passed: true }]]);
   });
@@ -818,17 +829,34 @@ describe('a holder\'s shelf of files nobody pays for', () => {
     expect(r.mod.freeShelvesOn(N, D)).toEqual([]);
   });
 
+  it('of yesterday is still there to be counted when today\'s came first, also after a restart', async () => {
+    const r = relays[0], a = unpaid(), put = (day: number) => r.mod.acceptShelf(N, freeShelf(h1, day, r.mod.linesFor(N, h1.pub, a, day * DAY).held), a, day * DAY + 1000);
+    const shown = (day: number) => r.mod.gotAnswer(N, [h1.pub], a, relays.map(x => x.key.pub), r.key, after(day))?.kept;
+    expect(r.mod.acceptLines(N, give([[h1, 30]], D * DAY), a, D * DAY)).toBe('stored');
+    expect([put(D), put(D + 1)]).toEqual(['stored', 'stored']);
+    r.mod = await restart(r);
+    expect([D, D + 1].map(d => r.mod.freeShelvesOn(N, d).length)).toEqual([1, 1]);
+    expect(shown(D + 1)).toEqual([]);
+    r.mod.noteFree(N, h1.pub, D, true);
+    r.mod = await restart(r);
+    expect(shown(D + 1)).toEqual([[h1.pub, 30]]);
+    expect([D, D + 1].map(d => r.mod.freeShelvesOn(N, d)[0]![1].passed)).toEqual([true, undefined]);
+    // One only, and none that is not of yesterday.
+    expect([put(D + 2), put(D + 4)]).toEqual(['stored', 'stored']);
+    expect([D, D + 1, D + 2, D + 4].map(d => r.mod.freeShelvesOn(N, d).length)).toEqual([0, 0, 0, 1]);
+  });
+
   it('once passed says what was kept until the next one is counted, and not for longer than two weeks', async () => {
     const r = relays[0], a = unpaid(), put = (day: number) => r.mod.acceptShelf(N, freeShelf(h1, day, r.mod.linesFor(N, h1.pub, a, day * DAY).held), a, day * DAY + 1000);
     const shown = (day: number) => r.mod.gotAnswer(N, [h1.pub], a, relays.map(x => x.key.pub), r.key, after(day))?.kept;
     expect(r.mod.acceptLines(N, give([[h1, 30]], D * DAY), a, D * DAY)).toBe('stored');
     expect([put(D), shown(D)]).toEqual(['stored', []]);
-    r.mod.noteFree(N, h1.pub, true);
+    r.mod.noteFree(N, h1.pub, D, true);
     expect(shown(D)).toEqual([[h1.pub, 30]]);
     expect(put(D + 7)).toBe('stored');
     r.mod = await restart(r);
     expect(shown(D + 7)).toEqual([[h1.pub, 30]]);
-    r.mod.noteFree(N, h1.pub, false);
+    r.mod.noteFree(N, h1.pub, D + 7, false);
     expect([shown(D + 29), shown(D + 30)]).toEqual([[[h1.pub, 30]], []]);
   });
 
@@ -836,7 +864,7 @@ describe('a holder\'s shelf of files nobody pays for', () => {
     const r = relays[0], a = unpaid(), at = D * DAY, shown = (day: number) => r.mod.gotAnswer(N, [h1.pub, h2.pub], a, relays.map(x => x.key.pub), r.key, after(day))?.kept;
     expect(r.mod.acceptLines(N, give([[h1, 30]], at), a, at)).toBe('stored');
     expect(r.mod.acceptShelf(N, freeShelf(h1, D, r.mod.linesFor(N, h1.pub, a, at).held), a, at + 1000)).toBe('stored');
-    r.mod.noteFree(N, h1.pub, true);
+    r.mod.noteFree(N, h1.pub, D, true);
     expect(shown(D)).toEqual([[h1.pub, 30]]);
     expect(r.mod.acceptLines(N, give([[h1, 10], [h2, 30]], at + DAY), a, at + DAY)).toBe('stored');
     expect(shown(D + 1)).toEqual([[h1.pub, 10]]);

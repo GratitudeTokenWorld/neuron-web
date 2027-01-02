@@ -2166,7 +2166,7 @@ without billing people for what they were told was free. Amounts are integers of
    passes make a paid day. Below 20 people, counted by the accounts opened before that day (`humansOn`), the referees check instead (`relay/own-checks.ts`).
 4. *Statements.* An hour after midnight each referee signs once whom it would pay and what each storer's fee was. One that started less than an hour and a half before waits that long,
    for checkers tell it again each hour what it missed, and a statement without those results would cost their holders the day at all of them; an hour and a half before the next midnight it
-   signs in any case. The count of the checks, the passes it writes down and who gives enough follow the same rule (`relay/day-over.ts`). It does not bring back a shelf that never reached it that day. Paid is what all of them
+   signs in any case. The count of the checks, the passes it writes down and, an hour later, who gives enough follow the same rule (`relay/day-over.ts`). It does not bring back a shelf that never reached it that day. Paid is what all of them
    name; a fee is the least of theirs (`content/day-pay.ts`). A day without a number, or that a referee missed, pays nobody and the fees go back.
 5. *Close.* After 30 days each person has a row: earned, paid to others, back. What a person's devices earned first covers what its own storing
    paid others (space for space, a byte kept for a byte kept, 100 GB at most); a tenth of the rest is burned (`closeRow`).
@@ -2179,7 +2179,7 @@ list of holders for new files, when EVERY referee says so (`MISSED_DAYS`, `intak
 
 **The free files** were looked at by their owner alone. Since 2027-01-01 a holder lays a second shelf, over its free lines, one day a week, and the same people or relays walk it in the same way. The day is drawn from
 the day's number (`isFreeDay`), so it is known that morning and not before: whoever keeps them for that day only must fetch all of them again each week. `kind` is under every signature (`day-check.ts`), so no shelf
-passes for another. **Nothing is paid or lost by it:** each relay keeps the last one of each holder for 30 days and logs how much was shown (`countFree`). What passed is part of how far an offer of space is believed when files are placed (§8.2); with empty space (next) it is what the free gigabyte asks for, too.
+passes for another. **Nothing is paid or lost by it:** each relay keeps the last one of each holder for 30 days, with the one of the day before, which may not be counted yet, and logs how much was shown (`countFree`). What passed is part of how far an offer of space is believed when files are placed (§8.2); with empty space (next) it is what the free gigabyte asks for, too.
 
 **Empty space** (D36, 4; decided and built 2027-01-01; [space-check.md](research/2027-01-01/space-check.md)) is shown every day, however full the network is. A device fills what it offers and nobody uses, with its files for others up to nine tenths of 12.5 GB, with *filler*: blocks of 8 MB
 worked out from its own key by a chain that many cores do not make faster (`engine/content/filler.ts`). It signs a third shelf over them each morning, `kind` `filler`, which the same people and relays walk in the same way (`network/storage/filler-keeper.ts`, `signed-shelf.ts`).

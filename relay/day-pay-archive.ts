@@ -9,9 +9,9 @@ import { anchorBefore } from '../src/engine/core/checkpoint.js';
 import { lockOn } from '../src/engine/core/storage-lock.js';
 import { heardOn, humansOn, isRevoked, numberOf, personsOf, refereesOf } from './attendance.js';
 import { cosignerLedger } from './checkpoints.js';
-import { emptyShown, fullNow, namedHere, shownNow, type Archive, type Closing } from './day-pay.js';
-import { lessFrom, smallOf, type GivesDeps } from './gives.js';
-import { dayFailed, dayPassed } from './day-checks.js';
+import { dayPayTick, emptyShown, fullNow, namedHere, shownNow, type Archive, type Closing } from './day-pay.js';
+import { givesTick, lessFrom, smallOf, type GivesDeps } from './gives.js';
+import { dayChecksTick, dayFailed, dayPassed } from './day-checks.js';
 import { unseenLocks } from './unseen-locks.js';
 
 type Network = 'testnet' | 'mainnet';
@@ -75,3 +75,15 @@ export const closingOf = (network: string, me: Closing['me'], ask: Closing['ask'
   failed: (day, holder) => dayFailed(network, day, holder), there: (day, holder) => (heardOn(network, day).get(holder)?.n ?? 0) >= SLOTS_NEEDED, storers: day => storersOn(network, day),
   small: (day, people) => smallOf(network, people, givesDepsOf(network), day),
 });
+
+/**
+ * Every minute, what is done with the day that is over: the checks are counted, the passes written down, then who gives enough, which reads both. Late in a day all three
+ * fall into one minute; each does its part before it first waits, so they only have to begin in this order.
+ */
+export async function dayOverTick(network: string, pay: Closing, gives: GivesDeps, now = Date.now()): Promise<void> {
+  await Promise.all([
+    dayChecksTick(network, now).catch(e => console.error('[Relay] the drawn checks are not persisted:', e)),
+    dayPayTick(network, { ...pay, now }).catch(e => console.error(`[Pay] ${network}: this step failed, tried again in a minute:`, e)),
+    givesTick(network, gives, now).then(said => { if (said) console.log(said); }).catch(e => console.error(`[Gives] ${network}: what people give is not persisted:`, e)),
+  ]);
+}

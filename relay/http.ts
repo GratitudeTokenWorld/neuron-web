@@ -160,7 +160,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext, server: Server = cr
       else if (req.method === 'GET' && req.url?.startsWith('/day?')) handleDay(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/day-first?')) handleDayFirst(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/seats?')) handleSeats(req, res, ctx.attester);
-      else if (req.method === 'POST' && req.url === '/check-result') await handleCheckResult(req, res);
+      else if (req.method === 'POST' && req.url === '/check-result') await handleCheckResult(req, res, ctx.attester.pub);
       else if (req.method === 'POST' && req.url === '/lines') await handleLines(req, res, archiveOf);
       else if (req.method === 'POST' && req.url === '/shelf') await handleShelf(req, res, archiveOf);
       else if (req.method === 'POST' && req.url?.startsWith('/own-')) await handleOwnCheck(req, res, ctx.attester, n => humansOn(n, dayOf(Date.now())) < DRAWN_FROM);

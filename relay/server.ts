@@ -74,10 +74,10 @@ import { loadSendOutcomes, reconcileTentative, saveSendOutcomes } from './send-o
 import { loadSubCuts, saveSubCuts } from './sub-cuts.js';
 import { loadUnseen, saveUnseen, sweepUnseen } from './unseen-locks.js';
 import { loadUbiPot, saveUbiPot, potEventsOf } from './ubi-pot.js';
-import { dayChecksTick, loadDayChecks, saveDayChecks } from './day-checks.js';
-import { closeDayPay, dayPayTick, loadDayPay, MAX_ANSWER, setOwnKey } from './day-pay.js';
-import { closingOf, givesDepsOf } from './day-pay-archive.js';
-import { givesTick, loadGives, saveGives } from './gives.js';
+import { loadDayChecks, saveDayChecks } from './day-checks.js';
+import { closeDayPay, loadDayPay, MAX_ANSWER, setOwnKey } from './day-pay.js';
+import { closingOf, dayOverTick, givesDepsOf } from './day-pay-archive.js';
+import { loadGives, saveGives } from './gives.js';
 import { loadVotes, saveVotes, votesTick } from './votes.js';
 import { labelsTick, loadLabels, saveLabels } from './labels.js';
 import { labelDepsOf } from './label-archive.js';
@@ -182,10 +182,7 @@ async function main() {
           .then(said => { if (said) console.log(said); }).catch(e => console.error(`[Humans] ${network}: the log of judged accounts is not persisted:`, e));
         votesTick(network, voteDepsOf(attester)(network)).then(said => said.forEach(s => console.log(s))).catch(e => console.error(`[Vote] ${network}: what people signed is not persisted:`, e));
         labelsTick(network, labelDepsOf(attester)(network)).then(said => { if (said) console.log(said); }).catch(e => console.error(`[Labels] ${network}: what people said is not persisted:`, e));
-        dayChecksTick(network).catch(e => console.error('[Relay] the drawn checks are not persisted:', e));
-        // After the count, which it reads: late in a day both may run in this minute.
-        givesTick(network, givesDepsOf(network)).then(said => { if (said) console.log(said); }).catch(e => console.error(`[Gives] ${network}: what people give is not persisted:`, e));
-        dayPayTick(network, closingOf(network, attester, path => askPeers(path, MAX_ANSWER))).catch(e => console.error(`[Pay] ${network}: this step failed, tried again in a minute:`, e));
+        void dayOverTick(network, closingOf(network, attester, path => askPeers(path, MAX_ANSWER)), givesDepsOf(network));
       }
       saveAttendance().catch(e => console.error('[Relay] who was heard is not persisted:', e));
     }, Math.min(60_000, STORAGE_EPOCH_MS / 48)).unref?.();
