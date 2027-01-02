@@ -2751,7 +2751,7 @@ interface PublishedFile extends OwnFile {
 }
 
 interface PublishEstimate {
-  /** Is there room for it on at least two devices now? If not, `warning` says what is missing. */
+  /** Is there room for it on at least two devices now? If not, `warning` says what is missing. With room, a warning says that the account cannot pay for keeping it. */
   canPlace: boolean;
   /** True: publishing it now would throw NO_PROVIDERS, for space is short in the network; `warning` says what helps. */
   refused?: true;

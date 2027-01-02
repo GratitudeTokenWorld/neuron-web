@@ -170,9 +170,9 @@ export function wireStoreContent(): void {
       const isEncrypted = visibility === 'private';
 
       // D6: warn if the network lacks enough free capacity for 2-node redundancy
-      const { canPlace, refused, warning: noRoom } = api.estimatePublish(data.length, pub);
+      const { refused, warning: noRoom } = api.estimatePublish(data.length, pub);
       if (refused) { toast(noRoom!, 'error'); addLog(noRoom!, 'warn'); return; }
-      if (!canPlace && noRoom) {
+      if (noRoom) {
         addLog(noRoom, 'warn');
         toast(noRoom, 'info');
       }

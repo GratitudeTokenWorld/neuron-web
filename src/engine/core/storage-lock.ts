@@ -93,8 +93,8 @@ export function lockPlan(s: StorageLock, day: number, spendable: bigint, mine = 
   // Keeps what is reserved while it fits and is not far too much, as it is once the files went over to slices; no room when there is not even a period to pay for it.
   let reserved = short || s.lock.bytes > 1.5 * roomy ? roomy : s.lock.bytes;
   if (funds < BigInt(PERIOD_DAYS) * dayFee(reserved)) reserved = s.stored;
-  // More than is stored can be reserved with a period's fee only (escrow.ts `lockError`).
-  if (s.extra && short && funds < BigInt(PERIOD_DAYS) * dayFee(reserved)) return undefined;
+  // More than is stored can be reserved with a period's fee only (escrow.ts `lockError`). Without it, what was paid for so far still is.
+  if (s.extra && short && funds < BigInt(PERIOD_DAYS) * dayFee(reserved)) return lockPlan({ lock: s.lock, stored: s.stored - s.extra, ...(s.overSince === undefined ? {} : { overSince: s.overSince }) }, day, spendable, mine);
   const fee = dayFee(reserved), days = funds / fee;
   if (days < 1n) return undefined;
   const target = fee * (days < BigInt(LOCK_DAYS) ? days : BigInt(LOCK_DAYS));

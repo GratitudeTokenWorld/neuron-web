@@ -1,5 +1,6 @@
 /** What this relay's archive says to the daily pay (day-pay.ts): whose device a key is, what a storer has reserved, what its lock pays for a day. */
 import { closedOn, paidOn, paysFor } from '../src/engine/content/escrow.js';
+import { GIVES_GB } from '../src/engine/content/gives.js';
 import { GB_BYTES } from '../src/engine/content/storage-price.js';
 import type { Storer } from '../src/engine/content/day-pay.js';
 import type { Hex } from '../src/engine/core/hash.js';
@@ -23,7 +24,7 @@ export const archiveOf = (network: string): Archive => ({
   freeDay: (holder, day) => { const number = numberOf(network, day); return number === undefined ? undefined : isFreeDay(number, holder); },
   collected: person => anchorBefore(cosignerLedger(network as Network).getAccountChain(person), Infinity)?.paidThrough,
   reservedOn: (owner, day) => { const l = lockOn(cosignerLedger(network as Network).getAccountChain(owner), day); return l ? paysFor(l, day) : 0; },
-  lessFrom: (person, offersNow) => lessFrom(network, person, offersNow),
+  lessFrom: person => lessFrom(network, person, (offeredNow(network).get(person) ?? 0) >= GIVES_GB * GB_BYTES),
   offeredBy: holder => (cosignerLedger(network as Network).storageProviders.get(holder)?.capacityGB ?? 0) * GB_BYTES,
   // From the last checkpoint alone: what `storageLockOf` works out besides reads every block since for each of them.
   reservedOf: owner => { const a = anchorBefore(cosignerLedger(network as Network).getAccountChain(owner), Infinity); return a ? paysFor(a.lock, dayOf(Date.now())) : 0; },
@@ -42,6 +43,17 @@ export function storersOn(network: string, day: number): Storer[] {
     if (fee > 0n) out.push({ owner: pub, person: person!, fee, reserved: lock!.bytes });
   }
   return out;
+}
+
+/** What each person offers on all devices together, worked out at most once a minute: it reads every offer there is. */
+const offered = new Map<string, { at: number; of: ReadonlyMap<Hex, number> }>();
+function offeredNow(network: string, now = Date.now()): ReadonlyMap<Hex, number> {
+  const had = offered.get(network);
+  if (had && now - had.at < 60_000 && now >= had.at) return had.of;
+  const of = new Map<Hex, number>();
+  for (const { person, bytes } of givesDepsOf(network).offers(dayOf(now))) of.set(person, (of.get(person) ?? 0) + bytes);
+  offered.set(network, { at: now, of });
+  return of;
 }
 
 export const givesDepsOf = (network: string): GivesDeps => ({

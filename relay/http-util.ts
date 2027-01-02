@@ -9,13 +9,13 @@ import type { IncomingMessage } from 'http';
 /** Bodies past this are refused (and the rest dropped unread). */
 export const MAX_JSON_BODY = 65536;
 
-export async function readJsonBody(req: Pick<IncomingMessage, 'on'>): Promise<unknown> {
+export async function readJsonBody(req: Pick<IncomingMessage, 'on'>, max = MAX_JSON_BODY): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', chunk => {
-      if (body.length > MAX_JSON_BODY) return;   // already refused — stop buffering
+      if (body.length > max) return;   // already refused — stop buffering
       body += chunk;
-      if (body.length > MAX_JSON_BODY) {
+      if (body.length > max) {
         // The guard above drops the rest unread (rejecting alone kept buffering it).
         reject(new Error('Request too large'));
       }

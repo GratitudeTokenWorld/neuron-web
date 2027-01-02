@@ -5,7 +5,7 @@
 import { dayOf } from '../src/engine/content/checker-draw.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { GB_BYTES } from '../src/engine/content/storage-price.js';
-import { givesEnough, GIVES_GB, NEW_DAYS, NOTICE_DAYS, SHORT_DAYS } from '../src/engine/content/gives.js';
+import { givesEnough, GIVES_GB, NEW_DAYS, NOTICE_AGAIN_DAYS, NOTICE_DAYS, SHORT_DAYS } from '../src/engine/content/gives.js';
 import type { Hex } from '../src/engine/core/hash.js';
 import { GIVES_FILE } from './config.js';
 import { forgetNetwork } from './network-keys.js';
@@ -13,7 +13,7 @@ import { durableSaver, readStored } from './persist.js';
 
 /** Of the days short, those before this many are forgotten. */
 const OF_DAYS = 30;
-/** So many good days in a row, and it is as if nothing had been. */
+/** So many good days in a row, and fewer than SHORT_DAYS short of the last 30, and the notice is taken back. */
 const GOOD_DAYS = 7;
 /** A person is remembered this long after they last offered enough, or an offer taken back and made anew would bring new days of grace each time. */
 const KEPT_DAYS = 400;
@@ -22,8 +22,10 @@ const MAX_PEOPLE = 20_000;
 /** A day is counted once its statements are in (day-pay.ts). */
 const COUNT_AFTER_MS = STORAGE_EPOCH_MS / 12;
 
-/** Of a person who offers, or offered, {@link GIVES_GB}. `told`: the day from which the notice runs. */
-export interface Giver { first: number; last: number; short: number[]; told?: number }
+/** Of a person who offers, or offered, {@link GIVES_GB}. `told`: the day from which the notice runs. `before`: an earlier one was taken back. */
+export interface Giver { first: number; last: number; short: number[]; told?: number; before?: true }
+/** The day from which less is free. */
+const endsOn = (g: Giver): number => (g.told === undefined ? Infinity : g.told + (g.before ? NOTICE_AGAIN_DAYS : NOTICE_DAYS));
 interface Net { people: Map<Hex, Giver>; /** The last day counted. */ through?: number }
 const nets = new Map<string, Net>();
 const netOf = (network: string): Net => { let n = nets.get(network); if (!n) nets.set(network, n = { people: new Map() }); return n; };
@@ -68,10 +70,10 @@ function count(n: Net, day: number, t: GivesDeps): string | undefined {
     const isLiar = lied.has(person), isShort = !o || isLiar || (!deaf && day - g.first >= NEW_DAYS && !givesEnough(gb));
     g.short = [...g.short.filter(d => d > day - OF_DAYS), ...(isShort ? [day] : [])];
     // Who takes the offer back has chosen it, and a lie is proven: the notice begins at once.
-    if (g.told !== undefined && !g.short.some(d => d > day - GOOD_DAYS)) { delete g.told; g.short = []; }
+    if (g.told !== undefined && g.short.length < SHORT_DAYS && !g.short.some(d => d > day - GOOD_DAYS)) { delete g.told; g.before = true; }
     else if (!o || isLiar || g.short.length >= SHORT_DAYS) g.told ??= day;
     if (o && isShort) today++;
-    if (g.told !== undefined) { told++; if (day - g.told >= NOTICE_DAYS) lost++; }
+    if (g.told !== undefined) { told++; if (day >= endsOn(g)) lost++; }
   }
   kept.sort((a, b) => a - b);
   const at = (part: number): string => (kept[Math.min(kept.length - 1, Math.floor(part * kept.length))] ?? 0).toFixed(1);
@@ -79,16 +81,25 @@ function count(n: Net, day: number, t: GivesDeps): string | undefined {
     + `${full === undefined ? 'too few people to say how full it is' : `the middle one is ${Math.round(100 * full)} % full`}; too little that day: ${today}; told: ${told}; notice over, 100 MB free and not 1 GB: ${lost}`;
 }
 
-/** Of these people, who has only the small free part on `day` by this relay's own count: who offers too little and never offered more, and whose notice is over. */
+/**
+ * Of these people, who has only the small free part on `day` by this relay's own count: who offers too little and never offered more, and whose notice is over.
+ * One that is spared for an offer not counted yet is written down: an offer made for the hour in which this is asked, and taken back, would else be nobody's.
+ */
 export function smallOf(network: string, people: Iterable<Hex>, offers: GivesDeps['offers'], day: number): Hex[] {
   const n = netOf(network), offered = new Map<Hex, number>();
   for (const { person, bytes } of offers(day)) offered.set(person, (offered.get(person) ?? 0) + bytes);
-  return [...people].filter(p => { const g = n.people.get(p); return g ? g.told !== undefined && day - g.told >= NOTICE_DAYS : (offered.get(p) ?? 0) < GIVES_GB * GB_BYTES; });
+  return [...people].filter((p) => {
+    const g = n.people.get(p);
+    if (g) return day >= endsOn(g);
+    if ((offered.get(p) ?? 0) < GIVES_GB * GB_BYTES) return true;
+    if (n.people.size < MAX_PEOPLE) { n.people.set(p, { first: day, last: day, short: [] }); saver.mark(); }
+    return false;
+  });
 }
 /** What a person's app is told: the day from which less is free, 0 for one that never offered enough. Undefined: none, or nothing was counted here yet. */
 export function lessFrom(network: string, person: Hex, offersNow: boolean): number | undefined {
   const n = nets.get(network), g = n?.people.get(person);
-  return g ? (g.told === undefined ? undefined : g.told + NOTICE_DAYS) : n?.through === undefined || offersNow ? undefined : 0;
+  return g ? (g.told === undefined ? undefined : endsOn(g)) : n?.through === undefined || offersNow ? undefined : 0;
 }
 
 /** For tests. */

@@ -56,6 +56,7 @@ import {
 import { coveredUntil, lockLeft, storageLockOf, whenFree, type LockWish } from '../engine/core/storage-lock.js';
 import { raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
+import { paysFor } from '../engine/content/escrow.js';
 import { anchorStateHash, anchorStateOf, encodeAnchorState } from '../engine/core/anchor-state.js';
 import { buildCheckpointStart, earlierBlockError, verifyCheckpointStart, type CheckpointStart, type EarlierBlock } from './engine/checkpoint-start.js';
 import { heldTokens, mintsItsToken, tokensRoot } from '../engine/core/nft.js';
@@ -674,6 +675,8 @@ export class EngineLedger extends EventEmitter {
     storedBytes: number; freeBytes: number; chargeableBytes: number;
     milliPerGBPeriod: number; periodMs: number; reservedBytes: number; lockedMilli: bigint;
     coveredUntil: number | null; lapsed: boolean;
+    /** What is still kept in full once lapsed: what is free, and what the lock pays for. */
+    stillKeptBytes: number;
   } | null {
     const s = storageLockOf(this.getAccountChain(pub)), free = this.freeBytesOf(pub);
     if (!s) return null;
@@ -681,6 +684,7 @@ export class EngineLedger extends EventEmitter {
     return {
       storedBytes: stored, freeBytes: free, chargeableBytes: chargeableBytes(stored, free),
       milliPerGBPeriod: STORAGE_CHARGE_MILLI_PER_GB_PERIOD, periodMs: storageChargePeriodMs(),
+      stillKeptBytes: free + (this.equivocated.has(pub) ? 0 : Math.max(0, paysFor(s.lock, dayOf(now)) - FREE_TIER_BYTES)),
       reservedBytes: s.lock.bytes > FREE_TIER_BYTES ? s.lock.bytes - FREE_TIER_BYTES + free : s.lock.bytes, lockedMilli: lockLeft(s.lock, dayOf(now)), coveredUntil: until, lapsed: until !== null && now >= until,
     };
   }

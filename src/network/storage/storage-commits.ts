@@ -198,7 +198,7 @@ export class StorageCommits {
   /**
    * Custody follows coverage: may the owner's repair loop keep `cid` at its
    * full replica target? Yes while its account's balance pays for what it
-   * committed; once lapsed, only for files in the free prefix (oldest first).
+   * committed; once lapsed, only for the oldest files, as far as what is free and what its lock still pays for go.
    * An uncovered file is not deleted — holders keep it as an uncounted spare —
    * it is just no longer repaired. Unknown accounts and CIDs outside the record
    * are covered only while the account is not lapsed.
@@ -206,7 +206,7 @@ export class StorageCommits {
   isCovered(ownerPub: string, cid: string, now = Date.now()): boolean {
     const status = this.deps.ledger.storageStatus(ownerPub, now);
     if (!status?.lapsed) return true;
-    return coveredFiles(priorityOrder(this.deps.filesOf(ownerPub)), true, status.freeBytes).has(cid);
+    return coveredFiles(priorityOrder(this.deps.filesOf(ownerPub)), true, status.stillKeptBytes).has(cid);
   }
 
   /** Bytes others keep of what is in `pub`'s local record (what its next commit declares). */

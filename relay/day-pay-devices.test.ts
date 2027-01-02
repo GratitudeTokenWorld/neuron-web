@@ -19,7 +19,7 @@ import type { SignedPresence } from '../src/engine/content/presence';
 import type { HeldLine } from '../src/engine/content/day-pay';
 import { lineAskPayload, type LineAsk } from '../src/network/storage/line-book';
 import { blocksByLists } from '../src/network/storage/slice-files';
-import { OwnerLines, OwnPieces, planLines, type OwnerLinesDeps } from '../src/network/storage/owner-lines';
+import { OwnerLines, OwnPieces, planLines, Takes, type OwnerLinesDeps } from '../src/network/storage/owner-lines';
 import type { Room, RoomDeps } from '../src/network/storage/room';
 import type { PayRelays } from '../src/network/storage/pay-relays';
 import { fileBlocks } from '../src/network/smoke/pieces';
@@ -477,6 +477,16 @@ describe('whom a device believes', () => {
     expect(await list(q(other!))).toEqual([]);
     expect(await list(q(w.owner))).toEqual([w.root]);
   }, 120_000);
+});
+
+describe('a message to the relays', () => {
+  it('has only the lines every one of them takes: two accounts that each came first at another relay both get what fits, and nothing is taken away', () => {
+    const l = (holder: string, bytes: number, stands = bytes) => ({ holder, part: 'p', number: 1, filesRoot: '', bytes, stands }), x = (holder: string, bytes: number) => ({ holder, filesRoot: '', bytes });
+    const mine = [l('a', 3), l('b', 4)], t = new Takes([{ lines: mine, list: 10 }, { lines: [], list: 6 }]);
+    expect([t.take('p', x('a', 3)), t.take('p', x('b', 4)), t.take('p', x('c', 3)), t.take('p', x('b', 0))]).toEqual([true, false, true, true]);
+    const over = new Takes([{ lines: [l('a', 3), l('b', 0, 5)], list: 4 }]);                       // one the relay ended, which still counts
+    expect([over.take('p', x('b', 1)), over.take('p', x('a', 3)), over.take('p', x('a', 2))]).toEqual([false, true, true]);
+  });
 });
 
 describe('who is on the lines', () => {

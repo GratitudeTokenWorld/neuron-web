@@ -218,7 +218,7 @@ describe('payHtml — what was earned by keeping files', () => {
 describe('myStorageHtml — your storage (D2)', () => {
   const GiB = 1024 ** 3;
   const base = {
-    username: 'alice', storedBytes: 11 * GiB, localStoredBytes: 11 * GiB, freeBytes: GiB, chargeableBytes: 10 * GiB,
+    username: 'alice', storedBytes: 11 * GiB, localStoredBytes: 11 * GiB, freeBytes: GiB, stillKeptBytes: GiB, chargeableBytes: 10 * GiB,
     milliPerGBPeriod: 10_000, periodMs: 30 * 24 * 3600_000, lockedMilli: 1234n, reservedBytes: 0,
     coveredUntil: Date.UTC(2100, 0, 1), lapsed: false, uncoveredFiles: 0,
   };

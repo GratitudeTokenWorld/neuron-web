@@ -256,6 +256,8 @@ export interface MyStorageView {
   /** The same by this device's own record: more only until the commit lands; less also after files went over to slices, until the next commit. */
   localStoredBytes: number;
   freeBytes: number;
+  /** Kept in full once lapsed. */
+  stillKeptBytes: number;
   chargeableBytes: number;
   milliPerGBPeriod: number;
   periodMs: number;
@@ -329,7 +331,7 @@ export function myStorageHtml(v: MyStorageView): string {
     ? '<span style="color:var(--success)">Within what is free — never charged</span>'
     : v.lapsed
       ? `<span style="color:var(--danger)">Lapsed since ${escHtml(new Date(v.coveredUntil).toLocaleString())}</span>: `
-        + `only your oldest uploads, up to ${fmtStoredBytes(v.freeBytes)} kept, stay at full redundancy; `
+        + `only your oldest uploads, up to ${fmtStoredBytes(v.stillKeptBytes)} kept, stay at full redundancy; `
         + `${v.uncoveredFiles} file(s) are no longer repaired — holders keep them as spares for now. `
         + 'Delete files or receive UNIT to restore. Nothing is owed for the lapsed time, and you can still send and receive.'
       : `<span style="color:var(--success)">Paid until ${escHtml(new Date(v.coveredUntil).toLocaleString())}</span>`;

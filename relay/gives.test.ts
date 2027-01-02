@@ -40,10 +40,10 @@ describe('who loses the free gigabyte', () => {
     expect(line).toContain('the middle one is 1 % full; too little that day: 2; told: 2; notice over, 100 MB free and not 1 GB: 0');
     const later = await days(D + 50, D + 110, { offers, shown });
     expect([later.at(-2)!.endsWith(': 0'), later.at(-1)!.endsWith(': 2')]).toEqual([true, true]);
-    // Seven good days, and it is as if nothing had been.
-    await days(D + 110, D + 116, { offers, shown: { half: 10, good: 10 } });
+    // Seven good days in a row, and under twenty short of the last thirty.
+    await days(D + 110, D + 120, { offers, shown: { half: 10, good: 10 } });
     expect(told('half')).toBe(D + 49);
-    await days(D + 116, D + 117, { offers, shown: { half: 10, good: 10 } });
+    await days(D + 120, D + 121, { offers, shown: { half: 10, good: 10 } });
     expect([told('half'), told('empty')]).toEqual([undefined, D + 49]);
   });
 
@@ -64,9 +64,9 @@ describe('who loses the free gigabyte', () => {
     await days(D, D + 1, { offers, shown, lied: ['a'] });
     expect([told('a'), told('b')]).toEqual([D, undefined]);
     await days(D + 1, D + 31, { offers, shown, lied: ['a'] });
-    await days(D + 31, D + 37, { offers, shown });
+    await days(D + 31, D + 41, { offers, shown });
     expect(told('a')).toBe(D);
-    await days(D + 37, D + 38, { offers, shown });
+    await days(D + 41, D + 42, { offers, shown });
     expect(told('a')).toBeUndefined();
   });
 
@@ -77,7 +77,7 @@ describe('who loses the free gigabyte', () => {
     await days(D + 41, D + 47, { offers: { a: 20, b: 20 }, shown: { a: 11, b: 11 } });
     expect(told('a')).toBe(D + 40);
     await days(D + 47, D + 48, { offers: { a: 20, b: 20 }, shown: { a: 11, b: 11 } });
-    expect(giverOf(N, 'a')).toMatchObject({ first: D, short: [] });
+    expect(giverOf(N, 'a')).toMatchObject({ first: D, short: [D + 40] });
     expect(told('a')).toBeUndefined();
   });
 
@@ -89,6 +89,26 @@ describe('who loses the free gigabyte', () => {
     expect(['a', 'b', 'c', 'none'].map(p => lessFrom(N, p, false))).toEqual([undefined, 0, D + 109, 0]);
     expect(lessFrom(N, 'none', true)).toBeUndefined();                                        // it has just offered: counted tonight
     expect([small(D + 108), small(D + 109)]).toEqual([['b', 'none'], ['b', 'c', 'none']]);
+  });
+
+  it('an offer made for the hour of the statements and taken back is counted: one notice, and never again', async () => {
+    const none = { offers: { b: 20 }, shown: { b: 11 } }, named: number[] = [];
+    for (let d = D; d < D + 200; d++) {
+      const hour = { ...none, offers: { b: 20, ...(d % 7 === 0 ? { m: 20 } : {}) } };
+      if (smallOf(N, ['m'], deps(hour).offers, d).length) named.push(d);
+      await givesTick(N, deps(none), after(d));
+    }
+    expect([named.at(-1), named.length >= 130, named.filter(d => d >= D + 70).length]).toEqual([D + 199, true, 130]);
+  });
+
+  it('a week of space shown every few months is not enough: after the first notice the next is two weeks', async () => {
+    const offers = { m: 20, b: 20 };
+    let less = 0;
+    for (let d = D; d < D + 600; d++) {
+      await givesTick(N, deps({ offers, shown: { b: 11, ...((d - D) % 60 >= 49 ? { m: 11 } : {}) } }), after(d));   // eleven days of sixty
+      less += smallOf(N, ['m'], deps({ offers }).offers, d).length;
+    }
+    expect(less).toBeGreaterThan(200);                                                        // none at all when a week wiped everything
   });
 
   it('outlives a restart, and is forgotten 400 days after the last offer', async () => {

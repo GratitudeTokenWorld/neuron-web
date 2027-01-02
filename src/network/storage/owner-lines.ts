@@ -36,8 +36,6 @@ export interface OwnerLinesDeps {
   network: () => string;
   /** The accounts whose keys are here, as key pairs of the engine. */
   owners: () => Array<{ pub: string; priv: string }>;
-  /** Bytes of this account the relays list (relay/day-pay.ts `mayHave`): what its lock pays for and what is free for it, less while they take no more. A message over that is refused whole, lost copies made again included. */
-  mayList: (owner: string) => number;
   deviceId: () => string;
   /** Is this file in the account's record, whichever of its devices placed it? */
   isOwn: (owner: string, cid: string) => boolean;
@@ -58,8 +56,8 @@ export interface OwnerLinesDeps {
   addrOf: (pub: string) => string | undefined;
   findAddresses: (pubs: string[]) => Promise<unknown>;
   sign: (payload: string, owner: string) => string;
-  /** The lines each referee has from this owner; undefined when one did not answer. */
-  given: (owner: string) => Promise<GivenLine[][] | undefined>;
+  /** The lines each referee has from this owner, and the bytes it would have on them at most (`MyPay.list`); undefined when one did not answer. */
+  given: (owner: string) => Promise<Array<{ lines: GivenLine[]; list: number }> | undefined>;
   /** What each referee says; undefined: no answer. */
   post: (p: LinesPost) => Promise<Array<string | undefined>>;
 }
@@ -114,6 +112,25 @@ class Given {
   stands(): Map<string, number> { return new Map([...new Set(this.at.flatMap(m => [...m.keys()]))].map(h => [h, Math.max(...this.all(h).map(l => l.stands))])); }
 }
 
+/**
+ * What each relay would take of an owner's lines (relay/day-pay.ts `acceptLines`), or it refuses the whole message. They may have different lines of this person, when two accounts each came first at
+ * another one: then both give what all take, and nothing is taken away on one relay's word.
+ */
+interface AtOne { list: number; sum: number; lines: Map<string, { bytes: number; stands: number }> }
+export class Takes {
+  private readonly at: AtOne[];
+  constructor(answers: ReadonlyArray<{ lines: readonly GivenLine[]; list: number }>) {
+    this.at = answers.map(a => ({ list: a.list, sum: a.lines.reduce((s, l) => s + l.stands, 0), lines: new Map(a.lines.map(l => [`${l.holder} ${l.part}`, { bytes: l.bytes, stands: l.stands }])) }));
+  }
+  /** Noted as given if so. */
+  take(part: string, { holder, bytes }: Line): boolean {
+    const key = `${holder} ${part}`, more = (r: AtOne): number => Math.max(0, bytes - (r.lines.get(key)?.stands ?? 0));
+    if (!this.at.every(r => bytes <= (r.lines.get(key)?.bytes ?? 0) || r.sum + more(r) <= r.list)) return false;
+    for (const r of this.at) { const stands = Math.max(bytes, r.lines.get(key)?.stands ?? 0); r.sum += more(r); r.lines.set(key, { bytes, stands }); }
+    return true;
+  }
+}
+
 /** The files of the first part, whose kept bytes fit what everybody has free, by the copies they are meant to have; and the rest (day-pay.ts `restOf`). */
 export function splitFiles<F extends { file: PaidFile; bytes: number }>(files: readonly F[]): [F[], F[]] {
   let sum = 0;
@@ -140,9 +157,9 @@ export class OwnerLines {
 
   private async forOwner(owner: { pub: string; priv: string }, now: number): Promise<number> {
     const { deps } = this, part = partOf(owner.pub, deps.deviceId());
-    const answers = await deps.given(owner.pub);
-    if (!answers?.length) return 0;
-    const may = deps.mayList(owner.pub);   // after the answers: they may say that less is taken now
+    const said = await deps.given(owner.pub);
+    if (!said?.length) return 0;
+    const answers = said.map(a => a.lines), may = Math.min(...said.map(a => a.list)), takes = new Takes(said);
     const inPart = (p: string) => new Given(answers.map(a => new Map(a.filter(l => l.part === p).map(l => [l.holder, l]))));
     const parts = [part, restOf(part)], others = [...new Set(answers.flat().filter(l => !parts.includes(l.part) && l.stands > 0).map(l => l.part))];
     const sum = (m: ReadonlyMap<string, number>): number => [...m.values()].reduce((s, b) => s + b, 0), given = parts.map(inPart), taken = others.reduce((n, p) => n + sum(inPart(p).stands()), 0);
@@ -161,19 +178,19 @@ export class OwnerLines {
       if (bytes > 0) sized.push({ file, bytes });
     }
     const many = [...given, ...others.map(inPart)].reduce((k, g) => k + g.holders().length, 0);
-    let n = 0, first = sum(given[0]!.stands());
+    let n = 0, first = 0;
     for (const [i, files] of splitFiles(sized).entries()) {
-      const r = await this.forPart(owner, parts[i]!, given[i]!, files, { room: may - taken - (i === 0 ? sum(given[1]!.stands()) : first), blocks, unsure, any: sized.length > 0, many, now });
+      const r = await this.forPart(owner, parts[i]!, given[i]!, files, { room: may - taken - (i === 0 ? sum(given[1]!.stands()) : first), takes, blocks, unsure, any: sized.length > 0, many, now });
       n += r.n;
       first = r.stands;
     }
-    for (const p of others) n += await this.afterDeletion(owner, p, inPart(p), now);
+    for (const p of others) n += await this.afterDeletion(owner, p, inPart(p), now, takes);
     return n;
   }
 
   private async forPart(
     owner: { pub: string; priv: string }, part: string, own: Given, sized: ReadonlyArray<{ file: PaidFile; bytes: number }>,
-    { room, blocks, unsure, any, many, now }: { room: number; blocks: ReadonlyMap<string, PieceBlock[]>; unsure: ReadonlySet<string>; any: boolean; many: number; now: number },
+    { room, takes, blocks, unsure, any, many, now }: { room: number; takes: Takes; blocks: ReadonlyMap<string, PieceBlock[]>; unsure: ReadonlySet<string>; any: boolean; many: number; now: number },
   ): Promise<{ n: number; /** What it takes up at the relays from now on. */ stands: number }> {
     const { deps } = this, me = deps.personOf(owner.pub), lined = (h: string) => own.has(h), stood = own.stands();
     const plan = planLines(sized, room, { lined, live: h => deps.isLive(h) && !deps.goneSoon(h), paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } }, stood, h => own.last(h)?.bytes ?? 0);
@@ -190,7 +207,7 @@ export class OwnerLines {
       return !!had && had.bytes > 0 && had.number > soon && size(holder, files) > had.bytes && (!kept || [...kept].every(c => cids.has(c)));
     };
     for (const [holder, files] of plan) if (!unsure.has(holder) && !waits(holder, files)) await this.add(lines, owner, part, holder, files, blocks, own);
-    const n = await this.give(owner.pub, part, lines, Math.max(now, own.newest() + 1));
+    const n = await this.give(owner.pub, part, lines, Math.max(now, own.newest() + 1), takes);
     return { n, stands: [...new Set([...stood.keys(), ...plan.keys()])].reduce((s, h) => s + Math.max(stood.get(h) ?? 0, size(h, plan.get(h) ?? [])), 0) };
   }
 
@@ -198,7 +215,7 @@ export class OwnerLines {
    * A file placed by another device of this account was deleted here or there, and that device has not come back: its holders' lines say more than they
    * have, and would pay nothing for all the rest. They tell what is left, and this device signs for it in that one's place.
    */
-  private async afterDeletion(owner: { pub: string; priv: string }, part: string, given: Given, now: number): Promise<number> {
+  private async afterDeletion(owner: { pub: string; priv: string }, part: string, given: Given, now: number, takes: Takes): Promise<number> {
     const { deps } = this, at = deps.lastWithdrawal(), lines: Line[] = [];
     if (now - at < OTHERS_PART_MS()) return 0;
     for (const holder of given.holders()) {
@@ -222,7 +239,7 @@ export class OwnerLines {
         this.lookedAt.set(key, at);
       } catch (e) { console.log(`[StorageManager] ${holder.slice(0, 12)}… does not say what is left of another device's files: ${e instanceof Error ? e.message : String(e)}`); }
     }
-    return this.give(owner.pub, part, lines, Math.max(now, given.newest() + 1));
+    return this.give(owner.pub, part, lines, Math.max(now, given.newest() + 1), takes);
   }
 
   /** What a holder has of files in slices that another device placed, by the lists this account signed: its word alone could name slices of anything. One without such a list goes off the line. */
@@ -278,10 +295,10 @@ export class OwnerLines {
     return same(line) || (line.bytes === 0 && !had) ? undefined : line;
   }
 
-  private async give(owner: string, part: string, lines: Line[], number: number): Promise<number> {
+  private async give(owner: string, part: string, all: Line[], number: number, takes: Takes): Promise<number> {
     const { deps } = this;
     // What makes room goes first.
-    lines.sort((a, b) => a.bytes - b.bytes);
+    const lines = all.sort((a, b) => a.bytes - b.bytes).filter(l => takes.take(part, l));
     for (let i = 0; i < lines.length; i += MAX_LINES) {
       const post = signLines({ network: deps.network(), owner, part, number, lines: lines.slice(i, i + MAX_LINES) }, p => deps.sign(p, owner));
       const said = await deps.post(post);

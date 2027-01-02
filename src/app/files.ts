@@ -47,7 +47,7 @@ export interface PublishedFile extends OwnFile {
 }
 
 export interface PublishEstimate {
-  /** Is there room for it on at least two devices now? If not, `warning` says what is missing. */
+  /** Is there room for it on at least two devices now? If not, `warning` says what is missing. With room, a warning says that the account cannot pay for keeping it. */
   canPlace: boolean;
   /** True: publishing it now would throw NO_PROVIDERS, for space is short in the network; `warning` says what helps. */
   refused?: true;
@@ -110,9 +110,12 @@ export class Files {
     const { ledger, storage } = this.node, account = storage.storageAccount(owner), now = account?.localStoredBytes ?? 0, then = now + storage.keptOfNew(size), { feasible, warning } = ledger.checkPublishFeasibility(storage.shareOfNew(size)), why = storage.noRoomFor(owner, size);
     // What is free for it may be less than what the chain takes no fee for (core/storage-lock.ts `whenFree`).
     const free = ledger.freeBytesOf(owner, true), fee = (kept: number): bigint => dayFee(kept > free ? kept + FREE_TIER_BYTES - free : 0);
+    const burnedNow = raiseFee(Math.max(now, account?.storedBytes ?? 0), then), period = BigInt(PERIOD_DAYS) * fee(then), has = BigInt(ledger.getAccountBalance(owner)) + (account?.lockedMilli ?? 0n) - burnedNow;
+    // A lock of more than is stored needs a period's fee (escrow.ts `lockError`).
+    const poor = free < FREE_TIER_BYTES && period > 0n && has < period ? `Only part of your files will be looked after: ${Number(period) / 1000} UNIT are needed for 30 days of what is not free. Offer space, or receive UNIT.` : undefined, say = warning ?? poor;
     return {
-      ...(why ? { canPlace: false, refused: true as const, warning: why } : { canPlace: feasible, ...(warning ? { warning } : {}) }),
-      burnedNow: raiseFee(Math.max(now, account?.storedBytes ?? 0), then), feePer30Days: BigInt(PERIOD_DAYS) * (fee(then) - fee(now)),
+      ...(why ? { canPlace: false, refused: true as const, warning: why } : { canPlace: feasible, ...(say ? { warning: say } : {}) }),
+      burnedNow, feePer30Days: period - BigInt(PERIOD_DAYS) * fee(now),
     };
   }
 

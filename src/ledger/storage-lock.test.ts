@@ -300,16 +300,18 @@ describe('until when it is paid, and what the owner writes', () => {
 
   it('with less free it pays for the rest by reserving more, every plan is one the rule accepts, and only the device that wrote the commit does it', () => {
     const rnd = random(11), free = FREE_TIER_BYTES / 10;
-    let asked = 0;
+    let asked = 0, poor = 0;
     for (let i = 0; i < 400; i++) {
       const s = { lock: { locked: BigInt(rnd(400_000)), bytes: rnd(3) ? rnd(60) * GB : 0, day: 100 }, stored: rnd(60) * GB };
       const spend = BigInt(rnd(500_000)), day = 100 + rnd(60), plan = lockPlan(whenFree(s, free), day, spend);
       if (!plan) continue;
       asked++;
       expect(lockErrorOf(s.lock, { locked: plan.wish.locked, bytes: plan.wish.reserved, day }, spend, s.stored), JSON.stringify([s.stored, String(s.lock.locked), s.lock.bytes, day, String(spend)])).toBeNull();
-      if (s.stored > free) expect(plan.wish.reserved - FREE_TIER_BYTES).toBeGreaterThanOrEqual(s.stored - free);
+      // Without a month's fee for all of it, what was paid for before still is.
+      if (s.stored > free && plan.wish.reserved - FREE_TIER_BYTES < s.stored - free) { poor++; expect(plan).toEqual(lockPlan(s, day, spend)); }
     }
     expect(asked).toBeGreaterThan(200);
+    expect(poor).toBeGreaterThan(10);
     const s = { lock: { locked: 0n, bytes: 0, day: 100 }, stored: FREE_TIER_BYTES / 2 };
     expect([coveredUntil(s), coveredUntil(whenFree(s, free))]).toEqual([null, 0]);
     expect([lockPlan(whenFree(s, free), 100, 10n ** 9n)!.due, lockPlan(whenFree(s, free), 100, 10n ** 9n, false)!.due]).toEqual([true, false]);

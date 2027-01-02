@@ -82,8 +82,8 @@ export function shelfLines(network: string, holder: Hex, salt: string, lines: re
   })).sort((a, b) => (`${a.person}.${a.owner}` < `${b.person}.${b.owner}` ? -1 : 1));
 }
 
-/** Lines on one shelf: what fits in a request (relay/http-util.ts); a holder of more leaves the smallest off. */
-export const MAX_SHELF_LINES = 600;
+/** Lines on one shelf, some 100 bytes each in the request that brings it (relay/day-pay.ts); a holder of more leaves the smallest off. Two of a device of an owner ({@link restOf}). */
+export const MAX_SHELF_LINES = 1_200;
 export interface ShelfPost { shelf: DayShelf; salt: string; lines: Array<[owner: Hex, part: string, number: number]> }
 
 /** `holder` is taken from the post: its signature is under the root. */
@@ -122,6 +122,8 @@ export interface MyPay {
   may?: number;
   /** Bytes of this account that are listed without pay: what its person has free (gives.ts), less what the person's other accounts use of it. */
   free?: number;
+  /** Bytes of this account that may be on lines, pay and all, those given up in the last days included. What is on them may stay; a message with a line that grows past it is refused whole. */
+  list?: number;
   /** From which day on less is free, and how much, when its person does not give space enough, or does not show it (gives.ts). */
   less?: { from: number; free: number };
   pay?: { through?: number; closed: Array<[period: number, earned: string, back: string]>; open: Array<[period: number, days: number, gross: string, spent: string, back: string]> };
@@ -133,7 +135,7 @@ export function parseMyPay(raw: unknown): MyPay | undefined {
   if (!r.held.every(l => isLine(l) && isKey(l.owner) && isKey(l.person)) || !r.given.every(l => isLine(l) && isKey(l.holder) && isCount(l.stands))) return undefined;
   const row = (x: unknown, counts: number, amounts: number): boolean => Array.isArray(x) && x.length === counts + amounts && x.slice(0, counts).every(isCount) && x.slice(counts).every(a => typeof a === 'string' && AMOUNT.test(a));
   const pay = r.pay && (r.pay.through === undefined || r.pay.through === -1 || isCount(r.pay.through)) && Array.isArray(r.pay.closed) && Array.isArray(r.pay.open) && r.pay.closed.every(x => row(x, 1, 2)) && r.pay.open.every(x => row(x, 2, 3)) ? r.pay : undefined;
-  return { held: r.held, given: r.given, ...(isCount(r.since) ? { since: r.since } : {}), ...(isCount(r.may) ? { may: r.may } : {}), ...(isCount(r.free) ? { free: r.free } : {}), ...(isCount(r.less?.from) && isCount(r.less.free) ? { less: { from: r.less.from, free: r.less.free } } : {}), ...(typeof r.freeDay === 'boolean' ? { freeDay: r.freeDay } : {}), ...(pay ? { pay } : {}) };
+  return { held: r.held, given: r.given, ...(isCount(r.since) ? { since: r.since } : {}), ...(isCount(r.may) ? { may: r.may } : {}), ...(isCount(r.free) ? { free: r.free } : {}), ...(isCount(r.list) ? { list: r.list } : {}), ...(isCount(r.less?.from) && isCount(r.less.free) ? { less: { from: r.less.from, free: r.less.free } } : {}), ...(typeof r.freeDay === 'boolean' ? { freeDay: r.freeDay } : {}), ...(pay ? { pay } : {}) };
 }
 
 /** What the next checkpoint of the person's main chain collects, and the oldest period in it. */

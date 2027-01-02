@@ -77,13 +77,13 @@ import { LineBook } from './storage/line-book';
 import { nextOffer, OfferGrowth } from './storage/offer-growth';
 import { OwnCheck } from './storage/own-check';
 import { Room } from './storage/room';
-import { OwnerLines, OwnPieces, type GivenLine } from './storage/owner-lines';
+import { OwnerLines, OwnPieces } from './storage/owner-lines';
 import { PayRelays } from './storage/pay-relays';
 import { PieceNotes } from './storage/piece-notes';
 import { fileBlocks } from './smoke/pieces';
 import type { PieceBlock } from '../engine/content/line-names';
 import { paySoFar, collectUntil, readyPay, type MyPay, type ReadyPay } from '../engine/content/day-pay';
-import { paysFor, payPeriodOf } from '../engine/content/escrow';
+import { payPeriodOf } from '../engine/content/escrow';
 import { dayOf } from '../engine/content/checker-draw';
 import { anchorBefore } from '../engine/core/checkpoint';
 import { priorityOrder } from '../engine/content/publish-commitment';
@@ -118,7 +118,7 @@ import { ListedHolders, pickAcrossLists } from './storage/listed-holders';
 import { numbersIn, type HolderList } from '../engine/content/holder-list';
 import { kv } from './kv';
 import { GIVES_GB } from '../engine/content/gives';
-import { FREE_TIER_BYTES, GB_BYTES } from '../engine/content/storage-price';
+import { GB_BYTES } from '../engine/content/storage-price';
 
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
@@ -547,10 +547,6 @@ export class StorageManager extends EventEmitter {
     this.ownerLines = new OwnerLines({
       store, network: drawn.network, sign: drawn.sign,
       owners: () => [...this.localKeys.values()].map(k => engineKeysFromAppPrivate(k.priv)),
-      mayList: owner => {
-        const l = storageLockOf(this.ledger.getAccountChain(owner))?.lock, paid = Math.max(0, (l ? paysFor(l, dayOf(Date.now())) : 0) - FREE_TIER_BYTES);
-        return Math.min(paid + this.payRelays.freeOf(owner).bytes, this.payRelays.mayKeep(owner) ?? Infinity);
-      },
       deviceId: getDeviceId,
       isOwn: (owner, cid) => this.files.isOwn(cid, owner),
       inSlices: cid => this.files.inSlices(cid),
@@ -574,7 +570,7 @@ export class StorageManager extends EventEmitter {
       personOf: pub => this.proofs.humanOf(pub),
       addrOf: pub => this.addrOf(pub),
       findAddresses: pubs => this.findAddresses(pubs),
-      given: async (owner) => (await this.payRelays.mine(owner, false))?.map((p): GivenLine[] => p.given),
+      given: async (owner) => (await this.payRelays.mine(owner, false))?.map(p => ({ lines: p.given, list: p.list ?? 0 })),
       post: p => this.payRelays.lines(p),
     });
     this.dayChecker = new DayChecker({

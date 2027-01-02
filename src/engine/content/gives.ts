@@ -7,6 +7,8 @@ export const GIVES_GB = 12.5;
 export const GIVES_LEAST_GB = 10;
 /** Days a new person is not judged; of the last 30 days, how many must be short before it is told; and the days it then has before the surplus goes. */
 export const NEW_DAYS = 30, SHORT_DAYS = 20, NOTICE_DAYS = 60;
+/** The notice of one who had such a notice before: a week of space shown in every three months would else be enough. ASSUMED. */
+export const NOTICE_AGAIN_DAYS = 14;
 
 /**
  * Free for a person who does not give that, in bytes others keep: 100 MB of files in ten copies. The chain frees {@link FREE_TIER_BYTES} for every account and knows nothing of this: the relays list
