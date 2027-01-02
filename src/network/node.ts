@@ -320,7 +320,7 @@ export class NeuronNode extends EventEmitter {
     for (const ev of ['storage:registered', 'storage:deregistered']) {
       this.ledger.on(ev, (d: unknown) => this.emit(ev, d));
     }
-    for (const ev of ['storage:cached', 'storage:replaced', 'storage:deleted']) {
+    for (const ev of ['storage:cached', 'storage:deleted']) {
       this.storage.on(ev, (d: unknown) => this.emit(ev, d));
     }
 
@@ -1153,32 +1153,6 @@ export class NeuronNode extends EventEmitter {
     await this.storage.removeFileAnnouncement(cids[0]!, ownerPub, keys, at);
     // Last: stopped before this, the device keeps bytes of no file, not a listed file without bytes.
     for (const cid of cids) await this.store.deleteBlock(cid);
-  }
-
-  /**
-   * Replace content: delete old CIDs locally, broadcast a signed ReplaceRequest
-   * so every network provider swaps old→new, then distribute the new CIDs.
-   * Pass all related CIDs (meta + inner content) for both old and new versions.
-   */
-  async replaceContent(
-    oldCids: string[],
-    newCids: string[],
-    ownerPub: string,
-    keys: KeyPair,
-  ): Promise<{ providers: string[]; error?: string }> {
-    // Identical bytes published twice share their content: what another own file lists is not this one's to withdraw.
-    oldCids = this.storage.notShared(oldCids);
-    // Bytes the new version still lists (same content, new meta) stay: holders keep them too.
-    const kept = new Set(newCids);
-    for (const cid of oldCids) {
-      if (!kept.has(cid)) await this.store.deleteBlock(cid);
-    }
-    const result = await this.storage.replaceContent(
-      oldCids[0], newCids[0], ownerPub, keys,
-      oldCids.slice(1), newCids.slice(1),
-    );
-    if (oldCids[0] && !kept.has(oldCids[0])) await this.storage.removeFileAnnouncement(oldCids[0], ownerPub, keys);
-    return result;
   }
 
   // ── Community relay registry ──────────────────────────────────────────────

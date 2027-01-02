@@ -115,14 +115,61 @@ describe('replaceFile and removeFile', () => {
   it('only the new version is in the record and at the holders; name, type and visibility stay', async () => {
     const a = await api.publishFile(bytes(9_000), { owner, mimeType: 'image/png', name: 'a.png', visibility: 'public' }), old = [a.cid, ...sm.partsOf(a.cid)!];
     await vi.waitFor(async () => expect(await holding(old)).toBe(TEN), { timeout: 20_000 });
+    const sent: Array<[string, string]> = [], send = store.sendStorageMessage.bind(store), before = new Set((await Promise.all(w.others.map(async d => (await d.store.hasLocalBlock(a.cid) ? d.addr : '')))).filter(Boolean));
+    store.sendStorageMessage = (to, kind, msg) => { sent.push([to, kind]); return send(to, kind, msg as never); };
     const b = await api.replaceFile(a.cid, bytes(9_000, 11));
+    // Who kept the old one is told that it goes, and is not made to fetch the new one unless chosen for it.
+    expect(new Set(sent.filter(s => s[1] === 'delete').map(s => s[0]))).toEqual(new Set([...before]));
+    expect([b.sentTo, sent.filter(s => s[1] === 'cache').length, sent.filter(s => !['delete', 'cache'].includes(s[1]))]).toEqual([TEN, TEN, []]);
     expect(b).toMatchObject({ mimeType: 'image/png', name: 'a.png', visibility: 'public' });
     expect(api.listMyFiles(owner).map(f => f.cid)).toEqual(expect.arrayContaining([b.cid]));
     expect(sm.getFileIndex().has(a.cid)).toBe(false);
     await vi.waitFor(async () => {
-      expect(await holding([b.cid, ...sm.partsOf(b.cid)!])).toBeGreaterThanOrEqual(TEN);   // the old holders change over, and one more may be asked
+      expect(await holding([b.cid, ...sm.partsOf(b.cid)!])).toBe(TEN);
       for (const c of old) expect(await holding([c]), c).toBe(0);
     }, { timeout: 20_000 });
+  }, 60_000);
+
+  it('wherever a replacement stops, one of the two versions is whole and listed', async () => {
+    const node = (api as unknown as { node: NeuronNode }).node;
+    for (const [step, stop] of [
+      ['giving the new one out', () => vi.spyOn(node, 'distributeContent').mockRejectedValueOnce(new Error('stopped'))],
+      ['recording it', () => vi.spyOn(sm, 'announceFile').mockRejectedValueOnce(new Error('stopped'))],
+      ['deleting the old one', () => vi.spyOn(node, 'deleteContent').mockRejectedValueOnce(new Error('stopped'))],
+    ] as const) {
+      const old = await api.publishFile(bytes(900, step.length), { owner, mimeType: 'a/b' }), known = new Set(sm.getFileIndex().keys());
+      const spy = stop();
+      await expect(api.replaceFile(old.cid, bytes(800, step.length)), step).rejects.toThrow('stopped');
+      spy.mockRestore();
+      expect(sm.getFileIndex().has(old.cid), step).toBe(true);
+      for (const c of [old.cid, ...sm.partsOf(old.cid)!]) expect(await store.hasLocalBlock(c) || await holding([c]) > 0, step).toBe(true);
+      expect([...sm.getFileIndex().keys()].filter(c => !known.has(c)).length, step).toBe(step === 'deleting the old one' ? 1 : 0);
+    }
+  }, 60_000);
+
+  it('is one storage commit, of what is stored in the end: a commit burns three days of what it adds', async () => {
+    const { ledger, commits } = sm as unknown as { ledger: NeuronNode['ledger']; commits: { commitIfChanged(p: string): Promise<unknown> } };
+    const stated = () => ledger.getAccountChain(owner).filter(b => b.type === 'storage-commit').map(b => b.storedBytes);
+    const a = await api.publishFile(bytes(9_000), { owner, mimeType: 'a/b' });
+    await commits.commitIfChanged(owner);
+    const first = stated(), asked = vi.spyOn(commits, 'commitIfChanged');
+    await api.replaceFile(a.cid, bytes(12_000));
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled(), { timeout: 15_000, interval: 100 });
+    await asked.mock.results[0]!.value;
+    expect(stated()).toEqual([...first, first[0]! + 30_000]);          // ten copies of 3,000 B more, and not first of both
+  }, 60_000);
+
+  it('the same content under another name: the old one goes, and the new one is whole at its holders', async () => {
+    const a = await api.publishFile(bytes(9_000), { owner, mimeType: 'a/b', name: 'a', visibility: 'public' }), parts = sm.partsOf(a.cid)!;
+    await vi.waitFor(async () => expect(await holding([a.cid, ...parts])).toBe(TEN), { timeout: 20_000 });
+    const b = await api.replaceFile(a.cid, bytes(9_000), { name: 'b' });
+    expect([b.cid === a.cid, sm.partsOf(b.cid)]).toEqual([false, parts]);
+    await vi.waitFor(async () => {
+      // The owner's next rounds: one who let the shared block go with the old file is asked again.
+      vi.setSystemTime(Date.now() + 60_000);
+      await w.owner.inner.retryUnconfirmedDistributions();
+      expect([await holding([b.cid, ...parts]) >= TEN, await holding([a.cid])]).toEqual([true, 0]);
+    }, { timeout: 30_000, interval: 300 });
   }, 60_000);
 
   it('a private file stays private when it is replaced', async () => {

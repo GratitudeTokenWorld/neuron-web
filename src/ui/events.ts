@@ -52,10 +52,6 @@ export function wireNodeEvents() {
     addLog(`Cached ${trunc(cid, 12)} for ${resolveNamePlain(pub)}`, 'info');
     refreshStorage();
   });
-  uiOn('storage:replaced', ({ pub, oldCid, newCid }) => {
-    addLog(`Replaced ${trunc(oldCid, 12)} → ${trunc(newCid, 12)} for ${resolveNamePlain(pub)}`, 'info');
-    refreshStorage();
-  });
   for (const e of ['file:index-updated', 'storage:providers-updated', 'storage:deregistered'] as const) uiOn(e, () => { refreshStorage(); });
   uiOn('peer:connected', ({ peerId }) => { addLog(`Relay connected: ${peerId}`, 'success'); refreshNode(); });
   uiOn('peer:disconnected', ({ peerId }) => { addLog(`Relay disconnected: ${peerId}`, 'warn'); refreshNode(); });

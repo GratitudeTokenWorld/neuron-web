@@ -1,14 +1,13 @@
 /**
- * Replay guard for withdrawals and for the publishes they undo. A delete (or
- * replace) request is owner-signed over a timestamp, but a valid signature
- * never expires: captured once, it could be replayed after the owner
+ * Replay guard for withdrawals and for the publishes they undo. A delete
+ * request is owner-signed over a timestamp, but a valid signature never expires: captured once, it could be replayed after the owner
  * re-publishes the same CID — same bytes, same CID — and destroy the new copy;
  * and a captured cache request, replayed after a delete, would bring the
  * content back (ARCHITECTURE.md §13).
  *
  * This remembers, per (CID, owner), the newest owner-signed timestamp of each
  * kind this node has ACTED ON: a publish it took the content in under (a cache
- * or replace request, or one it made itself) and a withdrawal it carried out.
+ * request, or one it made itself) and a withdrawal it carried out.
  * A withdrawal acts only if signed AFTER both; a cache request is taken in only
  * if signed after the withdrawal. A timestamp orders only its own signer's
  * records (PROPOSALS T3): the owner is part of the key, and nothing is compared

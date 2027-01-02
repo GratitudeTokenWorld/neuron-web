@@ -1,5 +1,5 @@
 /**
- * Storage messages (cache/delete/replace requests, custody receipts) ride the
+ * Storage messages (cache and delete requests, custody receipts) ride the
  * smoke signalling channel to the one peer they name (DECISIONS.md D8): the
  * per-peer topic `neuronchain/{network}/ws/{peerId}` through the relays, or
  * the relay's /smoke-hub without libp2p. Only the addressee subscribes.

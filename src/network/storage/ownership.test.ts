@@ -1,18 +1,16 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
-import { signStorageMsg, verifyReceipt } from '../storage-signing';
+import { signStorageMsg } from '../storage-signing';
 import {
-  servesFromThisDevice, provableOwnersOf, ownershipOf, applyDelete, pickReplaceHolder,
+  servesFromThisDevice, provableOwnersOf, ownershipOf, applyDelete,
 } from './ownership';
-import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
-import { replacePayload } from './payloads';
+import { handleDeleteRequest, type WithdrawalDeps } from './delete-replace';
 import { WithdrawalClock } from './withdrawal-clock';
-import type { DeleteRequest, ReplaceRequest, StorageReceipt } from './types';
+import type { DeleteRequest } from './types';
 
 /**
- * Delete and replace are the two paths by which a gossip message makes a node
- * destroy bytes. A valid signature proves only who is ASKING (SCREENING.md §15),
+ * A delete is the one message that makes a node destroy bytes. A valid signature proves only who is ASKING (SCREENING.md §15),
  * so each test here is an attempt by someone other than the provable owner.
  */
 
@@ -128,94 +126,46 @@ describe('applyDelete', () => {
   });
 });
 
-describe('pickReplaceHolder', () => {
-  const providers: Record<string, { deviceId?: string; capacityGB: number }> = {
-    noDevice: { capacityGB: 10 },
-    elsewhere: { deviceId: 'other', capacityGB: 10 },
-    deregistered: { deviceId: 'here', capacityGB: 0 },
-    here: { deviceId: 'here', capacityGB: 10 },
-  };
-  const servesHere = (pub: string) => servesFromThisDevice(providers[pub], 'here');
-  const cap = (pub: string) => providers[pub]?.capacityGB;
-
-  it('skips a provider with no deviceId, one on another device, and one without capacity', () => {
-    expect(pickReplaceHolder(['noDevice', 'elsewhere', 'deregistered'], servesHere, cap)).toBeUndefined();
-  });
-
-  it('picks the account registered on this device with capacity', () => {
-    expect(pickReplaceHolder(['noDevice', 'here'], servesHere, cap)).toBe('here');
-  });
-});
-
-describe('delete/replace handlers', () => {
-  let alice: KeyPair, mallory: KeyPair, holder: KeyPair;
-  let alicePub: string, malloryPub: string, holderPub: string;
+describe('the delete handler', () => {
+  let alice: KeyPair, mallory: KeyPair;
+  let alicePub: string, malloryPub: string;
 
   beforeAll(async () => {
-    [alice, mallory, holder] = await Promise.all([appKeyPair(), appKeyPair(), appKeyPair()]);
+    [alice, mallory] = await Promise.all([appKeyPair(), appKeyPair()]);
     alicePub = engineAccountId(alice.priv);
     malloryPub = engineAccountId(mallory.priv);
-    holderPub = engineAccountId(holder.priv);
   });
 
   /** A holder node: holds `old-meta`/`old-content` uploaded by Alice. */
-  function holderNode(opts: { deviceId?: string; trackedOwner?: string } = {}) {
+  function holderNode(opts: { trackedOwner?: string } = {}) {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const deleted: string[] = [];
-    const cached: string[] = [];
     const forgotten: string[] = [];
-    const published: StorageReceipt[] = [];
     const uploader: Record<string, string> = { 'old-meta': alicePub, 'old-content': alicePub };
-    const provider = { deviceId: opts.deviceId, capacityGB: 10 };
     const deps: WithdrawalDeps = {
-      ledger: { storageProviders: new Map([[holderPub, provider]]), network: 'testnet' } as unknown as WithdrawalDeps['ledger'],
-      net: { running: true } as unknown as WithdrawalDeps['net'],
-      sendReceipt: (_to: string | undefined, r: StorageReceipt) => { published.push(r); },
+      ledger: { network: 'testnet' },
       store: {
         isStarted: () => true,
         deleteHeld: async (cid: string) => { deleted.push(cid); },
         cascadeOf: async () => [],
-        isCached: async (cid: string) => cid in uploader,
-        cache: async (cid: string, _t: number, _addr?: string, owner?: { uploaderPub: string }) => {
-          cached.push(cid);
-          if (owner && !(cid in uploader)) uploader[cid] = owner.uploaderPub;   // one claimant per CID in this fake
-        },
-        getClaims: async (cid: string) => (uploader[cid] ? { claims: [{ uploaderPub: uploader[cid], publishedAt: 0 }] } : null),
-        saveCacheGroup: async () => {}, taking: async () => [], tookIn: async () => {},
-        storageUsedBytes: async () => 0,
-        getSmokeHostname: async () => 'smoke://holder',
-      } as unknown as WithdrawalDeps['store'],
-      localKeys: new Map([[holderPub, holder]]),
+      },
       ownersOf: cid => provableOwnersOf(cid, () => (opts.trackedOwner ? { ownerPub: opts.trackedOwner } : undefined),
         async c => (uploader[c] ? { claims: [{ uploaderPub: uploader[c], publishedAt: 0 }] } : null)),
       releaseClaim: async () => true,                     // one claimant per CID here: the bytes go with it
-      servesFromThisDevice: pub => servesFromThisDevice(pub === holderPub ? provider : undefined, 'this-device'),
-      trackedOwnerOf: () => opts.trackedOwner,
       forgetOwned: cid => { forgotten.push(cid); },
-      isOwnUpload: () => false,
       clock: new WithdrawalClock(),
       takingIn: () => undefined,
-      broadcastStorageStats: async () => {},
       broadcastLocalProviders: async () => {},
       emit: () => {},
     };
-    return { deps, deleted, cached, forgotten, published };
+    return { deps, deleted, forgotten };
   }
 
   const deleteReq = (cids: string[], ownerPub: string, signer: KeyPair): DeleteRequest => {
     const timestamp = 1;
     return { cids, ownerPub, timestamp, signature: signStorageMsg(`delete-v2:testnet:${cids.join(',')}:${ownerPub}:${timestamp}`, signer) };
   };
-  const replaceReq = (ownerPub: string, signer: KeyPair): ReplaceRequest => {
-    const timestamp = Date.now();
-    return {
-      oldCid: 'old-meta', oldAdditionalCids: ['old-content'], newCid: 'new-meta', newAdditionalCids: ['new-content'],
-      ownerPub, timestamp, uploaderSmokeAddr: 'smoke://alice',
-      signature: signStorageMsg(replacePayload('testnet', ['old-meta', 'old-content'], ['new-meta', 'new-content'], ownerPub, timestamp), signer),
-    };
-  };
-
   it('a delete naming Alice but signed by Mallory is rejected before anything is read', async () => {
     const n = holderNode();
     await handleDeleteRequest({ ...deleteReq(['old-meta'], alicePub, mallory) }, n.deps);
@@ -246,39 +196,5 @@ describe('delete/replace handlers', () => {
     await handleDeleteRequest(deleteReq(['old-meta', 'old-content'], alicePub, alice), n.deps);
     expect(emitted.filter(e => e[0] === 'storage:deleted'))
       .toEqual([['storage:deleted', { ownerPub: alicePub, cids: ['old-meta', 'old-content'] }]]);
-  });
-
-  it('a replace by a stranger deletes nothing', async () => {
-    const n = holderNode({ deviceId: 'this-device' });
-    await handleReplaceRequest(replaceReq(malloryPub, mallory), n.deps);
-    expect(n.deleted).toEqual([]);
-    expect(n.cached).toEqual([]);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Rejected replace of old-meta: not a claimant of this copy here'));
-  });
-
-  it('a holder with NO deviceId drops the old bytes but does not claim custody of the new', async () => {
-    const n = holderNode({ deviceId: undefined });
-    await handleReplaceRequest(replaceReq(alicePub, alice), n.deps);
-    expect(n.deleted).toEqual(['old-meta', 'old-content']);
-    expect(n.cached).toEqual([]);
-    expect(n.published).toEqual([]);
-  });
-
-  it('a holder on this device re-caches the new content and publishes a self-receipt that verifies', async () => {
-    const n = holderNode({ deviceId: 'this-device' });
-    await handleReplaceRequest(replaceReq(alicePub, alice), n.deps);
-    expect(n.deleted).toEqual(['old-meta', 'old-content']);
-    expect(n.cached).toEqual(['new-meta', 'new-content']);
-    expect(n.published).toHaveLength(1);
-    expect(n.published[0]).toMatchObject({ cid: 'new-meta', providerPub: holderPub, requesterPub: holderPub });
-    expect(verifyReceipt(n.published[0])).toBe(true);
-    // Not tracked here, so no bookkeeping to drop.
-    expect(n.forgotten).toEqual([]);
-  });
-
-  it('the owner\'s own node drops its tracking of the old CID on replace', async () => {
-    const n = holderNode({ trackedOwner: alicePub });
-    await handleReplaceRequest(replaceReq(alicePub, alice), n.deps);
-    expect(n.forgotten).toEqual(['old-meta']);
   });
 });

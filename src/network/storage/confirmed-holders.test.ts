@@ -45,7 +45,7 @@ describe('admitConfirmedHolder', () => {
   });
 });
 
-describe('requestCids — the CID list a cache/replace request signs over', () => {
+describe('requestCids — the CID list a cache request signs over', () => {
   it('is [primary, ...additional], and undefined when any entry is not a non-empty string', () => {
     expect(requestCids('a', undefined)).toEqual(['a']);
     expect(requestCids('a', ['b', 'c'])).toEqual(['a', 'b', 'c']);

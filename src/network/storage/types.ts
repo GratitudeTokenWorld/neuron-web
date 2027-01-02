@@ -99,28 +99,6 @@ export interface DeleteRequest {
   signature: string;
 }
 
-export interface ReplaceRequest {
-  [key: string]: unknown;
-  /** Primary old CID being replaced */
-  oldCid: string;
-  /** Additional old CIDs to drop (e.g. old inner contentCid) */
-  oldAdditionalCids?: string[];
-  /** New primary CID to cache */
-  newCid: string;
-  /** Additional new CIDs to cache (e.g. new inner contentCid) */
-  newAdditionalCids?: string[];
-  ownerPub: string;
-  /** Smoke Hub address of the owner - providers use this to fetch new blocks via WebRTC */
-  uploaderSmokeAddr?: string;
-  /** The owner's open block, as on CacheRequest.ownerOpen. */
-  ownerOpen?: string;
-  /** As on CacheRequest.replyAddr. Unsigned here, like `uploaderSmokeAddr`: a wrong one loses a receipt, or a pull of bytes that are hash-checked. */
-  replyAddr?: string;
-  timestamp: number;
-  /** Engine signature by ownerPub over `replacePayload` — both CID lists, additional CIDs included. */
-  signature: string;
-}
-
 /** An own CID tracked for redundancy. `confirmedProviders` is "ever confirmed" — count live via liveHolderCount. */
 export interface TrackedCid {
   ownerPub: string;
@@ -168,16 +146,15 @@ export const sharedParts = (t: TrackedCid): readonly string[] => (t.slices ? t.s
 
 /**
  * Storage messages, delivered POINT TO POINT to the parties they name
- * (DECISIONS.md D8): a cache, delete or replace request to its holders, a
+ * (DECISIONS.md D8): a cache or delete request to its holders, a
  * receipt to the owner, or that the file is still coming (coming.ts), a holder list to those it names, a call to a stand-in
  * (watch.ts, stand-in.ts) — over smoke at the recipient's presence address
  * (smoke/storage-channel.ts: the signalling channel), never on a topic.
  */
-export type StorageMessageKind = 'cache' | 'delete' | 'replace' | 'receipt' | 'coming' | 'list' | 'stand-in';
+export type StorageMessageKind = 'cache' | 'delete' | 'receipt' | 'coming' | 'list' | 'stand-in';
 
 // Shape checks only, before a handler that verifies the signature.
 type Rec = Record<string, unknown>;
 export const isStorageReceipt = (r: Rec): boolean => !!(r.providerPub && r.requesterPub && r.cid);
 export const isCacheRequest = (r: Rec): boolean => !!(r.cid && r.uploaderPub && Array.isArray(r.targetProviders));
 export const isDeleteRequest = (r: Rec): boolean => !!(Array.isArray(r.cids) && r.ownerPub && r.signature);
-export const isReplaceRequest = (r: Rec): boolean => !!(r.oldCid && r.newCid && r.ownerPub && r.signature);

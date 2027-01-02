@@ -7,13 +7,13 @@ import { engineAccountId, engineKeysFromAppPrivate } from '../../ledger/key-brid
 import { signStorageMsg, receiptSigningPayload } from '../storage-signing';
 import { StorageManager } from '../storage-manager';
 import { SmokeStore } from '../smoke-store';
-import { cachePayload, deletePayload, replacePayload, MAX_REQUEST_CIDS, type CacheTerms, maxRequestAgeMs } from './payloads';
-import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
+import { cachePayload, deletePayload, MAX_REQUEST_CIDS, type CacheTerms, maxRequestAgeMs } from './payloads';
+import { handleDeleteRequest, type WithdrawalDeps } from './delete-replace';
 import { PRESENCE_ASK_MIN_MS } from '../storage-manager';
 import { SHELF_CLOCK_MS } from './shelf-gate';
 import { UNCLAIMED_TTL_MS, MAX_UNCLAIMED_BYTES } from './cache-intake';
 import { MAX_WITHDRAWAL_RECORDS } from './withdrawal-clock';
-import type { CacheRequest, DeleteRequest, ReplaceRequest, StorageReceipt } from './types';
+import type { CacheRequest, DeleteRequest, StorageReceipt } from './types';
 import { admitClaim, withdrawClaim, MAX_CLAIMANTS_PER_CID, type ClaimSet } from './claims';
 import type { QuorumPolicy } from '../../engine/core/attestation';
 import { createOpenBlock, type Block } from '../../engine/core/block';
@@ -27,7 +27,7 @@ import { tombstoneRetainMs } from '../../engine/content/file-index';
 import { holderListPayload, partsHash, type HolderList } from '../../engine/content/holder-list';
 
 /**
- * A captured owner-signed delete (or replace) must not destroy a copy the owner
+ * A captured owner-signed delete must not destroy a copy the owner
  * re-published after signing it (ARCHITECTURE.md §13). Driven through a real
  * StorageManager — the cache-request intake and the withdrawal handlers share
  * whatever this node remembers — with only the store and network faked.
@@ -205,7 +205,6 @@ function node(
       await new Promise(r => setTimeout(r, 0));
     },
     del: (r: DeleteRequest) => handleDeleteRequest(r, internals.withdrawal),
-    replace: (r: ReplaceRequest) => handleReplaceRequest(r, internals.withdrawal),
     tracked: internals.trackedCids,
     persisted,
     /** The real start path (loads tracked CIDs); its timers are faked and never fire. */
@@ -253,12 +252,6 @@ function realStore(present: string[] = []) {
 }
 const deleteReq = (cids: string[], signer: KeyPair, signerPub: string, timestamp: number): DeleteRequest => ({
   cids, ownerPub: signerPub, timestamp, signature: signStorageMsg(deletePayload(NET, cids, signerPub, timestamp), signer),
-});
-const replaceReq = (oldCids: string[], newCids: string[], signer: KeyPair, signerPub: string, timestamp: number): ReplaceRequest => ({
-  oldCid: oldCids[0], oldAdditionalCids: oldCids.length > 1 ? oldCids.slice(1) : undefined,
-  newCid: newCids[0], newAdditionalCids: newCids.length > 1 ? newCids.slice(1) : undefined,
-  ownerPub: signerPub, uploaderSmokeAddr: 'smoke-owner', timestamp,
-  signature: signStorageMsg(replacePayload(NET, oldCids, newCids, signerPub, timestamp), signer),
 });
 
 describe('holder: a captured request works nowhere but where its owner sent it', () => {
@@ -397,39 +390,6 @@ describe('owner\'s own node: a replayed delete after re-distributing', () => {
     expect(o.held.has('file')).toBe(true);
     expect(o.tracked.has('file')).toBe(true);
     expect(o.forgotten).toEqual([]);
-  });
-});
-
-describe('replace requests', () => {
-  it('a replayed replace after the owner re-publishes the old CID deletes nothing', async () => {
-    const h = node({ pub: holderPub, keys: holder });
-    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 1_000));
-    const captured = replaceReq(['old'], ['new'], alice, alicePub, 2_000);
-    await h.replace(captured);
-    expect(h.held.has('old')).toBe(false);
-    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 3_000));     // Alice re-publishes old
-    await h.replace(captured);
-    expect(h.held.has('old')).toBe(true);
-  });
-
-  it('old CIDs smuggled into a valid replace are not deleted', async () => {
-    // The additional-CID lists rode outside the signature, and only the primary's
-    // owner was checked: any captured replace could delete anything listed.
-    const h = node({ pub: holderPub, keys: holder });
-    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 1_000));
-    await h.cacheRequest(cacheReq(['alice-other'], alice, alicePub, 1_000));
-    const genuine = replaceReq(['old'], ['new'], alice, alicePub, 2_000);
-    await h.replace({ ...genuine, oldAdditionalCids: ['alice-other'] });
-    expect(h.held.has('alice-other')).toBe(true);
-  });
-
-  it('an owner cannot delete another uploader\'s CID by listing it in her own replace', async () => {
-    const h = node({ pub: holderPub, keys: holder });
-    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 1_000));
-    await h.cacheRequest(cacheReq(['bobs-file'], bob, bobPub, 1_000));
-    await h.replace(replaceReq(['old', 'bobs-file'], ['new'], alice, alicePub, 2_000));
-    expect(h.held.has('old')).toBe(false);
-    expect(h.held.has('bobs-file')).toBe(true);
   });
 });
 
@@ -860,16 +820,13 @@ describe('holder: a cache group never carries a delete past the per-CID checks (
     expect((await store.getClaims('y'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000, file: true }]);
   });
 
-  it('two owners of the same bytes: the second owner\'s delete or replace leaves the first owner\'s copy', async () => {
-    const { store } = realStore(['mAlice', 'mBob', 'mBob2', 'mBob3', 'content']);
+  it('two owners of the same bytes: the second owner\'s delete leaves the first owner\'s copy', async () => {
+    const { store } = realStore(['mAlice', 'mBob', 'content']);
     const h = node({ pub: holderPub, keys: holder }, [], { store });
     await h.cacheRequest(cacheReq(['mAlice', 'content'], alice, alicePub, 1_000));
     await h.cacheRequest(cacheReq(['mBob', 'content'], bob, bobPub, 2_000));
     await h.del(deleteReq(['mBob'], bob, bobPub, 3_000));
     expect(await store.isCached('mBob')).toBe(false);
-    expect(await store.isCached('content')).toBe(true);
-    await h.cacheRequest(cacheReq(['mBob2', 'content'], bob, bobPub, 4_000));
-    await h.replace(replaceReq(['mBob2'], ['mBob3'], bob, bobPub, 5_000));
     expect(await store.isCached('content')).toBe(true);
     expect((await store.getClaims('content'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
   });
@@ -956,19 +913,16 @@ describe('stand-in and holder: the owner\'s list (real SmokeStore)', () => {
   });
 });
 
-describe('holder: a replace whose new version lists the same bytes keeps them (real SmokeStore cascade)', () => {
-  it.each([
-    ['named in both lists', ['m1', 'c']],
-    ['reached only through the old root\'s cache group', ['m1']],
-  ])('%s', async (_, oldCids) => {
+describe('holder: a new version that lists the same bytes keeps them, in whichever order the owner\'s messages arrive (real SmokeStore cascade)', () => {
+  it.each([['the new one first', true], ['the deletion first', false]])('%s', async (_, newFirst) => {
     const { store, files } = realStore(['m1', 'c', 'm2']);
     const h = node({ pub: holderPub, keys: holder }, [], { store });
     await h.cacheRequest(cacheReq(['m1', 'c'], alice, alicePub, 1_000));
-    await h.replace(replaceReq(oldCids, ['m2', 'c'], alice, alicePub, 2_000));
-    expect(await store.isCached('m1')).toBe(false);
-    expect(files.has('/blocks/c')).toBe(true);
-    expect(await store.isCached('c')).toBe(true);
-    expect((await store.getClaims('c'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 2_000 }]);
+    const come = () => h.cacheRequest(cacheReq(['m2', 'c'], alice, alicePub, 2_000)), go = () => h.del(deleteReq(['m1'], alice, alicePub, 2_001));
+    if (newFirst) { await come(); await go(); expect(await store.isCached('c')).toBe(true); } else { await go(); files.set('/blocks/c', new Uint8Array([1])); await come(); }
+    // Refused or taken, the owner's next round brings it: nothing remembered here stands against that.
+    await h.cacheRequest(cacheReq(['m2', 'c'], alice, alicePub, 3_000));
+    expect([await store.isCached('m1'), await store.isCached('m2'), await store.isCached('c'), files.has('/blocks/c')]).toEqual([false, true, true, true]);
   });
 });
 
@@ -997,21 +951,6 @@ describe('owner\'s own node: its own upload is its own, inner CIDs included', ()
     expect(files.has('/blocks/content')).toBe(true);
   });
 
-  it('nor by a replace that names it as new content — first making a file of her own here, so the node counts as its holder', async () => {
-    const { store, files } = realStore(['meta', 'content', 'mOld']);
-    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }], { store });
-    await o.sm.distributeContent('meta', alicePub, alice, ['content']);
-    const t0 = Date.now();
-    await o.cacheRequest(cacheReq(['mOld'], mallory, malloryPub, t0, [alicePub]));
-    expect((await store.getClaims('mOld'))?.claims.map(c => c.uploaderPub)).toEqual([malloryPub]);   // the node holds m-old for her
-    await o.replace(replaceReq(['mOld'], ['content'], mallory, malloryPub, t0 + 1));
-    expect(await store.getClaims('content')).toBeNull();
-    expect(await store.isCached('content')).toBe(false);
-    expect(o.receipts.filter(r => r.cid === 'content')).toEqual([]);
-    // Her tombstone for it would reach nothing: no cached copy is recorded for her.
-    expect(await store.listCached()).not.toContain('content');
-    expect(files.has('/blocks/content')).toBe(true);
-  });
 });
 
 describe('owner\'s own node: a deleted staging file stays deleted', () => {
@@ -1027,17 +966,6 @@ describe('owner\'s own node: a deleted staging file stays deleted', () => {
     await o.retryPending();
     expect(o.tracked.has('file')).toBe(false);
     expect(o.cacheRequests).toEqual([]);
-  });
-
-  it('nor does it re-distribute the old content of a replace', async () => {
-    const o = node({ pub: alicePub, keys: alice });
-    o.held.add('old');
-    await o.sm.distributeContent('old', alicePub, alice);
-    await o.sm.replaceContent('old', 'new', alicePub, alice);           // also staging: still no provider
-    addProvider(o);
-    await o.retryPending();
-    expect(o.tracked.has('old')).toBe(false);
-    expect(o.cacheRequests.map(r => r.cid)).toEqual(['new']);
   });
 
   it('nor when the delete lands while a retry is still preparing its request', async () => {
@@ -1103,19 +1031,6 @@ describe('owner\'s own node: a deleted staging file stays deleted', () => {
     expect((await dist).providers).toEqual([]);
     expect(o.tracked.has('file')).toBe(false);
     expect(o.cacheRequests).toEqual([]);
-  });
-});
-
-describe('holder: a replayed replace never takes back new content its owner withdrew since', () => {
-  it('drops the old content it names, but does not re-take the withdrawn new content', async () => {
-    const h = node({ pub: holderPub, keys: holder });
-    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 1_000));
-    await h.cacheRequest(cacheReq(['new'], alice, alicePub, 1_500));
-    const captured = replaceReq(['old'], ['new'], alice, alicePub, 2_000);   // never reached this holder in time
-    await h.del(deleteReq(['new'], alice, alicePub, 3_000));
-    await h.replace(captured);
-    expect(h.held.has('old')).toBe(false);
-    expect(h.held.has('new')).toBe(false);
   });
 });
 
@@ -1369,27 +1284,18 @@ describe('storage messages go point to point to the parties they name — no top
     expect(o.sent.map(m => [m.to, m.kind])).toEqual([[holderAddr(), 'delete']]);
   });
 
-  it('a replace goes to the old file\'s holders', async () => {
-    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
-    o.held.add('old');
-    await o.sm.distributeContent('old', alicePub, alice);
-    o.sent.length = 0;
-    o.held.add('new');
-    await o.sm.replaceContent('old', 'new', alicePub, alice);
-    const replace = o.sent.find(m => m.kind === 'replace');
-    expect(replace?.to).toBe(holderAddr());
-    expect(replace?.msg).toMatchObject({ oldCid: 'old', newCid: 'new', replyAddr: 'smoke-self' });
-  });
-
-  it('a delete or replace delivered to a holder is applied — the same handler and rules the topic fed', async () => {
+  it('a delete delivered to a holder is applied — the same handler and rules the topic fed', async () => {
     const h = node({ pub: holderPub, keys: holder });
     await h.sm.onStorageMessage('cache', cacheReq(['file'], alice, alicePub, 1_000));
     await h.sm.onStorageMessage('delete', deleteReq(['file'], alice, alicePub, 2_000));
     expect(h.held.has('file')).toBe(false);
+  });
+
+  it('there is no message that swaps one file for another: "replace" moves nothing', async () => {
+    const h = node({ pub: holderPub, keys: holder });
     await h.sm.onStorageMessage('cache', cacheReq(['a'], alice, alicePub, 3_000));
-    await h.sm.onStorageMessage('replace', replaceReq(['a'], ['b'], alice, alicePub, 4_000));
-    expect(h.held.has('a')).toBe(false);
-    expect(h.held.has('b')).toBe(true);
+    await h.sm.onStorageMessage('replace', { oldCid: 'a', newCid: 'b', ownerPub: alicePub, uploaderSmokeAddr: 'smoke-owner', timestamp: 4_000, signature: signStorageMsg(`replace-v2:${NET}:a:b:${alicePub}:4000`, alice) });
+    expect([h.held.has('a'), h.held.has('b')]).toEqual([true, false]);
   });
 
   it('a malformed message or an unknown kind moves nothing', async () => {

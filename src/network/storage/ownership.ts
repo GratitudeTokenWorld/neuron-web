@@ -1,5 +1,5 @@
 /**
- * Who may act on stored content — the decisions behind delete, replace and
+ * Who may act on stored content — the decisions behind delete and
  * custody claims, pure so they can be tested without a browser. Every rule
  * here fails CLOSED: unknown means no.
  */
@@ -31,7 +31,7 @@ export interface OwnerRecord { owner: string; publishedAt?: number }
  * or another key's claim recorded for an inner CID would outrank the owner),
  * else the claimants recorded at cache time (each from a request it signed —
  * never from a push; a capped set, claims.ts, DECISIONS.md D18). ⚠ Empty ⇒ no
- * one may delete or replace anything — fail closed. A valid signature by a
+ * one may delete anything — fail closed. A valid signature by a
  * self-asserted `ownerPub` proves nothing (SCREENING.md §15).
  */
 export async function provableOwnersOf(
@@ -84,8 +84,6 @@ export async function applyDelete(
     /** The CIDs a root's delete reaches (SmokeStore.cascadeOf); none when absent. */
     cascadeOf?: (cid: string) => Promise<readonly string[]>;
     staleReason?: (cid: string, record: OwnerRecord) => string | undefined;
-    /** CIDs never deleted, named or reached by a cascade — a replace's new content listing the same bytes. */
-    keep?: (cid: string) => boolean;
   },
 ): Promise<{ deleted: number; deletedCids: string[]; releasedCids: string[]; primaryOwned: boolean }> {
   const deletedCids: string[] = [];
@@ -94,7 +92,6 @@ export async function applyDelete(
   const tryDelete = async (cid: string): Promise<boolean> => {
     if (seen.has(cid)) return false;
     seen.add(cid);
-    if (deps.keep?.(cid)) return false;
     const own = ownershipOf(await deps.ownersOf(cid), ownerPub, 'owner unknown here — left for the archive withdrawal sweep');
     const refusal = own.refusal ?? deps.staleReason?.(cid, own.record!);
     if (refusal) {
@@ -120,17 +117,4 @@ export async function applyDelete(
     if (await tryDelete(cid) && i === 0) primaryOwned = true;
   }
   return { deleted: deletedCids.length, deletedCids, releasedCids, primaryOwned };
-}
-
-/**
- * The local account that held the old content of a replace, if any: it must
- * serve from THIS device (fails closed on a missing deviceId) and be registered
- * with capacity.
- */
-export function pickReplaceHolder(
-  localPubs: Iterable<string>,
-  servesHere: (pub: string) => boolean,
-  capacityGBOf: (pub: string) => number | undefined,
-): string | undefined {
-  return Array.from(localPubs).find(pub => servesHere(pub) && (capacityGBOf(pub) ?? 0) > 0);
 }

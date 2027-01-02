@@ -108,18 +108,16 @@ describe('NeuronChainAPI — declared events reach dApps', () => {
     return { api, node, got, listen };
   }
 
-  it('forwards storage:registered/deregistered from the ledger and storage:deleted/replaced from storage', async () => {
+  it('forwards storage:registered/deregistered from the ledger and storage:deleted from storage', async () => {
     const { api, node, got, listen } = await started();
-    for (const ev of ['storage:registered', 'storage:deregistered', 'storage:deleted', 'storage:replaced'] as const) listen(ev);
+    for (const ev of ['storage:registered', 'storage:deregistered', 'storage:deleted'] as const) listen(ev);
     node.ledger.emit('storage:registered', { pub: 'p', capacityGB: 4 });
     node.ledger.emit('storage:deregistered', { pub: 'p' });
     node.storage.emit('storage:deleted', { ownerPub: 'o', cids: ['c'] });
-    node.storage.emit('storage:replaced', { pub: 'p', oldCid: 'a', newCid: 'b' });
     expect(got).toEqual([
       ['storage:registered', { pub: 'p', capacityGB: 4 }],
       ['storage:deregistered', { pub: 'p' }],
       ['storage:deleted', { ownerPub: 'o', cids: ['c'] }],
-      ['storage:replaced', { pub: 'p', oldCid: 'a', newCid: 'b' }],
     ]);
     await api.stop();
   });

@@ -45,8 +45,8 @@ import { planBySaturation } from '../engine/content/device-capacity';
 import { fileRemovePayload } from '../engine/content/file-index';
 import {
   statsRefreshMs, spotCheckBaseMs, receiptWindowMs,
-  isCacheRequest, isDeleteRequest, isReplaceRequest, isStorageReceipt,
-  type StorageReceipt, type CacheRequest, type DeleteRequest, type ReplaceRequest, type TrackedCid,
+  isCacheRequest, isDeleteRequest, isStorageReceipt,
+  type StorageReceipt, type CacheRequest, type DeleteRequest, type TrackedCid,
   type StorageMessageKind,
 } from './storage/types';
 import { Intakes } from './storage/intakes';
@@ -64,7 +64,7 @@ import { CalibrationBook, type CalibrationTransport, type ProberIdentity } from 
 import { ProviderPresence } from './storage/presence-routing';
 import { OwnFiles, type ArchiveProbe } from './storage/own-files';
 import { CacheIntake } from './storage/cache-intake';
-import { applyWithdrawal, handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
+import { applyWithdrawal, handleDeleteRequest, type WithdrawalDeps } from './storage/delete-replace';
 import { runSpotChecks, SpotCheckMemory, type SpotCheckDeps } from './storage/spot-checks';
 import { mayAskShelf, mayAskTimed } from './storage/shelf-gate';
 import { shelfPayload, type ShelfQuestion } from './smoke/shelf';
@@ -100,7 +100,7 @@ import { RefusedFiles } from './storage/refused';
 import { PART_SWEEPS, runShelfChecks, ShelfMemory, type ShelfCheckDeps } from './storage/shelf-checks';
 import { DATA_CHECK_BYTES, DataCheckMemory, runDataChecks, type DataCheckDeps } from './storage/data-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
-import { cachePayload, deletePayload, replacePayload } from './storage/payloads';
+import { cachePayload, deletePayload } from './storage/payloads';
 import { GossipObservations } from './storage/gossip-observations';
 import { WithdrawalClock } from './storage/withdrawal-clock';
 import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
@@ -213,7 +213,7 @@ export class StorageManager extends EventEmitter {
 
   /**
    * Owner-signed records this node acted on, per (CID, owner) — the replay
-   * guard for delete and replace requests. Bounded (withdrawal-clock.ts).
+   * guard for delete requests. Bounded (withdrawal-clock.ts).
    */
   private readonly withdrawalClock = new WithdrawalClock();
 
@@ -465,18 +465,13 @@ export class StorageManager extends EventEmitter {
       clock: this.withdrawalClock,
     });
     this.withdrawal = {
-      ledger, net, store, localKeys, emit, broadcastStorageStats, sendReceipt,
+      ledger, store, emit,
       clock: this.withdrawalClock,
       takingIn: (cid, owner) => this.intake.takingInFor(cid, owner),
       ownersOf: cid => this.provableOwnersOf(cid),
       // An own upload's bytes are this node's own copy: its owner's withdrawal takes them.
       releaseClaim: (cid, owner) => this.ownCids.has(cid) ? Promise.resolve(true) : store.releaseClaim(cid, owner),
-      servesFromThisDevice: servesHere,
-      trackedOwnerOf: cid => this.trackedCids.get(cid)?.ownerPub,
       forgetOwned: (cid, owner, at) => this.forgetOwnedCid(cid, owner, at),
-      isOwnUpload: cid => this.ownCids.has(cid),
-      refuses: cid => this.refused.has(cid),
-      dropRefused: () => this.refused.dropAll(),
       broadcastLocalProviders: () => this.broadcastStorageStatsForLocalProviders(),
     };
     const asHolder = {
@@ -1678,9 +1673,6 @@ export class StorageManager extends EventEmitter {
         case 'delete':
           if (isDeleteRequest(m)) await handleDeleteRequest(m as unknown as DeleteRequest, this.withdrawal);
           return;
-        case 'replace':
-          if (isReplaceRequest(m)) await handleReplaceRequest(m as unknown as ReplaceRequest, this.withdrawal);
-          return;
         case 'receipt':
           if (isStorageReceipt(m)) this.handleDeliveredReceipt(m as unknown as StorageReceipt);
           return;
@@ -2170,10 +2162,9 @@ export class StorageManager extends EventEmitter {
     const cids = [cid, ...additionalCids];
     const withdrawnBefore = cids.map(c => this.withdrawalClock.newestWithdrawal(c, uploaderPub));
     const request = await this.buildCacheRequest(cid, uploaderPub, keys, additionalCids, providers, alreadyLive, target);
-    // Withdrawn during the await (publishDelete / replaceContent)? Tracking it
+    // Withdrawn during the await (publishDelete)? Tracking it
     // again would have the repair loop sign a request NEWER than the delete —
-    // as guarded in that loop. A snapshot, not `>= request.timestamp`: a
-    // replace notes its old CIDs' withdrawal just before distributing the new.
+    // as guarded in that loop.
     const untracked = !!existing && this.trackedCids.get(cid) !== existing;
     if (untracked || cids.some((c, i) => {
       const now = this.withdrawalClock.newestWithdrawal(c, uploaderPub);
@@ -2439,52 +2430,6 @@ export class StorageManager extends EventEmitter {
     if (cids.length > 0 && this.trackedCids.get(cids[0])?.ownerPub === ownerPub) this.untrack(cids[0]);
     this.deliver('delete', { cids, ownerPub, timestamp: ts, signature }, holders);
     return cids;
-  }
-
-  /**
-   * Replace content: send a signed ReplaceRequest to the old CID's holders
-   * (they drop it and cache the new one; DECISIONS.md D8), then distribute
-   * the new CID. Store the new
-   * content first (storeContent / storeContentPublic) to obtain newCid.
-   */
-  async replaceContent(
-    oldCid: string,
-    newCid: string,
-    ownerPub: string,
-    keys: KeyPair,
-    oldAdditionalCids: string[] = [],
-    newAdditionalCids: string[] = [],
-  ): Promise<{ providers: string[]; error?: string }> {
-    const ts = Date.now();
-    const oldCids = this.notShared([oldCid, ...oldAdditionalCids]);
-    oldAdditionalCids = oldCids.slice(1);
-    const newCids = [newCid, ...newAdditionalCids];
-    const signature = this.signMsg(replacePayload(this.ledger.network, oldCids, newCids, ownerPub, ts), keys);
-    this.withdrawalClock.note(oldCids, ownerPub, ts, 'withdrawal');
-    this.withdrawalClock.note(newCids, ownerPub, ts, 'publish');
-    const uploaderSmokeAddr = await this.store.getSmokeHostname();
-
-    const request: ReplaceRequest = {
-      oldCid,
-      oldAdditionalCids: oldAdditionalCids.length > 0 ? oldAdditionalCids : undefined,
-      newCid,
-      newAdditionalCids: newAdditionalCids.length > 0 ? newAdditionalCids : undefined,
-      ownerPub,
-      uploaderSmokeAddr,
-      replyAddr: uploaderSmokeAddr,
-      ownerOpen: this.ownerOpenOf(ownerPub),
-      timestamp: ts,
-      signature,
-    };
-    this.deliver('replace', request, this.holdersOf(oldCid));
-
-    // Stop tracking the old CID so retries — the staging one included — don't re-distribute it.
-    this.untrack(oldCid);
-    this.observed.moveCid(oldCid, newCid);
-
-    const result = await this.distributeContent(newCid, ownerPub, keys, newAdditionalCids);
-    console.log(`[StorageManager] Replace broadcast: ${oldCid.slice(0, 16)}… → ${newCid.slice(0, 16)}… (${result.providers.length} providers)`);
-    return result;
   }
 
   // ── Receipt handling ──────────────────────────────────────────────────────

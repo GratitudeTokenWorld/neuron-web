@@ -67,7 +67,7 @@ export { stunServersFromBootstrap, setTurnCredentialBases } from './smoke/ice';
 
 /**
  * One claimant a held CID is held FOR (`/cached-meta/` keeps the capped set,
- * storage/claims.ts): from its owner's signed cache or replace request, never
+ * storage/claims.ts): from its owner's signed cache request, never
  * from a push — anyone holding the bytes can push them. `publishedAt` is the
  * newest publish time that owner signed for it here, the persisted half of the
  * delete-replay guard (storage/withdrawal-clock.ts).

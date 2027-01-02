@@ -1,5 +1,5 @@
 /**
- * The strings cache, replace and delete requests are signed over — one builder
+ * The strings cache and delete requests are signed over — one builder
  * for signer and verifier (SCREENING.md §3). Signing itself is storage-signing.ts.
  *
  * Every CID a request makes a node take in or destroy is signed: the additional
@@ -46,10 +46,6 @@ export const cachePayload = (network: string, r: CacheTerms): string => 'cache-v
  */
 export const maxRequestAgeMs = (): number => Math.max(MAX_OFFLINE_MS, 15 * STORAGE_EPOCH_MS);
 export const cacheRequestExpired = (timestamp: number, now: number): boolean => now - timestamp > maxRequestAgeMs();
-
-/** `oldCids` / `newCids` = [primary, ...additional] of each version. */
-export const replacePayload = (network: string, oldCids: readonly string[], newCids: readonly string[], ownerPub: string, timestamp: number): string =>
-  `replace-v2:${network}:${oldCids.join(',')}:${newCids.join(',')}:${ownerPub}:${timestamp}`;
 
 export const deletePayload = (network: string, cids: readonly string[], ownerPub: string, timestamp: number): string =>
   `delete-v2:${network}:${cids.join(',')}:${ownerPub}:${timestamp}`;

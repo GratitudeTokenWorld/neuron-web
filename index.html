@@ -2577,8 +2577,7 @@ stop();</pre>
 <tr><td class="mono">storage:deregistered</td><td class="mono">{ pub: string }</td><td>An account stopped offering storage.</td></tr>
 <tr><td class="mono">storage:providers-updated</td><td class="mono">{}</td><td>The known providers, or the copies of a file, changed.</td></tr>
 <tr><td class="mono">storage:cached</td><td class="mono">{ pub: string; cid: string }</td><td>This device took a file to keep for its owner.</td></tr>
-<tr><td class="mono">storage:replaced</td><td class="mono">{ pub: string; oldCid: string; newCid: string }</td><td>This device, as a holder, changed a file for its new version.</td></tr>
-<tr><td class="mono">storage:deleted</td><td class="mono">{ ownerPub: string; cids: string[] }</td><td>This device, as a holder, dropped files their owner removed.</td></tr>
+<tr><td class="mono">storage:deleted</td><td class="mono">{ ownerPub: string; cids: string[] }</td><td>This device, as a holder, dropped files their owner removed, or put another version in place of.</td></tr>
 </tbody>
 </table>
 </div>

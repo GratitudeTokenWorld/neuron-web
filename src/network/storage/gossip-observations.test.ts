@@ -67,13 +67,11 @@ describe('GossipObservations — holder addresses', () => {
     expect(kept.at(-1)).toBe(`addr-${MAX_ADDRS_PER_CID + 39}`);   // newest kept
   });
 
-  it('sweep drops CIDs we stopped tracking; a replace carries holders across', () => {
-    const { o } = setup();
+  it('sweep drops CIDs we stopped tracking', () => {
+    const { o, tracked } = setup();
     o.learnAddr('own-cid', 'addr-p1');
-    o.moveCid('own-cid', 'new-cid');
-    expect([...o.addrsFor('new-cid')!]).toEqual(['addr-p1']);
-    expect(o.addrsFor('own-cid')).toBeUndefined();
-    o.sweep(0);                                // new-cid never became tracked
+    tracked.delete('own-cid');
+    o.sweep(0);
     expect(o.sizes().cids).toBe(0);
   });
 });

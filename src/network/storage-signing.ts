@@ -3,7 +3,7 @@ import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import type { KeyPair } from '../core/crypto';
 
 /**
- * The ONE place storage gossip (cache/delete/replace requests, receipts, file
+ * The ONE place storage gossip (cache and delete requests, receipts, file
  * announcements) is signed and verified: with the account's ENGINE key, against
  * its engine id. Signing with the app's JWK-based `signData` made every storage
  * message fail verification silently — twice. Nothing in the storage path may

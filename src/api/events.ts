@@ -56,9 +56,7 @@ export interface ApiEvents {
   'storage:providers-updated': None;
   /** This device took a file to keep for its owner. */
   'storage:cached': { pub: string; cid: string };
-  /** This device, as a holder, changed a file for its new version. */
-  'storage:replaced': { pub: string; oldCid: string; newCid: string };
-  /** This device, as a holder, dropped files their owner removed. */
+  /** This device, as a holder, dropped files their owner removed, or put another version in place of. */
   'storage:deleted': { ownerPub: string; cids: string[] };
 }
 
@@ -96,7 +94,6 @@ const EVENTS: Rows = {
   'storage:deregistered': [['node'], as()],
   'storage:providers-updated': [['node', 'storage'], none],
   'storage:cached': [['node'], as()],
-  'storage:replaced': [['node'], as()],
   'storage:deleted': [['node'], as()],
 };
 

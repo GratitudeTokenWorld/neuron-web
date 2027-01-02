@@ -638,8 +638,7 @@ Blocks of the chains this device holds, newest first.
 | `storage:deregistered` | `{ pub: string }` | An account stopped offering storage. |
 | `storage:providers-updated` | `{}` | The known providers, or the copies of a file, changed. |
 | `storage:cached` | `{ pub: string; cid: string }` | This device took a file to keep for its owner. |
-| `storage:replaced` | `{ pub: string; oldCid: string; newCid: string }` | This device, as a holder, changed a file for its new version. |
-| `storage:deleted` | `{ ownerPub: string; cids: string[] }` | This device, as a holder, dropped files their owner removed. |
+| `storage:deleted` | `{ ownerPub: string; cids: string[] }` | This device, as a holder, dropped files their owner removed, or put another version in place of. |
 
 ## Error codes
 

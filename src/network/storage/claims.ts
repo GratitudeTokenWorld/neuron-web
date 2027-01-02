@@ -37,7 +37,7 @@ export const MAX_CLAIMANTS_PER_CID = 16;
 /** The longest open block a request may carry (open-identity.ts → MAX_OPEN_TEXT_CHARS). */
 export const MAX_OWNER_OPEN_CHARS = MAX_OPEN_TEXT_CHARS;
 
-/** One claimant: from its own signed cache or replace request, never from a push. */
+/** One claimant: from its own signed cache request, never from a push. */
 export interface Claim {
   uploaderPub: string;
   /** The newest publish time this claimant signed for the CID here — its own clock, weighed only against its own records (T3). */

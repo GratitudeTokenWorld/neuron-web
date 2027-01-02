@@ -63,7 +63,7 @@ type Described = { contentCid?: string; streamChunks?: { cid: string }[]; encryp
 const partsOf = (m: Described | undefined): string[] => m?.streamChunks?.length ? m.streamChunks.map(c => c.cid) : m?.contentCid ? [m.contentCid] : [];
 
 export class Files {
-  constructor(private readonly node: Pick<NeuronNode, 'store' | 'storage' | 'ledger' | 'localKeys' | 'distributeContent' | 'replaceContent' | 'deleteContent'>) {}
+  constructor(private readonly node: Pick<NeuronNode, 'store' | 'storage' | 'ledger' | 'localKeys' | 'distributeContent' | 'deleteContent'>) {}
 
   /** Stores it here, sends it to its holders and enters it in the owner's record; the storage fee then counts it. */
   async publish(data: Uint8Array, o: PublishOptions): Promise<PublishedFile> {
@@ -82,8 +82,11 @@ export class Files {
     const { storage } = this.node;
     await this.mustFit(owner, data, storage.keptOf(cid) ?? storage.keptOfNew(old?.size ?? 0));
     const { cid: fresh, parts } = await this.put(data, next, visibility, keys);
-    const sent = await this.node.replaceContent([cid, ...await this.blocksOf(cid, keys, old)], [fresh, ...parts], owner, keys);
-    return this.record(fresh, data.length, next, visibility, keys, sent);
+    const before = [cid, ...await this.blocksOf(cid, keys, old)], sent = await this.node.distributeContent([fresh, ...parts], owner, keys);
+    const file = await this.record(fresh, data.length, next, visibility, keys, sent);
+    // Last, so that wherever this stops one of the two is whole and listed. What the new one lists too stays (StorageManager.notShared).
+    if (fresh !== cid) await this.node.deleteContent(before, owner, keys);
+    return file;
   }
 
   /** Deletes it here and asks its holders and the relays to: signed, and not to be taken back. */

@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { HOUR, world, type World } from './test-world';
 import { MAX_REFUSED } from '../../engine/core/label';
 import type { CacheIntake } from './cache-intake';
-import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
-import { cachePayload, deletePayload, replacePayload } from './payloads';
+import { handleDeleteRequest, type WithdrawalDeps } from './delete-replace';
+import { cachePayload, deletePayload } from './payloads';
 import { computeCID } from '../smoke/cid';
 import { signStorageMsg } from '../storage-signing';
 import { RefusedFiles, type RefusedDeps } from './refused';
@@ -202,17 +202,12 @@ describe('whoever publishes the file says what its parts are', () => {
     expect([await here(bad, part), (await no.store.getClaims(part))?.claims.length]).toEqual([[false, true], 1]);
   }, 60_000);
 
-  it('a replacement under way, refused, leaves nothing; nor does the refused address come back as a part of another file', async () => {
-    const { no, other, blocks: [bad, part], withdrawal, ask, here } = await start(), before = await other.store.store(new Uint8Array(500).fill(9)), cover = await other.store.store(new Uint8Array(400).fill(8));
-    await ask(other, [before]);
+  it('one being fetched, refused, leaves nothing; nor does the refused address come back as a part of another file', async () => {
+    const { no, other, blocks: [bad, part], ask, here } = await start(), cover = await other.store.store(new Uint8Array(400).fill(8));
     const cache = no.store.cache.bind(no.store);
     const spy = vi.spyOn(no.store, 'cache').mockImplementation(async (c, ...rest) => { if (c === part) await no.sm.refused.add(bad); return cache(c, ...rest); });
-    const at = Date.now() + 1;
-    await handleReplaceRequest({
-      oldCid: before, newCid: bad, newAdditionalCids: [part], ownerPub: other.pub, uploaderSmokeAddr: other.addr, timestamp: at,
-      signature: signStorageMsg(replacePayload('testnet', [before], [bad, part], other.pub, at), other.app),
-    }, withdrawal);
-    expect([spy.mock.calls.map(c => c[0]), await here(before, bad, part)]).toEqual([[bad, part], [false, false, false]]);
+    await ask(other, [bad, part]);
+    expect([spy.mock.calls.map(c => c[0]), await here(bad, part)]).toEqual([[bad, part], [false, false]]);
     await ask(other, [cover, bad, part]);
     expect(await here(cover, bad, part)).toEqual([false, false, false]);
   }, 60_000);

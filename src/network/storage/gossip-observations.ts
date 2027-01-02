@@ -95,21 +95,6 @@ export class GossipObservations {
   }
 
   /**
-   * Carry an old CID's holders to its replacement. The owner calls this before
-   * it starts tracking `newCid`, so the tracked check is skipped here; `sweep`
-   * still removes it if tracking never follows.
-   */
-  moveCid(oldCid: string, newCid: string): void {
-    const old = this.cidAddrs.get(oldCid);
-    if (!old) return;
-    this.cidAddrs.delete(oldCid);
-    const set = this.cidAddrs.get(newCid) ?? new Set<string>();
-    for (const a of old) { set.delete(a); set.add(a); }
-    while (set.size > MAX_ADDRS_PER_CID) set.delete(set.values().next().value as string);
-    this.cidAddrs.set(newCid, set);
-  }
-
-  /**
    * Removers: windows past their cutoff, providers no longer known, CIDs no
    * longer tracked. Runs on the existing observation sweep.
    */
