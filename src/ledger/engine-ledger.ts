@@ -164,8 +164,6 @@ export class EngineLedger extends EventEmitter {
    * own claims; entries leave with purge and reset.
    */
   private readonly provenSends = new Map<string, Block>();
-  /** Transfer → when its proof was registered here. An entry goes once its challenge window is over, at the next registration or question. */
-  readonly #provenAt = new Map<string, number>();
   /** Native NFTs: per-token custody, mint records, transfers (engine/nft-state.ts). */
   private readonly nfts = new NftState({
     getBlock: (hash) => this.allBlocks.get(hash),
@@ -1652,7 +1650,6 @@ export class EngineLedger extends EventEmitter {
       if (this.nfts.burned.has(send.tokenId)) return { ok: false, error: 'token burned' };
       // Register JUST the send (O(1)) — never the chain.
       this.allBlocks.set(send.hash, send);
-      this.noteProvenAt(send.hash);
       this.nfts.noteProven(send);   // on offer, or releases the receive that was here first
       return { ok: true };
     }
@@ -1671,7 +1668,6 @@ export class EngineLedger extends EventEmitter {
     // Register JUST the send (O(1)) — head/open/parent are verification inputs only.
     this.allBlocks.set(send.hash, send);
     this.provenSends.set(send.hash, send);
-    this.noteProvenAt(send.hash);
     this.offerSend(send);
     this.credits.noteProven(send);
     return { ok: true };
@@ -1692,21 +1688,6 @@ export class EngineLedger extends EventEmitter {
       return 'sender equivocated';
     }
     return undefined;
-  }
-
-  private noteProvenAt(hash: string, now = Date.now()): void {
-    for (const h of this.#provenAt.keys()) if (this.inChallengeWindow(h, now)) break;   // oldest first
-    if (!this.#provenAt.has(hash)) this.#provenAt.set(hash, now);
-  }
-
-  /** Was this transfer proven so lately that evidence against its sender may still be on its way? Not yet to be claimed then. */
-  inChallengeWindow(hash: string, now = Date.now()): boolean {
-    const at = this.#provenAt.get(hash);
-    if (at === undefined) return false;
-    // A clock set back must not hold a payment.
-    if (now >= at && now - at < CHALLENGE_WINDOW_MS) return true;
-    this.#provenAt.delete(hash);
-    return false;
   }
 
   // ── Fraud-proof conflict safety ──────────────────────────────────────────────
@@ -1982,7 +1963,6 @@ export class EngineLedger extends EventEmitter {
     this.credits.clear();
     this.resolvedSends.clear();
     this.provenSends.clear();
-    this.#provenAt.clear();
     this.#firstSeen.clear(); this.#late.clear(); this.#claimShown.clear();
     this.subRevokes.clear();
     this.subsByParent.clear();

@@ -105,26 +105,6 @@ describe('fraud-proof conflict safety', () => {
     expect(fresh2.applyEvidenceFromBlocks(s1, s1)).toBe(false);
     expect(fresh2.isEquivocated(alice.pub)).toBe(false);
   });
-
-  it('a transfer registered from a proof is in its challenge window for that long and no longer, asked about or not', () => {
-    const ledger = testLedger(), payer = openChain(), me = openChain();
-    const token = mint(payer), nft = nftSend(payer, me, token.tokenId!), pay = send(payer, me, 5n), later = send(payer, me, 6n);
-    const prove = (hash: string) => ledger.registerVerifiedSend(buildPacketFromChain(payer.blocks, hash)!, pub(me)).ok;
-    const open = (now?: number) => [nft, pay, later].map(b => ledger.inChallengeWindow(b.hash, now));
-    vi.useFakeTimers();
-    try {
-      const t = Date.now();
-      expect([prove(nft.hash), prove(pay.hash)]).toEqual([true, true]);
-      expect(open()).toEqual([true, true, false]);
-      vi.advanceTimersByTime(CHALLENGE_WINDOW_MS - 1);
-      prove(pay.hash);                                   // proven again: the window does not start anew
-      expect(open()).toEqual([true, true, false]);
-      vi.advanceTimersByTime(1);
-      prove(later.hash);                                 // takes out what is over
-      vi.setSystemTime(t);                               // and a clock set back brings nothing back, nor holds `later`
-      expect(open()).toEqual([false, false, false]);
-    } finally { vi.useRealTimers(); }
-  });
 });
 
 describe('a proven send beside the chain held here', () => {

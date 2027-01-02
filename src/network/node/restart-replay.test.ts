@@ -688,6 +688,7 @@ describe('a client holds its own chains and those it dealt with, not what its sh
     await settled();
     expect(node.ledger.getAccountHead(pub(d))?.hash).toBe(pay.hash);
     await inner(node).claims.sweepUnclaimedReceives();
+    await swept(node, own);
     expect(node.ledger.getAccountHead(pub(own))).toMatchObject({ type: 'receive', sourceHash: pay.hash });
     expect([node.ledger.getAccountHead(pub(main)), h.genesisAsked]).toEqual([null, 1]);   // asked about, not held
   });
@@ -934,6 +935,19 @@ describe('a client holds its own chains and those it dealt with, not what its sh
     await hear(node, send(payer, own, 7n));
     net.sweepEngineShards(until);
     expect(net.watchedEngineShards.get(shard)).toBeGreaterThanOrEqual(now + FOREIGN_SHARD_MS);
+  });
+
+  it('the sweep that comes just after a payment heard on a held chain claims nothing: a second block in its place still stops it', async () => {
+    const { node, own } = await me(), payer = openChain(), nobody = openChain();
+    await gossip(node, head(payer));
+    const before = copy(payer);
+    await hear(node, send(payer, own, 7n));
+    expect(node.ledger.getUnclaimedForAccount(pub(own))).toHaveLength(1);
+    await inner(node).claims.sweepUnclaimedReceives();
+    expect(node.ledger.getAccountHead(pub(own))?.index).toBe(0);
+    await hear(node, send(before, nobody, 9n));
+    expect(node.ledger.isEquivocated(pub(payer))).toBe(true);
+    expect(await swept(node, own)).toEqual([]);
   });
 
   it('a held chain left behind is pulled when a relay lists a newer offer of space of its account, or that it was withdrawn', async () => {

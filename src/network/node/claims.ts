@@ -20,7 +20,7 @@ export interface ClaimHost {
   ledger: Pick<EngineLedger,
     | 'isEquivocated' | 'createReceive' | 'createReceiveNft' | 'addBlock'
     | 'unshownClaims' | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'transferSettled' | 'getAccountHead'
-    | 'getAccountChain' | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'inChallengeWindow' | 'getShardOf' | 'network'>;
+    | 'getAccountChain' | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'getShardOf' | 'network'>;
   net: Pick<Libp2pNetwork, 'publishEngineBlock' | 'saveEngineBlock' | 'watchEngineShard'>;
   /** Keyed by engine accountId; app keys (the engine signer is derived). */
   localKeys: ReadonlyMap<string, KeyPair>;
@@ -52,7 +52,18 @@ export class Claims {
   /** Answers a server's gate counted (enough relays stated them); weak, so nothing to sweep. */
   private readonly counted = new WeakSet<PendingSendsResult>();
 
+  /** Transfer to a local account → when its challenge window began here. An entry goes at the sweep that finds the transfer no longer on offer. */
+  private readonly windows = new Map<string, number>();
+
   constructor(private readonly host: ClaimHost) {}
+
+  /** May the sweep claim this? However it came, only once its window is over; one that never began here begins now. */
+  private windowOver(hash: string, now = Date.now()): boolean {
+    const began = this.windows.get(hash);
+    if (began === undefined) this.windows.set(hash, now);
+    // A clock set back must not hold a payment.
+    return began !== undefined && !(now >= began && now - began < CHALLENGE_WINDOW_MS);
+  }
 
   /**
    * Recipient-witnessed finality: wait the challenge window, then claim ONLY
@@ -64,7 +75,8 @@ export class Claims {
     if (!block.recipient) return;
     const appKeys = this.host.localKeys.get(block.recipient); // localKeys is keyed by engine accountId
     if (!appKeys) return; // not addressed to a local account
-    // The one place a challenge window starts: proof of a double spend comes on the sender's shard.
+    if (!this.windows.has(block.hash)) this.windows.set(block.hash, Date.now());
+    // Proof of a double spend comes on the sender's shard.
     net.watchEngineShard(ledger.getShardOf(block.accountId), FOREIGN_SHARD_MS);
     const signer = engineKeysFromAppPrivate(appKeys.priv);
     const isNft = block.type === 'nft-send';
@@ -106,12 +118,16 @@ export class Claims {
 
   private async sweep(): Promise<void> {
     const { ledger, net } = this.host;
+    const open = new Set([...this.host.localKeys.keys()].flatMap(pub =>
+      [...ledger.getUnclaimedForAccount(pub).map(u => u.sendBlockHash), ...ledger.getUnclaimedNftsForAccount(pub).map(u => u.nftSendHash)]));
+    for (const hash of this.windows.keys()) if (!open.has(hash)) this.windows.delete(hash);
     for (const [pub, keys] of this.host.localKeys) {
       const signer = engineKeysFromAppPrivate(keys.priv); // localKeys holds app keys; the engine needs engine keys
       // Safety gate (ownChainIsCurrent), checked only when there is work, so
       // the common empty sweep costs nothing.
-      const hasWork = ledger.getUnclaimedForAccount(pub).length > 0
-        || ledger.getUnclaimedNftsForAccount(pub).length > 0;
+      const sends = ledger.getUnclaimedForAccount(pub).filter(u => this.windowOver(u.sendBlockHash));
+      const nfts = ledger.getUnclaimedNftsForAccount(pub).filter(u => this.windowOver(u.nftSendHash));
+      const hasWork = sends.length > 0 || nfts.length > 0;
       const gate = this.host.ownWriteGate?.();
       if (hasWork && !gate && !(await this.ownChainIsCurrent(pub))) continue;
       // A server's gate takes one block per sweep at most: the next waits for this one to reach its relays. It checks
@@ -119,8 +135,7 @@ export class Claims {
       let current = !gate;
       const isCurrent = async () => current || (current = await this.ownChainIsCurrent(pub));
       let refused = false;
-      for (const { sendBlockHash, fromPub, amount } of ledger.getUnclaimedForAccount(pub)) {
-        if (ledger.inChallengeWindow(sendBlockHash)) continue;
+      for (const { sendBlockHash, fromPub, amount } of sends) {
         if (await this.host.voidedByReferees?.(sendBlockHash)) continue;
         const done = await gated(gate, pub, async () => {
           if (!await isCurrent()) return false;
@@ -136,8 +151,7 @@ export class Claims {
       }
       if (refused) continue;
       // NFTs too — needed for same-node transfers, since a node gets none of its own gossip.
-      for (const { nftSendHash, fromPub, tokenId } of ledger.getUnclaimedNftsForAccount(pub)) {
-        if (ledger.inChallengeWindow(nftSendHash)) continue;
+      for (const { nftSendHash, fromPub, tokenId } of nfts) {
         const done = await gated(gate, pub, async () => {
           if (!await isCurrent()) return false;
           const result = await ledger.createReceiveNft(pub, nftSendHash, signer, tokenId);

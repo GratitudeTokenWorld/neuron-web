@@ -143,6 +143,14 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
   let appKeys: Awaited<ReturnType<typeof generateKeyPair>>;
   beforeAll(async () => { appKeys = await generateKeyPair(); });
 
+  /** The sweep that finds the challenge windows over, after the one that began them. */
+  async function sweepLate(h: ClaimHost): Promise<void> {
+    const claims = new Claims(h);
+    await claims.sweepUnclaimedReceives();
+    vi.useFakeTimers({ now: Date.now() + 5_001, toFake: ['Date'] });
+    try { await claims.sweepUnclaimedReceives(); } finally { vi.useRealTimers(); }
+  }
+
   function gatedHost(o: { relayHead?: number; allow?: number } = {}) {
     const created: string[] = [];
     let runs = 0, allowed = o.allow ?? 0, heads = 0;
@@ -157,7 +165,7 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
       net: { publishEngineBlock: () => {}, saveEngineBlock: async () => {}, watchEngineShard: () => {} },
     });
     Object.assign(h.ledger, {
-      isEquivocated: () => false, inChallengeWindow: () => false, getShardOf: () => 0,
+      isEquivocated: () => false, getShardOf: () => 0,
       getUnclaimedForAccount: () => [1, 2, 3].map(i => ({ sendBlockHash: `p${i}`, fromPub: 'x', amount: 1 })),
       getUnclaimedNftsForAccount: () => [1, 2, 3].map(i => ({ nftSendHash: `n${i}`, fromPub: 'x', tokenId: `t${i}` })),
       createReceive: async (_p: string, hash: string) => { created.push(hash); return { block: { hash: `r-${hash}` } }; },
@@ -201,40 +209,58 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
 
   it('the sweep writes through the gate, and stops asking once it refuses', async () => {
     const { h, created, runs } = gatedHost({ relayHead: -1, allow: 1 });
-    await new Claims(h).sweepUnclaimedReceives();
+    await sweepLate(h);
     expect(created).toEqual(['p1']);
     expect(runs()).toBe(2);                      // the refusal ends this account's sweep: the next sweep retries
   });
 
-  it('the sweep leaves what was proven a moment ago, payments and NFTs, to the challenge window', async () => {
-    const { h, created } = gatedHost({ relayHead: -1, allow: 9 });
-    Object.assign(h.ledger, { inChallengeWindow: (hash: string) => hash === 'p1' || hash === 'n3' });
-    await new Claims(h).sweepUnclaimedReceives();
-    expect(created).toEqual(['p2', 'p3', 'n1', 'n2']);
+  it('the sweep leaves every payment and NFT to its challenge window, whoever began it, and no longer', async () => {
+    const { h, created, heads } = gatedHost({ relayHead: -1, allow: 99 }), claims = new Claims(h);
+    const began = (claims as unknown as { windows: Map<string, number> }).windows, sweep = () => claims.sweepUnclaimedReceives();
+    const t = Date.now();
+    vi.useFakeTimers({ now: t });
+    try {
+      await claims.autoReceiveEngine({ type: 'send', recipient: 'me', hash: 'p1', accountId: 'x' } as never);
+      vi.setSystemTime(t + 2_000);
+      await sweep();                                     // the first to see the other five
+      vi.setSystemTime(t + 4_999);
+      await claims.autoReceiveEngine({ type: 'send', recipient: 'me', hash: 'p1', accountId: 'x' } as never);   // heard again: not anew
+      await sweep();
+      expect([created, heads()]).toEqual([[], 0]);       // nor is a relay asked about nothing
+      vi.setSystemTime(t + 5_000);
+      await sweep();
+      expect(created).toEqual(['p1']);
+      vi.setSystemTime(t - 60_000);                      // a clock set back holds nothing
+      await sweep();
+      expect(created).toEqual(['p1', 'p1', 'p2', 'p3', 'n1', 'n2', 'n3']);
+      Object.assign(h.ledger, { getUnclaimedForAccount: () => [], getUnclaimedNftsForAccount: () => [] });
+      await sweep();
+      expect(began.size).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it('the sweep\'s NFT claims go through the gate too', async () => {
     const { h, created } = gatedHost({ relayHead: -1, allow: 0 });
     Object.assign(h.ledger, { getUnclaimedForAccount: () => [] });
-    await new Claims(h).sweepUnclaimedReceives();
+    await sweepLate(h);
     expect(created).toEqual([]);
   });
 
   it('a claim the gate refuses costs no request: the head is asked for only inside the gate', async () => {
     const refused = gatedHost({ relayHead: -1, allow: 0 });
-    await new Claims(refused.h).sweepUnclaimedReceives();
+    await sweepLate(refused.h);
     expect([refused.runs(), refused.heads()]).toEqual([1, 0]);
     const allowed = gatedHost({ relayHead: -1, allow: 2 });
-    await new Claims(allowed.h).sweepUnclaimedReceives();
+    await sweepLate(allowed.h);
     expect(allowed.heads()).toBe(1);             // asked once for the sweep, not once per claim
   });
 
   it('inside the gate, a server behind or unanswered claims nothing', async () => {
     const silent = gatedHost({ relayHead: undefined, allow: 9 });
-    await new Claims(silent.h).sweepUnclaimedReceives();
+    await sweepLate(silent.h);
     expect([silent.created, silent.runs()]).toEqual([[], 1]);
     const behind = gatedHost({ relayHead: 4, allow: 9 });
-    await new Claims(behind.h).sweepUnclaimedReceives();
+    await sweepLate(behind.h);
     expect([behind.created, behind.resynced]).toEqual([[], ['me']]);
   });
 
@@ -243,7 +269,7 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
     try {
       const { h } = gatedHost({ relayHead: -1, allow: 9 });
       Object.assign(h.ledger, { createReceive: async () => { throw new Error('EIO'); } });
-      await new Claims(h).sweepUnclaimedReceives();
+      await sweepLate(h);
       expect(said.mock.calls.flat()).toEqual([expect.stringMatching(/sweep failed: EIO/)]);
       vi.useFakeTimers();
       await new Claims(h).autoReceiveEngine({ type: 'send', recipient: 'me', hash: 'p9', accountId: 'x' } as never);

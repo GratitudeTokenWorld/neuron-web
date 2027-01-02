@@ -1049,8 +1049,9 @@ and its head (`registerVerifiedSend`): another block in a held place refuses the
 payment, and freezes the payer if the two are signed for the same place. It is also
 pulled when a relay lists a newer offer of space of
 its account, or that it was withdrawn (`refreshStorageProviders`). The 20 s pass sends only what this
-node made; a new peer is offered everything held. A send taken on a proof is left
-alone by the claim sweep for the challenge window (`EngineLedger.inChallengeWindow`).
+node made; a new peer is offered everything held. However a
+send came, by proof, by gossip on a held chain or with a pulled one, the claim sweep
+leaves it alone until the challenge window that began here for it is over (`Claims.windowOver`).
 
 **What a relay subscribes to** (`relay/p2p.ts`), for both networks: statically
 `accounts`, `generation`, `files`, `relays` — plus a **mirror** of every

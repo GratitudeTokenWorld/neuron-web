@@ -106,6 +106,8 @@ async function collect(w: Awaited<ReturnType<typeof world>>, days: number) {
   vi.setSystemTime(w.send.timestamp + days * DAY);
   await w.claims.checkPendingInbound(w.main.pub);
   await w.claims.sweepUnclaimedReceives();
+  vi.setSystemTime(Date.now() + 5_001);                  // its challenge window
+  await w.claims.sweepUnclaimedReceives();
   return w.owner.getAccountHead(w.main.pub)!;
 }
 
