@@ -10,7 +10,7 @@ import { syntheticDescriptor } from '../src/core/test-face.js';
 import { attestFace } from './attest.js';
 import { archiveAccountRecord, saveAccounts, setAccountOpenGate } from './accounts.js';
 import { ACCOUNTS_FILE, FACE_DB_FILE, FILES_FILE, KEYBLOBS_FILE, RECOVERY_SHARES_FILE, USERNAMES_FILE } from './config.js';
-import { faceDB, faceForAccount, findMatchingFace, saveFaceDB, setFaceDB } from './face.js';
+import { faceDB, faceForAccount, findMatchingFace, provisionalBindings, saveFaceDB, setFaceDB } from './face.js';
 import { rebindFace } from './face-rebind.js';
 import { pendingFaceUses } from './face-slots.js';
 import { archiveFileRecord, saveFiles } from './files.js';
@@ -81,6 +81,25 @@ describe('an attestation', () => {
     await saveFaceDB();
     expect(onDisk(FACE_DB_FILE)).toContain(first.pub);
     expect(onDisk(FACE_DB_FILE)).not.toContain(second.pub);
+  });
+
+  it('that fails at the checker leaves the slot the judge gave provisional, so that it can be given back', async () => {
+    const k = generateKeyPair();
+    expect((await attest(k)).ok).toBe(true);
+    const again = full(FACE_DB_FILE);
+    expect((await attest(k, '', face, PERSONHOOD_SPOTCHECK)).ok).toBe(false);
+    again();
+    expect(faceDB()[0]!.meta![k.pub]!.role).toBe('judge');
+    expect(provisionalBindings().map(([key]) => key)).toEqual([k.pub]);
+  });
+
+  it('asked for twice at once is written once, and a failure leaves nothing of either', async () => {
+    const k = generateKeyPair(), again = full(FACE_DB_FILE);
+    const two = await Promise.all([attest(k, 'zed'), attest(k, 'zed', face, PERSONHOOD_SPOTCHECK)]);
+    expect(two.map(o => o.ok)).toEqual([false, false]);
+    expect([faceDB().length, usernameRegistry.size]).toEqual([0, 0]);
+    again();
+    expect((await attest(k, 'zed')).ok).toBe(true);
   });
 
   it('of two people asking for one name at the same moment goes to one', async () => {

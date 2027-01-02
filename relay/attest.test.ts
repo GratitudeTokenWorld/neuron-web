@@ -50,6 +50,13 @@ describe('attestation v2 at issue', () => {
     expect(out.attestation.expiresAt - out.attestation.issuedAt).toBe(MAX_ATTESTATION_TTL_MS);
   });
 
+  it('a match never moves the stored face, or a look-alike would pull it to themselves (S55)', async () => {
+    await attest('testnet', generateKeyPair().pub);
+    const near = face.map((v, i) => (i === 0 ? v + 0.05 : v));
+    expect((await attest('testnet', generateKeyPair().pub, { descriptor: near }))).toMatchObject({ ok: true, matched: 'matched' });
+    expect(faceDB().map(f => f.descriptor)).toEqual([face]);
+  });
+
   it('refuses a malformed descriptor before any state changes', async () => {
     const out = await attest('testnet', generateKeyPair().pub, { descriptor: [1, 2, 3] });
     expect(out.ok).toBe(false);

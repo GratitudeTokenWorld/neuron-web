@@ -134,6 +134,13 @@ export function markSlotComplete(e: FaceEntry, accountId: string) {
 export const RELEASED_KEPT = 8;
 
 /** Undo a binding nothing was signed for; `created`: its face was stored for it, and goes with it unless another key holds it by now. */
+/** Undo of a bindSlot on a slot this key already held (attest.ts, a write that failed). */
+export function restoreSlotMeta(e: FaceEntry, accountId: string, before: SlotMeta | undefined) {
+  if (!e.bound || !Object.hasOwn(e.bound, accountId)) return;   // given back or wiped meanwhile
+  const { [accountId]: _now, ...rest } = e.meta ?? {};
+  e.meta = before ? { ...rest, [accountId]: before } : rest;
+  if (isProvisional(slotMeta(e, accountId))) provisionalIndex.set(ikey(e.network, accountId), e);
+}
 export function dropBinding(e: FaceEntry, accountId: string, created: boolean) {
   takeBinding(e, accountId);
   const i = created && e.count === 0 ? faceDescriptorDB.indexOf(e) : -1;

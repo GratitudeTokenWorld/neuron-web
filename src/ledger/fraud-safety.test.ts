@@ -139,7 +139,7 @@ describe('a proven send beside the chain held here', () => {
   it.each(Object.keys(forks))('two signed blocks in one place, %s: refused and frozen, and again after a restart', (where) => {
     const payer = openChain(), me = openChain(), { held, shown, sibling, pay } = forks[where]!(payer, me);
     const l = holding(held);
-    expect(l.registerVerifiedSend(packet(shown, pay.hash), pub(me))).toEqual({ ok: false, error: 'sender equivocated' });
+    expect(l.registerVerifiedSend(packet(shown, pay.hash), pub(me))).toEqual({ ok: false, error: 'sender equivocated', fork: sibling });
     expect([l.isEquivocated(pub(payer)), offered(l, me)]).toEqual([true, [0, 0]]);
     expect(l.allBlocks.has(sibling.hash)).toBe(true);        // what the node writes down
     const again = testLedger();

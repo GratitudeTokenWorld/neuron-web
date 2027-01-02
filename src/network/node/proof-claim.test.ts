@@ -55,6 +55,12 @@ describe('claimViaProofWith', () => {
     expect(done.calls).toEqual([]);
   });
 
+  it('a payer shown to have signed two blocks in one place: the second is on disk before the refusal, for it freezes them again', async () => {
+    const shown = harness({ registerVerifiedSend: () => ({ ok: false, error: 'sender equivocated', fork: sendBlock({ hash: 'second' }) }) });
+    expect(await claimViaProofWith(shown.deps, 'me', 's', SEND)).toBe(false);
+    expect(shown.calls).toEqual(['save:second']);
+  });
+
   it('an NFT registers + persists its verified mint BEFORE the transfer', async () => {
     const nft = sendBlock({ type: 'nft-send', tokenId: 't1' } as Partial<EngineBlock>);
     const { deps, calls } = harness({ fetchHeadProof: async () => packetOf(nft) });

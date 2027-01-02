@@ -16,7 +16,7 @@ export interface ProofClaimDeps {
   fetchMintProof(tokenId: string): Promise<MintProof | null>;
   hasNftInfo(tokenId: string): boolean;
   registerVerifiedMint(mint: MintProof, tokenId: string): { ok: boolean; error?: string };
-  registerVerifiedSend(packet: CounterpartyPacket, recipientPub: string): { ok: boolean; error?: string };
+  registerVerifiedSend(packet: CounterpartyPacket, recipientPub: string): { ok: boolean; error?: string; fork?: EngineBlock };
   /** Persist a proof-registered block: nothing else rebuilds it after a reload. */
   saveEngineBlock(block: EngineBlock): Promise<void>;
   /** The normal challenge-window claim, which also hears the sender's shard for evidence against it. */
@@ -52,6 +52,8 @@ export async function claimViaProofWith(
     }
 
     const reg = deps.registerVerifiedSend(packet, recipientPub);
+    // At once, not with the next save: a freeze lives in memory, and only the stored pair freezes the payer again after a restart.
+    if (reg.fork) await deps.saveEngineBlock(reg.fork).catch(() => {});
     if (!reg.ok) return reg.error === 'already claimed'; // claimed ⇒ nothing left to do
     // Persist the proven send — the only evidence the sender gave it up; without
     // it a reload hands an NFT back to them.
