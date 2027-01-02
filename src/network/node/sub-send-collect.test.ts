@@ -95,6 +95,7 @@ async function world(o: { checkpoint?: boolean } = {}) {
       for (const b of relay.ledger!.getAccountChain(id)) if (!start || b.index > start.checkpoint.index) owner.addBlock(b);
     },
     emit: () => {},
+    later: () => {},
     voidedByReferees: async () => false,
   } as unknown as ClaimHost;
   return { owner, main, bob, device, send, amount: BigInt(amount), claims: new Claims(host), resynced, started, chain };

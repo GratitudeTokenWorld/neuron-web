@@ -37,6 +37,7 @@ function host(settled: ReadonlySet<string> = new Set(), unshown: string[] = []) 
     bases: () => ['http://r1:9092'],
     resync: (id: string) => { resynced.push(id); },
     emit: () => {},
+    later: () => {},
   } as unknown as ClaimHost;
   return { h, resynced };
 }
@@ -165,7 +166,7 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
       net: { publishEngineBlock: () => {}, saveEngineBlock: async () => {}, watchEngineShard: () => {} },
     });
     Object.assign(h.ledger, {
-      isEquivocated: () => false, getShardOf: () => 0,
+      isEquivocated: () => false, getBlock: () => undefined, getShardOf: () => 0,
       getUnclaimedForAccount: () => [1, 2, 3].map(i => ({ sendBlockHash: `p${i}`, fromPub: 'x', amount: 1 })),
       getUnclaimedNftsForAccount: () => [1, 2, 3].map(i => ({ nftSendHash: `n${i}`, fromPub: 'x', tokenId: `t${i}` })),
       createReceive: async (_p: string, hash: string) => { created.push(hash); return { block: { hash: `r-${hash}` } }; },
@@ -237,6 +238,24 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
       await sweep();
       expect(began.size).toBe(0);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('what nobody began a window for: its payer is heard and pulled once, only where held behind; a stop begins all anew', async () => {
+    const { h, created, resynced } = gatedHost({ relayHead: -1, allow: 99 }), claims = new Claims(h), later: number[] = [], heard: number[] = [];
+    Object.assign(h, { later: (_: () => void, ms: number) => { later.push(ms); } });
+    Object.assign(h.net, { watchEngineShard: (shard: number) => { heard.push(shard); } });
+    const behind: Record<string, number> = { x: 4, y: 9 };
+    Object.assign(h.ledger, {
+      getShardOf: (pub: string) => pub.charCodeAt(0), getBlock: (hash: string) => ({ index: Number(hash[1]) + 4 }),
+      getAccountHead: (pub: string) => (pub in behind ? { index: behind[pub] } : undefined),
+      getUnclaimedForAccount: () => [['p1', 'x'], ['p2', 'x'], ['p3', 'y'], ['p4', 'z']].map(([sendBlockHash, fromPub]) => ({ sendBlockHash, fromPub, amount: 1 })),
+    });
+    const all = ['x', 'y', 'z'].map(p => p.charCodeAt(0));
+    await claims.sweepUnclaimedReceives(); await claims.sweepUnclaimedReceives();
+    expect([resynced, heard, later, created]).toEqual([['x'], all, [5_000], []]);
+    vi.useFakeTimers({ now: Date.now() + 5_001, toFake: ['Date'] });
+    try { claims.stopped(); await claims.sweepUnclaimedReceives(); } finally { vi.useRealTimers(); }
+    expect([resynced, heard, later, created]).toEqual([['x', 'x'], [...all, ...all], [5_000, 5_000], []]);
   });
 
   it('the sweep\'s NFT claims go through the gate too', async () => {

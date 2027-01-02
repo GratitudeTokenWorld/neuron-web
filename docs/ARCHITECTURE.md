@@ -1040,7 +1040,7 @@ where it would fork holders by arrival order. At most 16 devices of one person a
 held, counted in the step that holds them (`deviceFits`). The shards of our own
 accounts and devices are heard for good, a stranger's for 15 min after its last
 payment to us or pull (`Libp2pNetwork.watchEngineShard`, ASSUMED), renewed
-wherever a challenge window starts (`Claims.autoReceiveEngine`). A held chain whose
+wherever a challenge window starts (`Claims.listen`). A held chain whose
 shard is no longer heard falls behind. It is pulled when a payment of its account
 is taken by proof past the end we hold, or a second block in that payment's place
 would never be compared with it; the claim does not wait for the pull. Where we do
@@ -1052,6 +1052,8 @@ its account, or that it was withdrawn (`refreshStorageProviders`). The 20 s pass
 node made; a new peer is offered everything held. However a
 send came, by proof, by gossip on a held chain or with a pulled one, the claim sweep
 leaves it alone until the challenge window that began here for it is over (`Claims.windowOver`).
+What a stop or a closed page left unclaimed gets a whole window again at the next
+start, with the payer's shard heard and its chain pulled as above.
 
 **What a relay subscribes to** (`relay/p2p.ts`), for both networks: statically
 `accounts`, `generation`, `files`, `relays` — plus a **mirror** of every

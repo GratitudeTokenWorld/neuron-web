@@ -20,7 +20,7 @@ export interface ClaimHost {
   ledger: Pick<EngineLedger,
     | 'isEquivocated' | 'createReceive' | 'createReceiveNft' | 'addBlock'
     | 'unshownClaims' | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'transferSettled' | 'getAccountHead'
-    | 'getAccountChain' | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'getShardOf' | 'network'>;
+    | 'getAccountChain' | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'getShardOf' | 'getBlock' | 'network'>;
   net: Pick<Libp2pNetwork, 'publishEngineBlock' | 'saveEngineBlock' | 'watchEngineShard'>;
   /** Keyed by engine accountId; app keys (the engine signer is derived). */
   localKeys: ReadonlyMap<string, KeyPair>;
@@ -30,6 +30,8 @@ export interface ClaimHost {
   /** `sendHash`: the payment the chain is pulled for. */
   resync(accountId: string, sendHash?: string): void;
   emit(event: string, data: unknown): void;
+  /** A timer that a stop() ends. */
+  later(fn: () => void, ms: number): void;
   /** A block registered from a proof: somebody else published it. */
   fromOthers?(block: EngineBlock): void;
   /** Devices of `pub`, as relays name them (own-devices.ts). */
@@ -57,13 +59,26 @@ export class Claims {
 
   constructor(private readonly host: ClaimHost) {}
 
-  /** May the sweep claim this? However it came, only once its window is over; one that never began here begins now. */
+  /** May the sweep claim this? However it came, only once its window is over. */
   private windowOver(hash: string, now = Date.now()): boolean {
     const began = this.windows.get(hash);
-    if (began === undefined) this.windows.set(hash, now);
     // A clock set back must not hold a payment.
     return began !== undefined && !(now >= began && now - began < CHALLENGE_WINDOW_MS);
   }
+
+  /** What a challenge window is for: a second block in the place of `sender`'s payment at `index` would show meanwhile. */
+  private listen(sender: string, index: number): void {
+    const { ledger, net } = this.host;
+    // Proof of a double spend comes on the sender's shard.
+    net.watchEngineShard(ledger.getShardOf(sender), FOREIGN_SHARD_MS);
+    // The sender's chain held here ends earlier (the payment was taken by proof): that second block would only wait for its
+    // parent, never be compared.
+    const head = ledger.getAccountHead(sender);
+    if (head && head.index < index) this.host.resync(sender);
+  }
+
+  /** The node stops: it hears nobody's shard any more, so what is still on offer waits anew. */
+  stopped(): void { this.windows.clear(); }
 
   /**
    * Recipient-witnessed finality: wait the challenge window, then claim ONLY
@@ -76,8 +91,6 @@ export class Claims {
     const appKeys = this.host.localKeys.get(block.recipient); // localKeys is keyed by engine accountId
     if (!appKeys) return; // not addressed to a local account
     if (!this.windows.has(block.hash)) this.windows.set(block.hash, Date.now());
-    // Proof of a double spend comes on the sender's shard.
-    net.watchEngineShard(ledger.getShardOf(block.accountId), FOREIGN_SHARD_MS);
     const signer = engineKeysFromAppPrivate(appKeys.priv);
     const isNft = block.type === 'nft-send';
     const claim = async () => {
@@ -101,16 +114,13 @@ export class Claims {
     };
     // Caught: thrown from a timer it would end a server's process. The entry stays for the sweep.
     setTimeout(() => { claim().catch((e: unknown) => console.warn(`[Claims] not claimed yet: ${(e as Error).message}`)); }, CHALLENGE_WINDOW_MS);
-    // Taken by proof while the sender's chain held here ends earlier: a second block in this one's place would only wait for its
-    // parent, never be compared. Pulled beside the claim, which does not wait for it.
-    const head = ledger.getAccountHead(block.accountId);
-    if (head && head.index < block.index) this.host.resync(block.accountId);
+    this.listen(block.accountId, block.index);   // beside the claim, which waits for no pull
   }
 
   // Fallback claim path: the receive events fire once per block hash (gossip
   // dedup), so a missed delivery is never re-emitted. This works off the
-  // ledger's unclaimed sends however they arrived. Runs 4 s after start, every
-  // 20 s, and 1 s after addLocalKey().
+  // ledger's unclaimed sends however they arrived. Runs 6 s after start, every
+  // 20 s, and 1.5 s after addLocalKey().
   async sweepUnclaimedReceives(): Promise<void> {
     // Never rejects: it runs from timers, where a throw would end a server's process. The next sweep tries again.
     try { await this.sweep(); } catch (e) { console.warn(`[Claims] sweep failed: ${(e as Error).message}`); }
@@ -118,9 +128,19 @@ export class Claims {
 
   private async sweep(): Promise<void> {
     const { ledger, net } = this.host;
-    const open = new Set([...this.host.localKeys.keys()].flatMap(pub =>
-      [...ledger.getUnclaimedForAccount(pub).map(u => u.sendBlockHash), ...ledger.getUnclaimedNftsForAccount(pub).map(u => u.nftSendHash)]));
+    const open = new Map([...this.host.localKeys.keys()].flatMap(pub => [
+      ...ledger.getUnclaimedForAccount(pub).map(u => [u.sendBlockHash, u.fromPub] as const),
+      ...ledger.getUnclaimedNftsForAccount(pub).map(u => [u.nftSendHash, u.fromPub] as const)]));
     for (const hash of this.windows.keys()) if (!open.has(hash)) this.windows.delete(hash);
+    // On offer, and no window began here: left from before a restart, as a rule. It begins now; one pull a sender.
+    const fresh = new Map<string, number>();
+    for (const [hash, sender] of open) {
+      if (this.windows.has(hash)) continue;
+      this.windows.set(hash, Date.now());
+      fresh.set(sender, Math.max(fresh.get(sender) ?? 0, ledger.getBlock(hash)?.index ?? 0));
+    }
+    if (fresh.size > 0) this.host.later(() => { void this.sweepUnclaimedReceives(); }, CHALLENGE_WINDOW_MS);
+    for (const [sender, index] of fresh) this.listen(sender, index);
     for (const [pub, keys] of this.host.localKeys) {
       const signer = engineKeysFromAppPrivate(keys.priv); // localKeys holds app keys; the engine needs engine keys
       // Safety gate (ownChainIsCurrent), checked only when there is work, so

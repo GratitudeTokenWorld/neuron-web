@@ -962,6 +962,35 @@ describe('a client holds its own chains and those it dealt with, not what its sh
     expect(await swept(node, own)).toEqual([]);
   });
 
+  it('closed within the window: after the restart the payer is heard and its chain pulled again before the payment is claimed', async () => {
+    for (const honest of [false, true]) {
+      const { node, own, app, payer, missed, before, pay, signal } = await returning();
+      signal(); await settled();
+      await node.stop();
+      const again = new NeuronNode('testnet', testIdentityPolicy()), timers: [() => void, number][] = [], shard = again.ledger.getShardOf(pub(payer));
+      nodes.push(again);
+      again.localKeys.set(pub(own), app);
+      (again as unknown as { later(fn: () => void, ms: number): void }).later = (fn, ms) => { timers.push([fn, ms]); };
+      const pulls = vi.spyOn(again.net, 'requestEngineDelta').mockImplementation(() => {});
+      await again.start();
+      expect(again.ledger.getUnclaimedForAccount(pub(own)).map(u => u.sendBlockHash)).toEqual([pay.hash]);
+      for (const [fn] of timers.splice(0).filter(t => t[1] <= 6_000)) fn();
+      await settled();
+      expect(pulls.mock.calls.filter(c => c[0] === pub(payer))).toEqual([[pub(payer), 0, shard]]);
+      expect([...(again.net as unknown as Shards).watchedEngineShards.keys(), ...(again.net as unknown as Shards).subscribedEngineShards]).toContain(shard);
+      expect(again.ledger.getAccountHead(pub(own))?.index).toBe(0);
+      expect(timers.some(t => t[1] === 5_000)).toBe(true);      // not left to the 20 s sweep
+      if (!honest) {
+        await hear(again, send(before, openChain(), 9n));
+        for (const b of [missed, pay]) await hear(again, b);    // a holder answers
+        await settled();
+      }
+      expect(await swept(again, own)).toEqual(honest ? [pay.hash] : []);
+      expect(again.ledger.isEquivocated(pub(payer))).toBe(!honest);
+      h.rows.clear(); h.pending = [];
+    }
+  });
+
   it('a held chain left behind is pulled when a relay lists a newer offer of space of its account, or that it was withdrawn', async () => {
     const { node } = await me(), c = openChain(), stranger = openChain(), asked = vi.spyOn(node.net, 'requestEngineDelta');
     const offer = append(c, { type: 'storage-register', storage: { deviceId: 'd', capacityGB: 5 } });

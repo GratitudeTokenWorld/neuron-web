@@ -174,6 +174,7 @@ export class NeuronNode extends EventEmitter {
       bases: () => this.relays.bakedFirst(),
       resync: (accountId, sendHash) => this.engineResyncAccount(accountId, sendHash),
       emit: (event, data) => this.emit(event, data),
+      later: (fn, ms) => this.later(fn, ms),
       ownWriteGate: () => this.ownWriteGate,
       fromOthers: (block) => { this.publishedBlocks.add(block); },
       // D21: a send old enough to have been recalled is claimed only if no referee voided it.
@@ -529,11 +530,11 @@ export class NeuronNode extends EventEmitter {
     this.net.subscribeEngineShard(this.ledger.getShardOf(pub)); // queues if not running
     if (this.status !== 'stopped') {
       this.startInboxWatch(pub);
-      this.later(() => { void this.claims.sweepUnclaimedReceives(); }, 1000);
       // An account added after start (recovery, new device) pulls its own chain
       // and asks the archive for sends made while it was offline.
       this.later(() => {
         this.engineResyncAccount(pub); void this.claims.checkPendingInbound(pub); this.syncOwnFilesSoon(); void this.nameOwnDevice(pub);
+        void this.claims.sweepUnclaimedReceives();
       }, 1500);
     }
   }
@@ -621,7 +622,6 @@ export class NeuronNode extends EventEmitter {
     }, 20_000);
 
     this.later(() => { void this.publishLocalData(); }, 3000);
-    this.later(() => { void this.claims.sweepUnclaimedReceives(); }, 4000);
     // TURN credentials are minted per relay, so smoke needs the relay bases.
     // Provider discovery (storage blocks gossip per shard, so without it the
     // pool is only us) retries early because the first try races relay setup.
@@ -635,6 +635,7 @@ export class NeuronNode extends EventEmitter {
         this.engineResyncAccount(pub);
         void this.claims.checkPendingInbound(pub);
       }
+      void this.claims.sweepUnclaimedReceives();   // pulls the payers of what was left on offer, then claims
       this.syncOwnFilesSoon();
     }, 6000);
     // Backstop: a missed inbox signal heals within a minute, without a reload.
@@ -748,6 +749,7 @@ export class NeuronNode extends EventEmitter {
     this.deferredEngineBlocks.clear();
     this.processedInbox.clear();
     this.interest.clear();
+    this.claims.stopped();
     this.watchedInboxes.clear();
     this.status = 'stopped';
     this.startTime = null;
