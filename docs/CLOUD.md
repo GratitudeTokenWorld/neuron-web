@@ -3,7 +3,7 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2027-01-01, 14:33): no relay is running.** The three of that morning (generation 12) were deleted by the two-hour rule; the next ones start at **generation 14** or above ([Relay boxes](#relay-boxes)).
+**State (2027-01-02, 10:10): three relays run**, generation 14 ([Relay boxes](#relay-boxes)).
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
 (read-only `list`/`show` are fine). Creating these boxes and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01). They are deleted once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01).
 
@@ -87,9 +87,11 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**None since 2027-01-01, 19:42.** The three of 16:25 (generation 13, table below; the baked addresses and keys are still theirs) were deleted by the two-hour rule. They held only the probes' own records (no face, no name, no recovery share), and nothing was copied. A rebuild needs new addresses and keys baked, and generation 14.
+**Three since 2027-01-02, 10:10, generation 14**, rebuilt by the checklist below (table below). They bring the price by what others really keep, large files in slices, the free-space rule and refusing a file (DECISIONS 2027-01-02).
 
-**What they ran,** for the record: relay program and app at `db1e4e5` since 18:33 (a sender sees which payments were taken, `/claims`), no reset; both probes passed again, served files compared. `backfill-smoke` stops relay-2 for eight seconds, so a young process there after it is no crash. Before that `2c25e04`, 18:13: the app asks about devices added elsewhere; `a37912d`, 17:51: only unclaimed payments are named (S5). Before that `9bfb171`, which has the face-check changes of 2027-01-01 and adding a device by QR code: both probes passed, all three judge, STUN and TURN answer; relay-1 rebooted for system updates. **Not run:** opening an account with one of the three down; the new head-turn rule with real cameras here; that a claimed payment is no longer named (unit tests only, the probes claim none).
+**Before that there were none since 2027-01-01, 19:42.** The three of that day at 16:25 (generation 13) were deleted by the two-hour rule. They held only the probes' own records (no face, no name, no recovery share), and nothing was copied.
+
+**What those ran,** for the record: relay program and app at `db1e4e5` since 18:33 (a sender sees which payments were taken, `/claims`), no reset; both probes passed again, served files compared. `backfill-smoke` stops relay-2 for eight seconds, so a young process there after it is no crash. Before that `2c25e04`, 18:13: the app asks about devices added elsewhere; `a37912d`, 17:51: only unclaimed payments are named (S5). Before that `9bfb171`, which has the face-check changes of 2027-01-01 and adding a device by QR code: both probes passed, all three judge, STUN and TURN answer; relay-1 rebooted for system updates. **Not run:** opening an account with one of the three down; the new head-turn rule with real cameras here; that a claimed payment is no longer named (unit tests only, the probes claim none).
 
 **Before that there were none since 2027-01-01, 14:33.** The three before these were deleted by the two-hour rule. They held only the probes' own records (one account, no face), and nothing was copied.
 
@@ -115,9 +117,9 @@ fresh identities and new IPs. Earlier boxes' addresses are in HISTORY.md → §1
 
 | Box | IPv4 | IPv6 | TLS hostname | peerId |
 |---|---|---|---|---|
-| `neuron-relay-1` | 185.104.183.48 | 2a06:1fc0:0:1::4b3 | `185-104-183-48.nip.io` | `12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW` |
-| `neuron-relay-2` | 185.104.181.133 | 2a06:1fc0:0:1::2a5 | `185-104-181-133.nip.io` | `12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y` |
-| `neuron-relay-3` | 185.104.181.67 | 2a06:1fc0:0:1::74d | `185-104-181-67.nip.io` | `12D3KooWFb6H4auzkQYNpZQG4ycAs9iyLaYicCkymAG7USKqrzuu` |
+| `neuron-relay-1` | 185.104.183.235 | 2a06:1fc0:0:1::7c8 | `185-104-183-235.nip.io` | `12D3KooWLoXkh2mhAUqqvs4WUQZR1YAsGnXSUbvqFYhFBA1cBrLR` |
+| `neuron-relay-2` | 185.104.183.48 | 2a06:1fc0:0:1::59a | `185-104-183-48.nip.io` | `12D3KooWKDVLaCfdw5m348MDP7hDkAikuHmRDFALjNuQgn4rbg18` |
+| `neuron-relay-3` | 185.104.181.19 | 2a06:1fc0:0:1::7ba | `185-104-181-19.nip.io` | `12D3KooWCt27jbQe4rMaDqwP7a8NdiZNerh9txF8KWwUEp5EePVD` |
 
 **TLS (since 2026-12-19).** Each box runs Caddy on 443 for its hostname:
 `https://<host>/…` → the HTTP API (9092, including the `/smoke-hub`
@@ -462,8 +464,8 @@ baked values for a dev stack without any edit (`E2E_RELAYS` for the specs).
 ### Baked attester keys
 
 Since D0 (2026-12-19) consensus trusts only the attester keys baked into
-`src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.183.48`)
-`0310958e…`, relay-2 (`185.104.181.133`) `03bbf58a…`, relay-3 (`185.104.181.67`)
+`src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.183.235`)
+`0310958e…`, relay-2 (`185.104.183.48`) `03bbf58a…`, relay-3 (`185.104.181.19`)
 `02c952bf…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
 `.relay-data/.relay-attester-key.json` and survives wipes, so a redeploy keeps
 it; a **rebuilt** box gets a new key. After a rebuild: read the new key from

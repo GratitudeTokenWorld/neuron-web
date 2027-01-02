@@ -252,6 +252,9 @@ count from 182 to 123. (The `DAGLedger` class itself was deleted on 2026-09-23.)
   (`47ca823`, updated in place the same day, last to `f593cc6`).
 - **2026-12-28** — both boxes removed at Lucian's instruction (relay `f593cc6` plus the log lines of `701eedb`, app `9529318`),
   and rebuilt the same evening with his permission on a fresh network at generation 10 (`2add68b`).
+- **2027-01-01** — three boxes twice: generation 12 (deleted 14:33) and generation 13 (16:25 to 19:42), both by the two-hour rule. The addresses
+  of generation 13, for reference only: 185.104.183.48, 185.104.181.133, 185.104.181.67 (the first came back on relay-2 of generation 14).
+- **2027-01-02** — three boxes again, generation 14: the price by what others keep, slices, the free-space rule, refusing a file.
 
 **Relay state and wipes.**
 - Until 2026-12-15 only the three relay key files and the share store were

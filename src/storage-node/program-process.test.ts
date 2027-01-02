@@ -105,7 +105,7 @@ describe('the program itself, as systemd sees it end', () => {
   }, 120_000);
 
   it('so does a relay address that cannot be used, which no restart puts right', () => {
-    writeFileSync(config, JSON.stringify({ ...settings, relays: ['/ip4/127.0.0.1/tcp/9091/p2p/12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW'] }));
+    writeFileSync(config, JSON.stringify({ ...settings, relays: ['/ip4/127.0.0.1/tcp/9091/p2p/12D3KooWLoXkh2mhAUqqvs4WUQZR1YAsGnXSUbvqFYhFBA1cBrLR'] }));
     const r = run(['init']);
     expect([r.code, r.err]).toEqual([EXIT_CONFIG, expect.stringMatching(/is not a WebSocket relay address: not started/)]);
   }, 120_000);

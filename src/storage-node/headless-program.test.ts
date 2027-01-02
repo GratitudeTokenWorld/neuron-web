@@ -52,8 +52,8 @@ import { accountRecordPayload } from '../network/account-resolver';
 import { sign } from '../engine/core/keys';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 
-const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW';
-const B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y';
+const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWLoXkh2mhAUqqvs4WUQZR1YAsGnXSUbvqFYhFBA1cBrLR';
+const B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWKDVLaCfdw5m348MDP7hDkAikuHmRDFALjNuQgn4rbg18';
 const KEY = { accessKeyId: 'AKIDNEURONPROGRAM', secretAccessKey: 'neuron/Program+Secret/0123456789/abcdefgh' };
 const SCOPED = { accessKeyId: 'AKIDNEURONLIMITED', secretAccessKey: 'neuron/Limited+Secret/0123456789/abcdefgh' };
 

@@ -35,9 +35,9 @@ your local dev relay + 2–3 browser profiles.
 
 | Relay | IP | TLS hostname | peerId | Baked into the client? |
 |---|---|---|---|---|
-| relay-1 | `185.104.183.48` | `185-104-183-48.nip.io` | `12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW` | yes (wss) |
-| relay-2 | `185.104.181.133` | `185-104-181-133.nip.io` | `12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y` | yes (wss) |
-| relay-3 | `185.104.181.67` | `185-104-181-67.nip.io` | `12D3KooWFb6H4auzkQYNpZQG4ycAs9iyLaYicCkymAG7USKqrzuu` | yes (wss) |
+| relay-1 | `185.104.183.235` | `185-104-183-235.nip.io` | `12D3KooWLoXkh2mhAUqqvs4WUQZR1YAsGnXSUbvqFYhFBA1cBrLR` | yes (wss) |
+| relay-2 | `185.104.183.48` | `185-104-183-48.nip.io` | `12D3KooWKDVLaCfdw5m348MDP7hDkAikuHmRDFALjNuQgn4rbg18` | yes (wss) |
+| relay-3 | `185.104.181.19` | `185-104-181-19.nip.io` | `12D3KooWCt27jbQe4rMaDqwP7a8NdiZNerh9txF8KWwUEp5EePVD` | yes (wss) |
 
 ## Before you start
 

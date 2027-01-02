@@ -23,9 +23,9 @@ import type { Hex } from './hash.js';
 /** k: distinct trusted attesters an open needs. Never below 2 in a build (vite.config.ts → requiredAttesters). */
 export const IDENTITY_QUORUM = 2;
 
-const RELAY_1 = '0310958e4029847c97e4f7f3397bf5d6bd68718fd6438e195987773639d2914334'; // 185.104.183.48
-const RELAY_2 = '03bbf58ad0c12697ab6608db0c380e6f4b2be7d5bfcdd592b2179a8dbca94483c5'; // 185.104.181.133
-const RELAY_3 = '02c952bf04d7f23e3add7afccdda2fe7db4a0944a6468922a399a1185b5dd16851'; // 185.104.181.67
+const RELAY_1 = '0246610d6dcf44fb8b51a8d81dc7c41bfe45e85c2b86d8abcf450c370142f6ed9d'; // 185.104.183.235
+const RELAY_2 = '02b253fd333185b6af05160d1de2668c70ce500b9aacf17c0809c697998684569b'; // 185.104.183.48
+const RELAY_3 = '028b934cce4989b3e92f8420e1b02a646a2d21bc2bc331991eabc07a6801efc42c'; // 185.104.181.19
 
 export const BAKED_ATTESTERS: Readonly<Record<string, readonly Hex[]>> = {
   testnet: [RELAY_1, RELAY_2, RELAY_3],

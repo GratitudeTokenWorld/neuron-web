@@ -11,9 +11,9 @@ import { ConfigError } from './program-config';
 
 /** vite.config.ts BOOTSTRAP_ADDRS without LOCAL_ONLY (headless-constants.test.ts keeps the two equal). */
 export const PRODUCTION_RELAYS: readonly string[] = [
-  '/dns4/185-104-183-48.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWEuyNR7DkZiP5Li7CBtnhBBiHBfnU2YpBAS3h6Rw3sZEW',
-  '/dns4/185-104-181-133.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWPwJt9efkgxNH4SCoWdqqWkez7PebEiZW9sGk5rL6kS4Y',
-  '/dns4/185-104-181-67.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWFb6H4auzkQYNpZQG4ycAs9iyLaYicCkymAG7USKqrzuu',
+  '/dns4/185-104-183-235.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWLoXkh2mhAUqqvs4WUQZR1YAsGnXSUbvqFYhFBA1cBrLR',
+  '/dns4/185-104-183-48.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWKDVLaCfdw5m348MDP7hDkAikuHmRDFALjNuQgn4rbg18',
+  '/dns4/185-104-181-19.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWCt27jbQe4rMaDqwP7a8NdiZNerh9txF8KWwUEp5EePVD',
 ];
 
 /** Each development switch and the one value a server runs it at; absent reads as that value too. */

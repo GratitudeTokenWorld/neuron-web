@@ -520,7 +520,7 @@ export async function relayFiles(
  * whole time.
  */
 export const RELAY_BASES = (process.env.E2E_RELAYS
-  ?? 'http://localhost:9092,https://185-104-183-48.nip.io,https://185-104-181-133.nip.io,https://185-104-181-67.nip.io').split(',');
+  ?? 'http://localhost:9092,https://185-104-183-235.nip.io,https://185-104-183-48.nip.io,https://185-104-181-19.nip.io').split(',');
 
 
 /** Seed the synthetic face before the app boots, and on every later load. */
