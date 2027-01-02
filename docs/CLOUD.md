@@ -87,7 +87,7 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**Three since 2027-01-02, 10:10, generation 14**, rebuilt by the checklist below (table below). They bring the price by what others really keep, large files in slices, the free-space rule and refusing a file (DECISIONS 2027-01-02).
+**Three since 2027-01-02, 10:10, generation 14**, rebuilt by the checklist below (table below). They bring the price by what others really keep, large files in slices, the free-space rule and refusing a file (DECISIONS 2027-01-02). Relay program and app at `3b2a8e4`. Verified the same morning: `g1-resolve-smoke` and `backfill-smoke` passed, served files compared, all three judge, STUN and TURN answer, no restarts but our own. **Not run:** opening an account with one of the three down; slices between real browsers (they start at 80 steady people).
 
 **Before that there were none since 2027-01-01, 19:42.** The three of that day at 16:25 (generation 13) were deleted by the two-hour rule. They held only the probes' own records (no face, no name, no recovery share), and nothing was copied.
 
@@ -238,7 +238,7 @@ IPs/peerIds you get.
      `/turn-credentials` → 200;
    - one after the other, a minute apart (together they run into the relays' limit per address and fail):
    - `npx tsx scripts/g1-resolve-smoke.mts` → ALL CHECKS PASSED (the count is in
-     the script's header: 39 per relay + 19 network-wide, 136 with three relays). Since D14 its probe identity is
+     the script's header: 47 per relay + 19 network-wide, 160 with three relays). Since D14 its probe identity is
      signed on each box over ssh (`scripts/probe-identity.mts`), so it needs the
      ops key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`), and it checks
      `/judge/status` reports a judge and `/judge/dev-synthetic` is 404. Its cross-relay checks are
@@ -465,8 +465,8 @@ baked values for a dev stack without any edit (`E2E_RELAYS` for the specs).
 
 Since D0 (2026-12-19) consensus trusts only the attester keys baked into
 `src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.183.235`)
-`0310958e…`, relay-2 (`185.104.183.48`) `03bbf58a…`, relay-3 (`185.104.181.19`)
-`02c952bf…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
+`0246610d…`, relay-2 (`185.104.183.48`) `02b253fd…`, relay-3 (`185.104.181.19`)
+`028b934c…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
 `.relay-data/.relay-attester-key.json` and survives wipes, so a redeploy keeps
 it; a **rebuilt** box gets a new key. After a rebuild: read the new key from
 `curl https://<a-b-c-d>.nip.io/relay-info` (`attesterPub`) or the relay's startup log

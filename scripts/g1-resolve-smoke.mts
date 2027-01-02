@@ -23,9 +23,10 @@
  * store (unsigned and wrong-key blobs must be refused), the recovery-share
  * gates (store, status, the judged release's ticket gate; the client-evidence
  * release endpoints gone), /files — the file index, including the inflated-size and
- * wrong-CID records its client-side fold must reject — and /calibration (D11).
+ * wrong-CID records its client-side fold must reject — /calibration (D11), /label,
+ * /labels, /my-labels and /votes.
  *
- * 39 checks per relay in RELAYS + 19 network-wide (136 with three relays)
+ * 47 checks per relay in RELAYS + 19 network-wide (160 with three relays)
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` account (open, sends, directory record) in
@@ -401,6 +402,36 @@ check(
     // A recovery ticket (the only way to a judged release) is issued only for an account whose share is held here.
     const recTicket = await ticketReq({ purpose: 'recovery', accountId: bare.pub, requestCommit: commit, ephPub: '04' + 'ab'.repeat(64) });
     check(recTicket.status === 404, `${r.name} issues no recovery ticket for an account it holds no share for (404, got ${recTicket.status})`);
+  }
+}
+
+// ── Labels and votes (D37, DECISIONS 2026-12-24): one relay's word, signed by its baked key ────
+// How a label travels to the other relays is not seen here: they ask each other every ten minutes.
+{
+  const { labelsPayload, minePayload, readLabelsAnswer, signLabel } = await import('../src/engine/core/label.js');
+  const { readVotesAnswer, votesPayload } = await import('../src/engine/core/vote.js');
+  const subject = `a:${keys.pub}`, post = (base: string, label: unknown) => fetch(`${base}/label`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ network: 'testnet', label }) });
+  const told = async (r: Response, payload: (body: string) => string): Promise<string | undefined> => {
+    const body = await r.text(), who = r.headers.get('x-referee') ?? '';
+    return r.ok && POLICY.trustedAttesters.has(who) && engineVerifySig(r.headers.get('x-referee-sig') ?? '', payload(body), who) ? body : undefined;
+  };
+  for (const r of RELAYS) {
+    const at = Date.now(), mine = signLabel('testnet', { subject, label: 'spam', on: true, at }, keys);
+    const took = await post(r.http, mine);
+    check(took.status === 200, `${r.name} takes a label signed by an attested account (${took.status})`);
+    const changed = await post(r.http, { ...mine, label: 'scam' });
+    check(changed.status === 400, `${r.name} refuses a label changed after it was signed (${changed.status})`);
+    const stranger = await post(r.http, signLabel('testnet', { subject, label: 'spam', on: true, at }, bare));
+    check(stranger.status === 400, `${r.name} refuses a label from a key with no attested open (${stranger.status})`);
+    const own = (key: { pub: string; priv: string }) => fetch(`${r.http}/my-labels?${new URLSearchParams({ network: 'testnet', pub: keys.pub, ts: String(at), sig: sign(minePayload('testnet', keys.pub, at), key.priv) })}`);
+    const said = await (await own(keys)).json() as { of?: Array<{ sig?: string }> };
+    check(!!said.of?.some((l) => l.sig === mine.sig), `${r.name} tells an account what it said itself`);
+    check((await own(bare)).status === 403, `${r.name} tells nobody else who said it`);
+    await post(r.http, signLabel('testnet', { subject, label: 'spam', on: false, at: at + 1 }, keys));
+    const counts = await told(await fetch(`${r.http}/labels?network=testnet&ts=${at}&of=${encodeURIComponent(subject)}`), (b) => labelsPayload('testnet', at, b));
+    check(!!counts && readLabelsAnswer(JSON.parse(counts)) !== undefined, `${r.name} signs the numbers of the day with its baked key`);
+    const votes = await told(await fetch(`${r.http}/votes?network=testnet&ts=${at}`), (b) => votesPayload('testnet', at, b));
+    check(!!votes && readVotesAnswer(JSON.parse(votes)) !== undefined, `${r.name} signs the list of votes with its baked key`);
   }
 }
 
