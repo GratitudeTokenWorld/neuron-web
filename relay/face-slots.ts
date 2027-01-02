@@ -22,11 +22,11 @@
  * ARCHITECTURE.md §10.2 → *Face slots*.
  */
 
-import { nameKey, usernameRegistry, markUsernamesDirty, usernamesDirty, saveUsernames } from './usernames.js';
+import { nameKey, usernameRegistry, markUsernamesDirty } from './usernames.js';
 import { MAX_ATTESTATION_TTL_MS } from '../src/engine/core/attestation.js';
 import { sign, verify } from '../src/engine/core/keys.js';
 import {
-  bindSlot, faceForAccount, freeSlotIndex, markSlotComplete, provisionalBindings, releasedFaceForAccount, saveFaceDB,
+  bindSlot, faceForAccount, freeSlotIndex, markFacesDirty, markSlotComplete, provisionalBindings, releasedFaceForAccount,
   slotMeta, unbindSlot, type FaceEntry,
 } from './face.js';
 import type { AttesterKey } from './identity-keys.js';
@@ -62,7 +62,6 @@ export function releaseStaleFaceUses(now = Date.now()) {
     // Only release the name if it is still held by THIS abandoned attempt.
     releaseNameOf(key.slice(use.network.length + 1), use.network, use.username);
   }
-  if (usernamesDirty()) saveUsernames().catch(() => {});
 }
 
 function releaseNameOf(accountId: string, network: string, username: string) {
@@ -162,7 +161,7 @@ export function judgePeers(network: string, accountId: string, at: number, role:
 }
 
 let suspended: string | null = null;
-/** A completion mark not yet written: re-derived from the archive if lost, so it waits for the sweep's save. */
+/** A completion mark not yet to be written: re-derived from the archive if lost, so it waits for the sweep. */
 let marksDirty = false;
 /** Set when an open turns up for a key whose slot was given back: a peer's statement was false. */
 export function releasesSuspended(): string | null { return suspended; }
@@ -205,8 +204,7 @@ export async function releaseUnopenedSlots(d: ReleaseDeps): Promise<number> {
     log(`[Attester] released face slot acct=${acct.slice(0, 12)}… (face now holds ${face.count}) — `
       + `${role === 'judge' ? 'judged here, too few spot-checks' : role === 'checker' ? 'spot-checked here, too few others did' : 'no peer attested it'} (${others.length} peer(s) signed), no open`);
   }
-  if (changed || marksDirty) { marksDirty = false; await saveFaceDB().catch(() => {}); }
-  if (usernamesDirty()) saveUsernames().catch(() => {});
+  if (changed || marksDirty) { marksDirty = false; markFacesDirty(); }
   return freed;
 }
 
@@ -231,7 +229,7 @@ export function noteOpenArchived(network: string, accountId: string, now = Date.
       + 'on peers\' signed word that its pair never completed — a peer statement was false; slot releases suspended');
     suspended = `open for released ${accountId.slice(0, 12)}…`;
     if (!faceForAccount(network, accountId)) bindSlot(rel, accountId, freeSlotIndex(rel), 'complete', now, true);
-    saveFaceDB().catch(() => {});
+    markFacesDirty();
     return;
   }
   const face: FaceEntry | undefined = faceForAccount(network, accountId);

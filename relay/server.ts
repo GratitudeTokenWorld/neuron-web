@@ -49,7 +49,7 @@ import { ARCHIVE_ENABLED, DATA_DIR, JUDGE_ENABLED, JUDGE_QUEUE_MAX, JUDGE_WORKER
 import { JudgePool } from './judge/pool.js';
 import { createJudgeService } from './judge/service.js';
 import { loadOrCreateAttesterKey, loadOrCreatePrivKey, loadOrCreateSigningKey } from './identity-keys.js';
-import { loadFaceDB } from './face.js';
+import { loadFaceDB, saveFaceDB } from './face.js';
 import { peerHeldAsker, releaseStaleFaceUses, releaseUnopenedSlots } from './face-slots.js';
 import { pickSet } from './judge/tickets.js';
 import { peerAbleAsker } from './judge/absence.js';
@@ -99,12 +99,14 @@ applyGossipsubCompat();
  * must not write a store that is still being read.
  */
 function startTimers() {
+  const every = (ms: number, save: () => Promise<void>, what: string) => setInterval(() => { save().catch((e) => console.error(`[Relay] ${what} not persisted, tried again:`, e)); }, ms);
   // Flush periodically rather than on every block (archival is append-heavy).
-  setInterval(() => { saveEngineBlocks().catch((e) => console.error('[Archive] blocks not persisted, tried again in 5 s:', e)); }, 5_000);
+  every(5_000, saveEngineBlocks, 'blocks');
   setInterval(() => { releaseDeferredEngineBlocks(); }, 20_000).unref?.();
   setInterval(releaseStaleFaceUses, 60_000);
-  setInterval(() => { saveKeyBlobs().catch(() => {}); }, 5_000);
-  setInterval(() => { saveRecoveryShares().catch(() => {}); }, 5_000);
+  every(5_000, saveFaceDB, 'faces');
+  every(5_000, saveKeyBlobs, 'key blobs');
+  every(5_000, saveRecoveryShares, 'recovery shares');
   setInterval(sweepIpLogs, IP_LOG_SWEEP_MS).unref?.();
   setInterval(sweepPresence, IP_LOG_SWEEP_MS).unref?.();
   setInterval(sweepProbeResults, IP_LOG_SWEEP_MS).unref?.();
@@ -113,9 +115,8 @@ function startTimers() {
   setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
   setInterval(retireExpiredTombstones, TOMBSTONE_SWEEP_MS).unref?.();
   setInterval(() => { sweepHolderLists(); saveHolderLists().catch(() => {}); }, TOMBSTONE_SWEEP_MS).unref?.();
-  setInterval(() => { saveUsernames().catch(() => {}); }, 5_000);
-  // These reject when they cannot write (a referee's answer waits on them), so the timer says so.
-  setInterval(() => { Promise.all([saveSendOutcomes(), saveSubCuts(), saveUnseen(), saveUbiPot()]).catch((e) => console.error('[Relay] referee state not persisted:', e)); }, 5_000);
+  every(5_000, saveUsernames, 'usernames');
+  every(5_000, async () => { await Promise.all([saveSendOutcomes(), saveSubCuts(), saveUnseen(), saveUbiPot()]); }, 'referee state');
 }
 
 /** Once HTTP is up it goes on serving, whatever fails after it. */

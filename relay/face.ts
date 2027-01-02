@@ -5,7 +5,7 @@
 
 import { promises as fs } from 'fs';
 import { FACE_DB_FILE } from './config.js';
-import { atomicWrite, readStoredList, writeDurably } from './persist.js';
+import { durableSaver, readStoredList } from './persist.js';
 import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
 import { DESCRIPTOR_LENGTH, FACE_MODEL } from '../src/core/face/sface.js';
 
@@ -55,6 +55,7 @@ export interface FaceEntry {
 export interface SlotMeta { at: number; role: 'judge' | 'checker' | 'complete' }
 
 let faceDescriptorDB: FaceEntry[] = [];
+const saver = durableSaver(FACE_DB_FILE, () => JSON.stringify(faceDescriptorDB));
 /** When the DB was loaded: the conservative date of a binding with no `meta` (all were issued before). */
 let loadedAt = Date.now();
 
@@ -132,19 +133,30 @@ export function markSlotComplete(e: FaceEntry, accountId: string) {
 /** Keys remembered per face after their slot was given back. */
 export const RELEASED_KEPT = 8;
 
-/** Give `accountId`'s slot back (face-slots.ts decides when). */
-export function unbindSlot(e: FaceEntry, accountId: string, now: number) {
-  if (!e.bound || !Object.hasOwn(e.bound, accountId)) return;
-  const { [accountId]: _slot, ...rest } = e.bound;
+/** Undo a binding nothing was signed for; `created`: its face was stored for it, and goes with it unless another key holds it by now. */
+export function dropBinding(e: FaceEntry, accountId: string, created: boolean) {
+  takeBinding(e, accountId);
+  const i = created && e.count === 0 ? faceDescriptorDB.indexOf(e) : -1;
+  if (i >= 0) faceDescriptorDB.splice(i, 1);
+}
+
+function takeBinding(e: FaceEntry, accountId: string) {
+  const { [accountId]: _slot, ...rest } = e.bound ?? {};
   e.bound = rest;
   if (e.meta) { const { [accountId]: _m, ...m } = e.meta; e.meta = m; }
   e.count = Object.keys(rest).length;
+  boundIndex.delete(ikey(e.network, accountId));
+  provisionalIndex.delete(ikey(e.network, accountId));
+}
+
+/** Give `accountId`'s slot back (face-slots.ts decides when). */
+export function unbindSlot(e: FaceEntry, accountId: string, now: number) {
+  if (!e.bound || !Object.hasOwn(e.bound, accountId)) return;
+  takeBinding(e, accountId);
   e.releasedAt = now;
   const kept = [...(e.released ?? []), accountId];
   for (const old of kept.splice(0, Math.max(0, kept.length - RELEASED_KEPT))) releasedIndex.delete(ikey(e.network, old));
   e.released = kept;
-  boundIndex.delete(ikey(e.network, accountId));
-  provisionalIndex.delete(ikey(e.network, accountId));
   releasedIndex.set(ikey(e.network, accountId), e);
 }
 
@@ -164,13 +176,15 @@ export async function loadFaceDB() {
  */
 export async function eraseFaces(network: string) {
   setFaceDB(faceDescriptorDB.filter(e => e.network !== network));
-  await writeDurably(FACE_DB_FILE, JSON.stringify(faceDescriptorDB));   // rejects, unlike saveFaceDB
+  saver.mark();
+  await saver.save();
   await fs.rm(`${FACE_DB_FILE}.bak`, { force: true });
 }
 
-export async function saveFaceDB() {
-  await atomicWrite(FACE_DB_FILE, JSON.stringify(faceDescriptorDB));
-}
+/** After every change of an entry. */
+export function markFacesDirty(): void { saver.mark(); }
+/** On disk when it resolves; rejects when it is not, and then nothing that rests on it may be signed. */
+export const saveFaceDB = (): Promise<void> => saver.save();
 
 export function euclideanDistance(a: number[], b: number[]) {
   let sum = 0;

@@ -19,7 +19,7 @@ import { keyBlobTs, signedKeyBlobFields, verifyKeyBlobSig } from '../src/engine/
 import { trimOldest } from '../src/engine/net/bounded-store.js';
 import { ARCHIVE_ENABLED, KEYBLOBS_FILE, dlog } from './config.js';
 import { MAX_FUTURE_SKEW_MS } from './files.js';
-import { atomicWrite, readStoredList } from './persist.js';
+import { durableSaver, readStoredList } from './persist.js';
 import { nameKey, usernameRegistry, type UsernameClaim } from './usernames.js';
 import { forgetNetwork } from './network-keys.js';
 
@@ -41,7 +41,7 @@ export const keyBlobStore = new Map<string, KeyBlob>();
 /** `${network}:${username}` → the pub holding that name. A hint: holderOf re-checks it against the store. */
 const nameHolder = new Map<string, string>();
 const blobKey = (network: string, pub: unknown) => `${network}:${String(pub)}`;
-let keyBlobDirty = false;
+const saver = durableSaver(KEYBLOBS_FILE, () => JSON.stringify([...keyBlobStore.values()]));
 export const blobTs = keyBlobTs;
 
 const PUB_RE = /^0[23][0-9a-f]{64}$/;
@@ -74,11 +74,7 @@ export async function loadKeyBlobs() {
   console.log(`[Archive] Loaded ${keyBlobStore.size} key-blob(s)`);
 }
 
-export async function saveKeyBlobs() {
-  if (!keyBlobDirty) return;
-  keyBlobDirty = false;
-  await atomicWrite(KEYBLOBS_FILE, JSON.stringify([...keyBlobStore.values()]));
-}
+export const saveKeyBlobs = (): Promise<void> => saver.save();
 
 /**
  * What POST /keyblob did with a blob. `stale` is not an error: the owner's
@@ -127,7 +123,7 @@ export function archiveKeyBlob(
   }
   keyBlobStore.set(key, { ...signedKeyBlobFields(blob), network });
   nameHolder.set(nameKey(network, username), pub);
-  keyBlobDirty = true;
+  saver.mark();
   // Free keypairs are unlimited, so plain oldest-first would let a flood evict
   // dormant honest accounts: rows whose pub the registry attests for their name
   // go last.
@@ -156,4 +152,4 @@ export function findKeyBlob(
 }
 
 /** Wipe. */
-export function clearKeyBlobs(network?: string) { forgetNetwork(network, keyBlobStore, nameHolder); keyBlobDirty = true; }
+export function clearKeyBlobs(network?: string) { forgetNetwork(network, keyBlobStore, nameHolder); saver.mark(); }

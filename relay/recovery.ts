@@ -14,7 +14,7 @@
 
 import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
 import { RECOVERY_SHARES_FILE } from './config.js';
-import { atomicWrite, readStoredList } from './persist.js';
+import { durableSaver, readStoredList } from './persist.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry } from './usernames.js';
 import { humanDistance, matchesHuman } from './face.js';
@@ -29,9 +29,10 @@ export interface RecoveryShareRecord {
 }
 
 export const recoveryShareStore = new Map<string, RecoveryShareRecord>();
-let recoverySharesDirty = false;
+/** Owner-only like the identity keys (persist.ts's default): this file turns a leaked PIN into an account. */
+const saver = durableSaver(RECOVERY_SHARES_FILE, () => JSON.stringify([...recoveryShareStore.values()]));
 
-export function markRecoverySharesDirty() { recoverySharesDirty = true; }
+export function markRecoverySharesDirty(): void { saver.mark(); }
 
 export async function loadRecoveryShares() {
   for (const r of await readStoredList<RecoveryShareRecord>(RECOVERY_SHARES_FILE)) {
@@ -40,15 +41,11 @@ export async function loadRecoveryShares() {
   console.log(`[Recovery] Loaded ${recoveryShareStore.size} recovery share(s)`);
 }
 
-export async function saveRecoveryShares() {
-  if (!recoverySharesDirty) return;
-  recoverySharesDirty = false;
-  // 0o600 like the identity keys: this file turns a leaked PIN into an account.
-  await atomicWrite(RECOVERY_SHARES_FILE, JSON.stringify([...recoveryShareStore.values()]), 0o600);
-}
+/** On disk when it resolves: a custodian says it holds a share only then. */
+export const saveRecoveryShares = (): Promise<void> => saver.save();
 
 /** Wipe: shares go with the accounts they unlock — an orphaned third factor is pure attack surface. */
-export function clearRecoveryShares(network?: string) { forgetNetwork(network, recoveryShareStore); recoverySharesDirty = true; }
+export function clearRecoveryShares(network?: string) { forgetNetwork(network, recoveryShareStore); saver.mark(); }
 
 /**
  * The client's pin-crypto schedule (3 free, then 30 s·4^(n-4) for failure n,

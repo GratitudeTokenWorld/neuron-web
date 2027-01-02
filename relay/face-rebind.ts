@@ -12,7 +12,7 @@
  * person's own range would make their everyday face a new human (a Sybil slot).
  * Bounded at two faces per human, the original and the latest.
  */
-import { euclideanDistance, faceForAccount, findMatchingFace, saveFaceDB, FACE_MATCH_THRESHOLD, type FaceEntry } from './face.js';
+import { euclideanDistance, faceForAccount, findMatchingFace, markFacesDirty, saveFaceDB, FACE_MATCH_THRESHOLD, type FaceEntry } from './face.js';
 
 /**
  * One rebind per human in this long. Each may move the latest face by up to
@@ -37,7 +37,7 @@ export function rebindGate(accountId: string, network: string, now = Date.now())
   return { ok: true, face };
 }
 
-export type RebindOutcome = { ok: true } | { ok: false; error: string; refusal: 'gate' | 'face'; retryAfterS?: number };
+export type RebindOutcome = { ok: true } | { ok: false; error: string; refusal: 'gate' | 'face' | 'storage'; retryAfterS?: number };
 
 /** Add `descriptor` — this relay's own, never a client's — as the latest face of `accountId`'s human. */
 export async function rebindFace(o: { accountId: string; network: string; descriptor: number[]; role: string }, now = Date.now()): Promise<RebindOutcome> {
@@ -52,9 +52,15 @@ export async function rebindFace(o: { accountId: string; network: string; descri
     console.log(`[Rebind] REFUSED by ${o.role} acct=${o.accountId.slice(0, 12)}…: face does not match this account`);
     return { ok: false, error: 'face does not match this account', refusal: 'face' };
   }
-  face.recent = { descriptor: Array.from(o.descriptor), at: redo ? face.recent!.at : now, ...(before ? { prev: before } : {}) };
+  const was = face.recent;
+  const added = face.recent = { descriptor: Array.from(o.descriptor), at: redo ? face.recent!.at : now, ...(before ? { prev: before } : {}) };
   // Before the answer leaves: the device re-seals its keys under this face next.
-  await saveFaceDB();
+  markFacesDirty();
+  try { await saveFaceDB(); } catch (e) {
+    console.error(`[Rebind] NOT added, the face could not be written: ${(e as Error).message}`);
+    if (face.recent === added) { if (was) face.recent = was; else delete face.recent; markFacesDirty(); }   // or the next try waits out the spacing
+    return { ok: false, error: 'The check could not be completed - try again later', refusal: 'storage' };
+  }
   console.log(`[Rebind] ${o.role} added the latest face acct=${o.accountId.slice(0, 12)}…${redo ? ' (redo)' : ''}`);
   return { ok: true };
 }

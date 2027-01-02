@@ -175,7 +175,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext, server: Server = cr
       else if (req.method === 'GET' && req.url?.startsWith('/calibration?')) handleCalibrationGet(req, res);
       else if (req.method === 'POST' && req.url === '/log-reload') handleLogReload(req, res);
       else if (req.method === 'POST' && req.url === '/recovery-share') await handleRecoveryShareStore(req, res);
-      else if (req.method === 'GET' && req.url?.startsWith('/recovery-share/status?')) handleRecoveryShareStatus(req, res);
+      else if (req.method === 'GET' && req.url?.startsWith('/recovery-share/status?')) await handleRecoveryShareStatus(req, res);
       else if (req.method === 'POST' && req.url === '/keyblob') await handleKeyBlobPost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/keyblob?')) handleKeyBlobGet(req, res);
       else {

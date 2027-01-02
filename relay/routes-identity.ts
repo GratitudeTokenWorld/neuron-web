@@ -13,8 +13,13 @@ import {
   type ShareStoreRequest, type KeyBlobPostRequest,
 } from './http-util.js';
 import { getClientIp, checkAndRecordIp, ipBlobLog, BLOB_IP_MAX_PER_DAY } from './rate-limit.js';
-import { recoveryShareStore, markRecoverySharesDirty, nidForAccount, recoverySharePayload } from './recovery.js';
-import { archiveKeyBlob, findKeyBlob, type ArchiveBlobResult } from './keyblobs.js';
+import { recoveryShareStore, markRecoverySharesDirty, nidForAccount, recoverySharePayload, saveRecoveryShares } from './recovery.js';
+import { archiveKeyBlob, findKeyBlob, saveKeyBlobs, type ArchiveBlobResult } from './keyblobs.js';
+
+const notWritten = (res: ServerResponse): void => {
+  res.writeHead(503, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  res.end(JSON.stringify({ error: 'could not be stored here now - try again later' }));
+};
 
 export async function handleRecoveryShareStore(req: IncomingMessage, res: ServerResponse) {
   // Store a recovery share. Signed by the accountId's engine key (an
@@ -59,24 +64,36 @@ export async function handleRecoveryShareStore(req: IncomingMessage, res: Server
     res.writeHead(409, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'no attested identity for this accountId on this relay' })); return;
   }
-  recoveryShareStore.set(key, {
+  const record = {
     // Lowercased: @noble hexToBytes throws on uppercase; an unreleasable share is account loss.
     accountId, nid, network, shareHex: share.toLowerCase(), ts,
     ...(x !== undefined ? { x } : {}),
     fails: existing?.fails ?? 0, lockedUntil: existing?.lockedUntil ?? 0,
-  });
+  };
+  recoveryShareStore.set(key, record);
   markRecoverySharesDirty();
+  try { await saveRecoveryShares(); } catch (e) {
+    console.error(`[Recovery] share NOT stored acct=${accountId.slice(0, 12)}…: ${(e as Error).message}`);
+    // The one before it stands, as the owner is told: a share of a split that may have reached nobody else opens nothing.
+    if (recoveryShareStore.get(key) === record) {
+      if (existing) recoveryShareStore.set(key, { ...existing, fails: record.fails, lockedUntil: record.lockedUntil }); else recoveryShareStore.delete(key);
+      markRecoverySharesDirty();
+    }
+    notWritten(res); return;
+  }
   console.log(`[Recovery] share stored acct=${accountId.slice(0, 12)}… nid=${String(nid).slice(0, 8)}…`);
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ ok: true }));
 }
 
-export function handleRecoveryShareStatus(req: IncomingMessage, res: ServerResponse) {
+export async function handleRecoveryShareStatus(req: IncomingMessage, res: ServerResponse) {
   // Which split's share do we hold? No secret: only x and the split's ts, so
   // a client can detect degraded redundancy. Not rate-limited: it leaks
   // less than /keyblob's 404/200 already does.
   const q = new URL(req.url!, 'http://localhost').searchParams;
   const network = networkParam(q);
+  // The owner counts on what this says when it decides which relays to write to (recovery-share.ts).
+  try { await saveRecoveryShares(); } catch { notWritten(res); return; }
   const rec = recoveryShareStore.get(`${network}:${String(q.get('accountId') || '')}`);
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
   res.end(JSON.stringify(rec ? { has: true, x: rec.x ?? null, ts: rec.ts } : { has: false }));
@@ -97,6 +114,10 @@ export async function handleKeyBlobPost(req: IncomingMessage, res: ServerRespons
   const network = networkHeader(req);
   // Owner-signed, name-bound, bounded — the rules live in keyblobs.ts.
   const result = archiveKeyBlob(body?.blob, network);
+  // `stale` too: it may be the blob whose write failed a moment ago.
+  if (result === 'stored' || result === 'stale') {
+    try { await saveKeyBlobs(); } catch (e) { console.error(`[Archive] key-blob NOT stored: ${(e as Error).message}`); notWritten(res); return; }
+  }
   const [status, error] = KEY_BLOB_REPLY[result];
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(error ? { error } : { ok: true, stored: result === 'stored' }));

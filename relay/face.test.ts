@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { createHmac } from 'crypto';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { FACE_DB_FILE } from './config.js';
-import { eraseFaces, FACE_MATCH_THRESHOLD, faceDB, findMatchingFace, loadFaceDB, saveFaceDB, setFaceDB, validateDescriptor } from './face.js';
+import { eraseFaces, FACE_MATCH_THRESHOLD, faceDB, findMatchingFace, loadFaceDB, markFacesDirty, saveFaceDB, setFaceDB, validateDescriptor } from './face.js';
 import { mintTurnCredentials } from './turn.js';
 import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
 import { FACE_MODEL } from '../src/core/face/sface.js';
@@ -72,6 +72,7 @@ describe('stored faces — kept by every restart and update, gone after a networ
   it('a restart loads what was saved, fields it does not know included', async () => {
     const newer = { ...face, fieldFromAnotherVersion: 1 };
     setFaceDB([newer]);
+    markFacesDirty();
     await saveFaceDB();
     setFaceDB([]);
     await loadFaceDB();
@@ -102,8 +103,7 @@ describe('stored faces — kept by every restart and update, gone after a networ
 
   it('a reset leaves no face on disk, the .bak included', async () => {
     setFaceDB([face]);
-    await saveFaceDB();
-    await saveFaceDB();
+    for (let i = 0; i < 2; i++) { markFacesDirty(); await saveFaceDB(); }
     expect(existsSync(`${FACE_DB_FILE}.bak`)).toBe(true);
     await eraseFaces('testnet');
     expect(JSON.parse(readFileSync(FACE_DB_FILE, 'utf8'))).toEqual([]);
