@@ -101,12 +101,38 @@ describe('who loses the free gigabyte', () => {
     expect([named.at(-1), named.length >= 130, named.filter(d => d >= D + 70).length]).toEqual([D + 199, true, 130]);
   });
 
-  it('who had only the small part gets two weeks by a new offer, not two months: it can be shown to one relay at a time', async () => {
-    const w = { ...deps({ offers: { m: 20, c: 20 } }), named: (p: string) => p === 'm' };
-    smallOf(N, ['m', 'c'], w, D);
-    await days(D, D + 1, { offers: { b: 20 } });
-    expect(['m', 'c'].map(p => lessFrom(N, p, false))).toEqual([D + 14, D + 60]);
+  it('who had only the small part has the large one after a week of space shown, not by an offer', async () => {
+    const offers = { m: 20, c: 20, b: 20 }, shown = { m: 11, c: 11, b: 11 }, named = (p: string) => p === 'm', small = (d: number) => smallOf(N, ['m', 'c'], { ...deps({ offers }), named }, d);
+    expect(small(D)).toEqual(['m']);
+    await days(D, D + 2, { offers, shown });
+    await days(D + 2, D + 3, { offers, shown: { c: 11, b: 11 } });                            // one day without begins the week anew
+    await days(D + 3, D + 9, { offers, shown });
+    expect(small(D + 8)).toEqual(['m']);
+    await days(D + 9, D + 10, { offers, shown });
+    expect(small(D + 9)).toEqual([]);
+    await days(D + 10, D + 30, { offers, shown: { c: 11, b: 11 } });                          // and is judged like anybody told before
+    expect([small(D + 41), small(D + 42)]).toEqual([[], ['m']]);
   });
+
+  it('an offer shown to the relays one after the other brings one whole notice, not one at each', async () => {
+    const free = async (from: number[]): Promise<number> => {
+      clearGives();
+      let all = 0;
+      const last = from.map(() => [] as string[]);                                            // whom each named in its last statement
+      for (let d = 0; d < 200; d++) {
+        for (const [i, at] of from.entries()) {
+          const t = { ...deps({ offers: { b: 20, ...(d >= at ? { m: 20 } : {}) }, shown: { b: 11 } }), named: (p: string) => last[i]!.includes(p) };
+          const now = smallOf(`r${i}`, ['m'], t, D + d);
+          await givesTick(`r${i}`, t, after(D + d));
+          last[i] = now;
+        }
+        if (!last.every(l => l.length)) all++;
+      }
+      return all;
+    };
+    // 30 days not judged, 19 more short ones, and 60 of notice. 181 when a new offer alone brought the large part back.
+    expect([await free([0, 59, 118]), await free([0, 0, 0])]).toEqual([109, 109]);
+  }, 120_000);
 
   it('a week of space shown every few months is not enough: after the first notice the next is two weeks', async () => {
     const offers = { m: 20, b: 20 };

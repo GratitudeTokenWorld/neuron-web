@@ -442,6 +442,20 @@ describe('a person who gives too little space', () => {
     expect(await get(x, `/day-pay?network=${N}&from=${D + 2}&closed=0`)).toMatchObject({ statements: [{ day: D + 2 }, { day: D + 3 }] });
   });
 
+  it('each relay knows whom it named itself, also where the other spares them, and after a restart', async () => {
+    small = [[owner.pub], []];
+    expect(post([[h1, LESS]], D * DAY)).toEqual(both('stored'));
+    const named = () => relays.map(r => r.mod.namedHere(N)(owner.pub));
+    expect(named()).toEqual([false, false]);
+    await day(D);
+    expect(named()).toEqual([true, false]);
+    for (const r of relays) r.mod = await restart(r);
+    expect(named()).toEqual([true, false]);
+    small = [[], []];
+    await day(D + 1);
+    expect(named()).toEqual([false, false]);
+  });
+
   it('whoever takes all lines away and comes back does not begin with the large part again', async () => {
     expect(post([[h1, LESS]], D * DAY)).toEqual(both('stored'));
     await day(D);

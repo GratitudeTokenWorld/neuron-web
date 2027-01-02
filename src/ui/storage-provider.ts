@@ -24,7 +24,7 @@ export async function offerAfterSignUp(el: HTMLElement, pub: string): Promise<vo
   box.id = 'offerAfterSignUp';
   box.style.cssText = 'margin-top:14px;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);';
   box.innerHTML = `<strong>Keep files for others, and be paid for it</strong>
-    <p style="font-size:12px;color:var(--text-dim);margin:6px 0 10px;line-height:1.6;">Everybody's files are kept on the devices of people like you. Offer some space on this one: you are paid for each day it keeps files of people who pay. With 12.5 GB or more, 1 GB of your own files is kept for free; with less, 100 MB. Offer only what is really free, and keep this page open often. You can change or stop it under Storage.</p>
+    <p style="font-size:12px;color:var(--text-dim);margin:6px 0 10px;line-height:1.6;">Everybody's files are kept on the devices of people like you. Offer some space on this one: you are paid for each day it keeps files of people who pay. With 12.5 GB or more, 1 GB of your own files is kept for free, once the space was seen here for a week if you have files already; with less, 100 MB. Offer only what is really free, and keep this page open often. You can change or stop it under Storage.</p>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <input type="number" class="form-input" id="offerSpaceGB" aria-label="Space to offer, in GB" min="1" max="10000" value="${space.suggestedGB}" style="width:110px;" /> GB, and when that is nearly full up to
       <input type="number" class="form-input" id="offerGrowToGB" aria-label="The most it may grow to by itself, in GB" min="1" max="10000" placeholder="no more" style="width:110px;" /> GB

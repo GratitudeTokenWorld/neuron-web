@@ -9,7 +9,7 @@ import { anchorBefore } from '../src/engine/core/checkpoint.js';
 import { lockOn } from '../src/engine/core/storage-lock.js';
 import { heardOn, humansOn, isRevoked, numberOf, personsOf, refereesOf } from './attendance.js';
 import { cosignerLedger } from './checkpoints.js';
-import { emptyShown, fullNow, isSmall, shownNow, type Archive, type Closing } from './day-pay.js';
+import { emptyShown, fullNow, namedHere, shownNow, type Archive, type Closing } from './day-pay.js';
 import { lessFrom, smallOf, type GivesDeps } from './gives.js';
 import { dayFailed, dayPassed } from './day-checks.js';
 import { unseenLocks } from './unseen-locks.js';
@@ -66,7 +66,7 @@ export const givesDepsOf = (network: string): GivesDeps => ({
     for (const [person, bytes] of empty) shown.set(person, (shown.get(person) ?? 0) + bytes);
     return { shown, lied };
   },
-  named: person => isSmall(network, person),
+  named: namedHere(network),
   full: () => fullNow(network),
 });
 

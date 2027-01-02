@@ -58,8 +58,10 @@ const SHOWN_DAYS = 14, SHOWN_FREE_DAYS = FREE_KEPT_DAYS;
 const SHOWN_OF_ONE = GB_BYTES;
 /** Who has only the small free part is asked about for so long after the last line. */
 const SMALL_KEPT_DAYS = 180;
-/** Days of statements shown in one answer, and letters of it after which no further day is added: the asker drops a longer one than 4 MB (backfill.ts), and would again every minute. */
+/** Days of statements shown in one answer, and letters of it after which no further day is added: the asker drops a longer one than {@link MAX_ANSWER}, and would again every minute. */
 const SHOWN_AT_ONCE = 10, SHOWN_LETTERS = 1_500_000;
+/** Bytes of another relay's answer. One day of 20,000 people without space and as many holders is some 20 MB in three statements, and two closed periods of them come with it. */
+export const MAX_ANSWER = 32 * 1024 * 1024;
 /** A period some referee never closed is given up after this many more, or nobody could collect a later one. What it would have paid is lost. */
 const GIVEN_UP_AFTER = 3;
 
@@ -329,8 +331,14 @@ function shownIn(n: Net, a: Pick<Archive, 'personOf' | 'humanOf'>, today: number
   return n.proven = { day: today, of, gives };
 }
 
-/** Has this person only the small free part? */
-export const isSmall = (network: string, person: Hex): boolean => nets.get(network)?.small?.of.has(person) ?? false;
+/** Whom this relay named in its own last statement, and who has only the small free part by the word of all: for gives.ts. */
+export function namedHere(network: string): (person: Hex) => boolean {
+  const n = nets.get(network);
+  let own: DayStatement | undefined;
+  for (const m of n?.statements.values() ?? []) for (const k of ownKeys) { const s = m.get(k); if (s && s.day > (own?.day ?? -1)) own = s; }
+  const named = new Set(own?.small);
+  return person => named.has(person) || !!n?.small?.of.has(person);
+}
 /** For who only counts (gives.ts): the `gives` of {@link shownIn}, and how full the network was on the newest day all referees stated, 0 to 1. */
 export const shownNow = (network: string, a: Archive, now = Date.now()): ReadonlyMap<Hex, number> => shownIn(netOf(network), a, dayOf(now)).gives;
 export const fullNow = (network: string): number | undefined => { const full = nets.get(network)?.full?.full; return full === undefined ? undefined : full / 100; };

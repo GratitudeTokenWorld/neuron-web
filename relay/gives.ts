@@ -22,9 +22,10 @@ const MAX_PEOPLE = 20_000;
 /** A day is counted once its statements are in (day-pay.ts). */
 const COUNT_AFTER_MS = STORAGE_EPOCH_MS / 12;
 
-/** Of a person who offers, or offered, {@link GIVES_GB}. `told`: the day from which the notice runs. `before`: an earlier one was taken back, or the person had only the small free part: an offer shown to one relay at a time would else bring a whole notice at each. */
+/** Of a person who offers, or offered, {@link GIVES_GB}. `told`: the day from which the notice runs. `before`: an earlier one was taken back, or the person had only the small free part. */
 export interface Giver { first: number; last: number; short: number[]; told?: number; before?: true }
-const newcomer = (p: Hex, day: number, t: Pick<GivesDeps, 'named'>): Giver => ({ first: day, last: day, short: [], ...(t.named?.(p) ? { before: true as const } : {}) });
+/** Whom this relay named already has the large part only by showing the space for a week: an offer, made to one relay after the other, would else bring two months at each. */
+const newcomer = (p: Hex, day: number, t: Pick<GivesDeps, 'named'>): Giver => ({ first: day, last: day, short: [], ...(t.named?.(p) ? { before: true as const, told: day - NOTICE_AGAIN_DAYS } : {}) });
 /** The day from which less is free. */
 const endsOn = (g: Giver): number => (g.told === undefined ? Infinity : g.told + (g.before ? NOTICE_AGAIN_DAYS : NOTICE_DAYS));
 interface Net { people: Map<Hex, Giver>; /** The last day counted. */ through?: number }
@@ -37,7 +38,7 @@ export interface GivesDeps {
   offers: (day: number) => Iterable<{ person: Hex; bytes: number; heard: boolean }>;
   /** What each person was shown to have: files kept for others, and empty space, in bytes; and who was shown to lie about empty space. */
   shown: (day: number) => { shown: ReadonlyMap<Hex, number>; lied: ReadonlySet<Hex> };
-  /** Has this person only the small free part now, by the word of all relays? */
+  /** Did this relay's own last statement name this person? Not "all relays": whom one of them spares is never named by all, and had a whole notice at each. */
   named?: (person: Hex) => boolean;
   /** How full the person in the middle is, 0 to 1, as all relays stated; undefined: too few people to say. For the log only. */
   full: () => number | undefined;
@@ -70,10 +71,10 @@ function count(n: Net, day: number, t: GivesDeps): string | undefined {
     if (o) { g.last = day; kept.push(gb); }
     if (day - g.last > KEPT_DAYS) { n.people.delete(person); continue; }
     // Two or three weeks away are within the days that may be short.
-    const isLiar = lied.has(person), isShort = !o || isLiar || (!deaf && day - g.first >= NEW_DAYS && !givesEnough(gb));
+    const isLiar = lied.has(person), isShort = !o || isLiar || (!deaf && (g.before || day - g.first >= NEW_DAYS) && !givesEnough(gb));
     g.short = [...g.short.filter(d => d > day - OF_DAYS), ...(isShort ? [day] : [])];
     // Who takes the offer back has chosen it, and a lie is proven: the notice begins at once.
-    if (g.told !== undefined && g.short.length < SHORT_DAYS && !g.short.some(d => d > day - GOOD_DAYS)) { delete g.told; g.before = true; }
+    if (g.told !== undefined && day - g.first >= GOOD_DAYS && g.short.length < SHORT_DAYS && !g.short.some(d => d > day - GOOD_DAYS)) { delete g.told; g.before = true; }
     else if (!o || isLiar || g.short.length >= SHORT_DAYS) g.told ??= day;
     if (o && isShort) today++;
     if (g.told !== undefined) { told++; if (day >= endsOn(g)) lost++; }
@@ -95,8 +96,9 @@ export function smallOf(network: string, people: Iterable<Hex>, t: Pick<GivesDep
     const g = n.people.get(p);
     if (g) return day >= endsOn(g);
     if ((offered.get(p) ?? 0) < GIVES_GB * GB_BYTES) return true;
-    if (n.people.size < MAX_PEOPLE) { n.people.set(p, newcomer(p, day, t)); saver.mark(); }
-    return false;
+    const fresh = newcomer(p, day, t);
+    if (n.people.size < MAX_PEOPLE) { n.people.set(p, fresh); saver.mark(); }
+    return day >= endsOn(fresh);
   });
 }
 /** What a person's app is told: the day from which less is free, 0 for one that never offered enough. Undefined: none, or nothing was counted here yet. */
