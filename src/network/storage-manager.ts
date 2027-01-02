@@ -62,7 +62,7 @@ import { HolderProofs } from './storage/holder-proofs';
 import { signBacking } from '../engine/content/holder-proof';
 import { CalibrationBook, type CalibrationTransport, type ProberIdentity } from './storage/calibration-book';
 import { ProviderPresence } from './storage/presence-routing';
-import { OwnFiles } from './storage/own-files';
+import { OwnFiles, type ArchiveProbe } from './storage/own-files';
 import { CacheIntake } from './storage/cache-intake';
 import { applyWithdrawal, handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
 import { runSpotChecks, SpotCheckMemory, type SpotCheckDeps } from './storage/spot-checks';
@@ -473,7 +473,7 @@ export class StorageManager extends EventEmitter {
       releaseClaim: (cid, owner) => this.ownCids.has(cid) ? Promise.resolve(true) : store.releaseClaim(cid, owner),
       servesFromThisDevice: servesHere,
       trackedOwnerOf: cid => this.trackedCids.get(cid)?.ownerPub,
-      forgetOwned: cid => this.forgetOwnedCid(cid),
+      forgetOwned: (cid, owner, at) => this.forgetOwnedCid(cid, owner, at),
       isOwnUpload: cid => this.ownCids.has(cid),
       refuses: cid => this.refused.has(cid),
       dropRefused: () => this.refused.dropAll(),
@@ -1140,7 +1140,7 @@ export class StorageManager extends EventEmitter {
   }
 
   /** Wire the archive query used to confirm announcements actually landed. */
-  setArchiveProbe(probe: (cid: string, uploaderPub: string) => Promise<{ present: boolean; removed: boolean }>): void {
+  setArchiveProbe(probe: ArchiveProbe): void {
     this.files.setArchiveProbe(probe);
   }
 
@@ -1254,8 +1254,8 @@ export class StorageManager extends EventEmitter {
       this.emit('storage:providers-updated');
     }, statsRefreshMs());
 
-    // Re-announce own files every 5 min — the backstop for OwnFiles.confirm.
     for (const pub of this.localKeys.keys()) this.commits.scheduleLock(pub, statsRefreshMs());
+    // Re-announce own files, and withdrawals no archive has shown yet, every 5 min — the backstop for OwnFiles.confirm.
     this.reannounceInterval = setInterval(() => this.files.reannounce(), 5 * 60 * 1000);
 
     console.log('[StorageManager] Started');
@@ -1983,8 +1983,8 @@ export class StorageManager extends EventEmitter {
       const request = await this.buildCacheRequest(cid, tracked.ownerPub, keys, tracked.additionalCids, additional, live, target)
         .catch((e: unknown) => { pushed(); throw e; });
       tracked.publishedAt = Math.max(tracked.publishedAt ?? request.timestamp, request.timestamp);
-      // Not if a withdrawal forgot the CID during the await — that would re-track it.
-      if (this.trackedCids.get(cid) === tracked) this.saveTracked(cid, tracked);
+      if (this.trackedCids.get(cid) !== tracked) { pushed(); continue; }   // withdrawn meanwhile: it may be newer than the delete, and would bring the file back
+      this.saveTracked(cid, tracked);
       const fallbackCount = request.confirmedProviderSmokeAddrs?.length ?? 0;
       this.deliver('cache', request, request.targetProviders);
       this.noteGiven(additional.filter(p => !coming.includes(p.pub)), cid, tracked.additionalCids);
@@ -2377,16 +2377,51 @@ export class StorageManager extends EventEmitter {
     return applyWithdrawal([cid], ownerPub, timestamp, this.withdrawal);
   }
 
-  /** Stop tracking an own CID and drop its file record — after a PROVEN owner withdrew it. */
-  private forgetOwnedCid(cid: string): void {
+  /**
+   * A PROVEN owner withdrew it at `at`. Written down only for an account of this device: a stranger's
+   * deletion is no own withdrawal, and would hold up this device's own lines (owner-lines.ts → afterDeletion).
+   */
+  private forgetOwnedCid(cid: string, owner: string, at: number): void {
     this.untrack(cid);
-    void this.files.forget(cid);
+    if (!this.localKeys.has(owner)) return;
+    void this.files.forget(cid, owner, at);
     this.emit('file:index-updated');
   }
 
   /**
+   * The time to sign a deletion of an own file with: `at`, or just after all this device signed about the
+   * file. Holders refuse one that is not newer (withdrawal-clock.ts), and the clock may have been set back.
+   */
+  deletionTime(cid: string, at = Date.now()): number {
+    return Math.max(at, (this.trackedCids.get(cid)?.publishedAt ?? 0) + 1, (this.files.index.get(cid)?.timestamp ?? 0) + 1);
+  }
+
+  /**
+   * An own file this device sends out that was withdrawn on another one: withdrawn here too, or the repair loop would bring it back with
+   * requests newer than that deletion. Judged by what is the case, not when the tombstone comes, so a stop in between loses nothing.
+   */
+  private async letGoWithdrawnElsewhere(): Promise<void> {
+    if (!this.store.isStarted()) return;   // the next sync does it
+    const gone = [...this.trackedCids].filter(([cid, t]) => this.localKeys.has(t.ownerPub) && this.files.withdrawnAt(cid) !== undefined);
+    if (gone.length > 0) await this.askPresenceIfStale();   // just started, it knows nobody's address
+    for (const [cid, t] of gone) {
+      const keys = this.localKeys.get(t.ownerPub), withdrawn = this.files.withdrawnAt(cid);
+      if (!keys || withdrawn === undefined || this.trackedCids.get(cid) !== t) continue;
+      // Not the present: the file may have been published again elsewhere since.
+      const at = this.deletionTime(cid, withdrawn), parts = this.notShared([cid, ...t.additionalCids]).slice(1);
+      console.log(`[StorageManager] ${cid.slice(0, 16)}… was deleted on another device — withdrawn here too`);
+      // ⚠ The root alone: another file of the owner may list the same blocks, and this device need not know it. Each holder does (SmokeStore.cascadeOf).
+      this.publishDelete([cid], t.ownerPub, keys, at);
+      await this.withdrawRecord(cid, t.ownerPub, keys, at);
+      await this.store.deleteBlock(cid);
+      // Kept for somebody, or in a file just being published here: stays.
+      for (const c of parts) if (!(await this.store.isCached(c)) && !this.store.storedLately(c)) await this.store.deleteBlock(c);
+    }
+  }
+
+  /**
    * Withdraw own content: send a signed DeleteRequest to every holder this
-   * owner knows of (DECISIONS.md D8) and stop tracking the file here. A holder
+   * owner knows of (DECISIONS.md D8) and stop tracking the file here; its record is `removeFileAnnouncement`'s. A holder
    * that misses it learns the withdrawal from the archives' tombstone
    * (`removeFileAnnouncement` → NeuronNode.sweepWithdrawnContent). Tracking
    * must stop: a retry would sign a cache request NEWER than the delete, and holders that took it in would refuse the
@@ -2395,14 +2430,13 @@ export class StorageManager extends EventEmitter {
    * another own file still lists is neither withdrawn nor deleted (the same
    * bytes published twice share it).
    */
-  publishDelete(cids: string[], ownerPub: string, keys: KeyPair): string[] {
+  publishDelete(cids: string[], ownerPub: string, keys: KeyPair, ts = this.deletionTime(cids[0] ?? '')): string[] {
     cids = this.notShared(cids);
-    const ts = Date.now();
     const signature = this.signMsg(deletePayload(this.ledger.network, cids, ownerPub, ts), keys);
     this.withdrawalClock.note(cids, ownerPub, ts, 'withdrawal');
     // Its holders, read before forgetting the file forgets them.
     const holders = new Set(cids.flatMap(c => this.holdersOf(c)));
-    if (cids.length > 0 && this.trackedCids.get(cids[0])?.ownerPub === ownerPub) this.forgetOwnedCid(cids[0]);
+    if (cids.length > 0 && this.trackedCids.get(cids[0])?.ownerPub === ownerPub) this.untrack(cids[0]);
     this.deliver('delete', { cids, ownerPub, timestamp: ts, signature }, holders);
     return cids;
   }
@@ -2754,7 +2788,9 @@ export class StorageManager extends EventEmitter {
    * of the archives (own-files.ts → syncFromArchives; DECISIONS.md D8).
    */
   async syncOwnFiles(fetchOwn: (owner: string) => Promise<readonly Record<string, unknown>[]>): Promise<number> {
-    return this.files.syncFromArchives(fetchOwn);
+    const changed = await this.files.syncFromArchives(fetchOwn);
+    await this.letGoWithdrawnElsewhere();
+    return changed;
   }
 
   /** Drop other accounts' file records — the one-time migration off the global index (own-files.ts). */
@@ -2797,11 +2833,16 @@ export class StorageManager extends EventEmitter {
     return this.commits.isCovered(ownerPub, cid, now);
   }
 
-  async removeFileAnnouncement(cid: string, ownerPub: string, keys: KeyPair): Promise<void> {
-    const timestamp = Date.now();
-    const signature = this.signMsg(fileRemovePayload(cid, ownerPub, timestamp), keys);
-    await this.files.forget(cid, timestamp);
+  /** `timestamp`: that of the delete request sent with it. */
+  async removeFileAnnouncement(cid: string, ownerPub: string, keys: KeyPair, timestamp = this.deletionTime(cid)): Promise<void> {
+    await this.withdrawRecord(cid, ownerPub, keys, timestamp);
     this.commits.schedule(ownerPub);
+  }
+
+  /** Writes the withdrawal down and tells the archives. No storage commit: for a deletion made elsewhere that device writes it, and two would fork the chain. */
+  private async withdrawRecord(cid: string, ownerPub: string, keys: KeyPair, timestamp: number): Promise<void> {
+    const signature = this.signMsg(fileRemovePayload(cid, ownerPub, timestamp), keys);
+    await this.files.forget(cid, ownerPub, timestamp, true);
     this.untrack(cid);
     this.observed.forgetCid(cid);
     const tombstone = { cid, uploaderPub: ownerPub, sizeBytes: 0, timestamp, removed: true, signature };
@@ -2809,7 +2850,7 @@ export class StorageManager extends EventEmitter {
     this.emit('file:index-updated');
     // A withdrawal must be LEARNABLE from an archive, or a holder that missed
     // the tombstone keeps serving withdrawn content.
-    void this.files.confirm(cid, ownerPub, true, () => this.net.publishFileAnnouncement(tombstone));
+    void this.files.confirm(cid, ownerPub, timestamp, () => this.net.publishFileAnnouncement(tombstone));
     this.broadcastStorageStats(ownerPub, keys).catch(() => {});
   }
 

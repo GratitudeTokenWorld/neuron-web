@@ -176,7 +176,7 @@ export async function world(size: number, partBytes = 75_000) {
       await settle();
     }
   };
-  const restart = async (d: typeof owner) => { d.sm.stop(); return boot(d, d.store, d.saved, [...d.inner.files.index.values()]); };
+  const restart = async (d: typeof owner, index = [...d.inner.files.index.values()]) => { d.sm.stop(); return boot(d, d.store, d.saved, index); };
   return { relay, people, owner, others, restart, root, cids, bytes, having, publish, hours, settle };
 }
 

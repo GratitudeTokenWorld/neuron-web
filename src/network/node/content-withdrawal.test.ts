@@ -86,6 +86,23 @@ describe('owner\'s node: a deletion reaches the relays, whoever asked for it', (
   });
 });
 
+describe('owner\'s node: what a deletion leaves written down', () => {
+  it('names its owner and waits for an archive, with one time for the request and the record, before any byte goes', async () => {
+    const { n, files } = node(['m1', 'c']);
+    const inner = n.storage as unknown as { track(cid: string, e: unknown): void; net: { publishFileAnnouncement(r: never): void; saveFileIndexRecord(r: never): Promise<void> } };
+    inner.track('m1', { ownerPub: alicePub, confirmedProviders: new Set(), additionalCids: ['c'], lastDistributed: 0, publishedAt: Date.now() + 60_000 });
+    const posted: FileRecord[] = [], saved: unknown[] = [], bytes: boolean[] = [];
+    inner.net.publishFileAnnouncement = r => { posted.push(r); };
+    inner.net.saveFileIndexRecord = async r => { saved.push(r); bytes.push(files.has('/blocks/m1')); };
+    const sent = vi.spyOn(n.storage as unknown as { deliver(kind: string, msg: { timestamp: number }, to: unknown): string[] }, 'deliver').mockReturnValue([]);
+    vi.spyOn(n.store, 'deleteBlock').mockRejectedValueOnce(new Error('stopped here'));
+    await expect(n.deleteContent(['m1', 'c'], alicePub, alice)).rejects.toThrow('stopped here');
+    const at = posted[0]!.timestamp;
+    expect(saved).toEqual([{ cid: 'm1', uploaderPub: alicePub, sizeBytes: 0, timestamp: at, removed: true, untold: true }]);
+    expect([bytes, sent.mock.calls.map(c => c[1].timestamp), at > Date.now() + 50_000, n.storage.partsOf('m1')]).toEqual([[true], [at], true, undefined]);
+  });
+});
+
 describe('owner\'s node: replaceContent', () => {
   it('keeps the bytes the new version still lists (same content, new meta)', async () => {
     const { n, files } = node(['m1', 'c', 'm2']);

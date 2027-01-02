@@ -224,7 +224,7 @@ export class NeuronNode extends EventEmitter {
       if (answered === 0) throw new Error('no archive answered');
       const mine = await newestVerifiedFor(records, cid, uploaderPub,
         (payload, pub, signature) => verifyStorageMsg(signature, payload, pub));
-      return { present: !!mine, removed: !!mine?.removed };
+      return { present: !!mine, removed: !!mine?.removed, at: mine?.timestamp };
     });
   }
 
@@ -1146,13 +1146,13 @@ export class NeuronNode extends EventEmitter {
    * request to its holders (StorageManager.publishDelete).
    */
   async deleteContent(cids: string[], ownerPub: string, keys: KeyPair): Promise<void> {
-    cids = this.storage.notShared(cids);
-    for (const cid of cids) {
-      await this.store.deleteBlock(cid);
-    }
-    this.storage.publishDelete(cids, ownerPub, keys);
+    if (!cids[0]) return;
+    const at = this.storage.deletionTime(cids[0]);
+    cids = this.storage.publishDelete(cids, ownerPub, keys, at);
     // Told to the relays here, not by the caller: a holder that was off learns it nowhere else.
-    if (cids[0]) await this.storage.removeFileAnnouncement(cids[0], ownerPub, keys);
+    await this.storage.removeFileAnnouncement(cids[0]!, ownerPub, keys, at);
+    // Last: stopped before this, the device keeps bytes of no file, not a listed file without bytes.
+    for (const cid of cids) await this.store.deleteBlock(cid);
   }
 
   /**

@@ -111,6 +111,7 @@ function node(
       liveness: { record: () => {}, sweep: () => 0 },
     },
     isProviderLive: () => true,
+    storageStatus: () => undefined,
     getStorageProviders: () => [...providers.values()],
     identityPolicy: opts.identityPolicy ?? { trustedAttesters: new Set() },
     // Each other provider is shown to be its own human (D33.2).
@@ -1060,6 +1061,34 @@ describe('owner\'s own node: a deleted staging file stays deleted', () => {
     expect(o.cacheRequests).toEqual([]);
   });
 
+  it('nor when a deletion made elsewhere lands while a repair is still preparing its request', async () => {
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
+    o.held.add('file');
+    await o.sm.distributeContent('file', alicePub, alice);
+    o.cacheRequests.length = 0;
+    vi.setSystemTime(Date.now() + 3_600_000);
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; }), asked = vi.fn(() => gate.then(() => 'smoke-self'));
+    (o.sm as unknown as { store: { getSmokeHostname: () => Promise<string> } }).store.getSmokeHostname = asked;
+    const repair = (o.sm as unknown as { retryUnconfirmedDistributions(): Promise<void> }).retryUnconfirmedDistributions();
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    o.sm.publishDelete(['file'], alicePub, alice, Date.now() - 1_000);     // the tombstone's own time: the request is newer
+    release();
+    await repair;
+    expect([o.cacheRequests, o.tracked.has('file'), (o.sm as unknown as { pushing: number }).pushing]).toEqual([[], false, 0]);
+  });
+
+  it('a deletion is signed after all this device signed about the file, also when the clock was set back', async () => {
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
+    o.held.add('file');
+    await o.sm.distributeContent('file', alicePub, alice);
+    const signed = Date.now();
+    vi.setSystemTime(signed - 3_600_000);
+    o.sent.length = 0;
+    o.sm.publishDelete(['file'], alicePub, alice);
+    expect(o.sent.map(m => (m.msg as DeleteRequest).timestamp)).toEqual([signed + 1]);
+  });
+
   it('a fresh upload deleted while its first request is prepared is not tracked or published', async () => {
     const o = node({ pub: alicePub, keys: alice });
     addProvider(o);
@@ -1087,6 +1116,27 @@ describe('holder: a replayed replace never takes back new content its owner with
     await h.replace(captured);
     expect(h.held.has('old')).toBe(false);
     expect(h.held.has('new')).toBe(false);
+  });
+});
+
+describe('whose withdrawal it is', () => {
+  const filesOf = (n: ReturnType<typeof node>) => (n.sm as unknown as { files: { lastWithdrawal(): number; withdrawnAt(cid: string): number | undefined } }).files;
+
+  it('a stranger\'s deletions are no withdrawals of this device\'s accounts: they hold up none of its own lines', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    for (let i = 0; i < 5; i++) {
+      await h.cacheRequest(cacheReq([`f${i}`], alice, alicePub, 1_000));
+      await h.del(deleteReq([`f${i}`], alice, alicePub, 2_000));
+    }
+    expect([h.held.size, filesOf(h).lastWithdrawal()]).toEqual([0, 0]);
+  });
+
+  it('one by another device of the same account is, as of when it was signed', async () => {
+    const o = node({ pub: alicePub, keys: alice });
+    await o.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000, [alicePub]));
+    expect(o.held.has('file')).toBe(true);
+    await o.del(deleteReq(['file'], alice, alicePub, 2_000));
+    expect([o.held.has('file'), filesOf(o).withdrawnAt('file'), filesOf(o).lastWithdrawal()]).toEqual([false, 2_000, 2_000]);
   });
 });
 

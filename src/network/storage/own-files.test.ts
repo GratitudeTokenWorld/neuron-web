@@ -1,10 +1,10 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
 import { signStorageMsg } from '../storage-signing';
-import { fileAnnouncePayload, fileRemovePayload } from '../../engine/content/file-index';
+import { fileAnnouncePayload, fileRemovePayload, tombstoneRetainMs } from '../../engine/content/file-index';
 import { keptBytes } from './kept';
-import { OwnFiles } from './own-files';
+import { OwnFiles, TELL_AGAIN_A_ROUND } from './own-files';
 
 /**
  * Own-account file records another device announced, now asked of the
@@ -100,7 +100,7 @@ describe('OwnFiles.adopt — a replayed old record of the account\'s own changes
     const { files } = ownFiles();
     const original = announce(alice, 'mine', 100, Date.now() - 60_000);
     files.adopt(original);
-    await files.forget('mine');
+    await files.forget('mine', alicePub, Date.now());
     files.adopt(original);
     expect(files.index.has('mine')).toBe(false);
   });
@@ -109,7 +109,7 @@ describe('OwnFiles.adopt — a replayed old record of the account\'s own changes
     const { files, saved } = ownFiles();
     const original = announce(alice, 'mine', 100, Date.now() - 60_000);
     files.adopt(original);
-    await files.forget('mine');
+    await files.forget('mine', alicePub, Date.now());
     const restarted = ownFiles({ saved }).files;
     await restarted.load();
     restarted.adopt(original);
@@ -131,7 +131,7 @@ describe('OwnFiles.adopt — a replayed old record of the account\'s own changes
     const { files } = ownFiles({ maxWithdrawals: 2 });
     const originals = ['a', 'b', 'c'].map(cid => announce(alice, cid, 1, Date.now() - 60_000));
     for (const o of originals) files.adopt(o);
-    for (const o of originals) await files.forget(o.cid);
+    for (const o of originals) await files.forget(o.cid, alicePub, Date.now());
     for (const o of originals) files.adopt(o);
     expect([...files.index.keys()]).toEqual(['a']);                  // only the evicted one's replay gets back in
   });
@@ -175,6 +175,101 @@ describe('OwnFiles.syncFromArchives — a fresh device learns its own files with
   });
 });
 
+describe('a withdrawal no archive has shown is told again until one does', () => {
+  const at = 1_000_000_000_000;
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+  const quiet = () => { for (const m of ['log', 'warn'] as const) vi.spyOn(console, m).mockImplementation(() => {}); };
+  const now = (t: number) => { vi.useFakeTimers({ now: t }); };
+  const removals = (published: Array<Record<string, unknown>>) => published.filter(r => r.removed).map(r => [r.cid, r.timestamp]);
+
+  it('also after a restart, signed by its account, and never once it is shown', async () => {
+    now(at + 1);
+    const first = ownFiles();
+    await first.files.forget('gone', alicePub, at, true);
+    const { files, published, saved } = ownFiles({ saved: first.saved });
+    await files.load();
+    let shown: number | undefined;
+    const probe = vi.fn(async () => ({ present: shown !== undefined, removed: true, at: shown }));
+    files.setArchiveProbe(probe);
+    await files.reannounce();
+    expect(removals(published)).toEqual([['gone', at]]);
+    expect(published[0]).not.toHaveProperty('untold');
+    expect(ownFiles().files.adopt(published[0]!)).toBe(true);       // another device of the account takes it
+    shown = at - 1;                                                  // an older withdrawal: holders asked again after it refuse that one
+    await files.reannounce();
+    expect(removals(published)).toHaveLength(2);
+    shown = at;
+    await files.reannounce();
+    await files.reannounce();
+    expect([removals(published).length, probe.mock.calls.length, saved.get('gone')]).toEqual([2, 3, { cid: 'gone', uploaderPub: alicePub, sizeBytes: 0, timestamp: at, removed: true }]);
+  });
+
+  it('with no archive answering it is told all the same; the four attempts after a deletion end with the mark or without it', async () => {
+    quiet(); now(at + 1);
+    const { files, published, saved } = ownFiles();
+    files.setArchiveProbe(async () => { throw new Error('no archive answered'); });
+    await files.forget('gone', alicePub, at, true);
+    const lost = files.confirm('gone', alicePub, at, () => {});
+    await vi.advanceTimersByTimeAsync(200_000);
+    await lost;
+    expect(saved.get('gone')).toMatchObject({ untold: true });
+    await files.reannounce();
+    expect(removals(published)).toEqual([['gone', at]]);
+    files.setArchiveProbe(async () => ({ present: true, removed: true, at }));
+    const told = files.confirm('gone', alicePub, at, () => {});
+    await vi.advanceTimersByTimeAsync(5_000);
+    await told;
+    expect(saved.get('gone')).not.toHaveProperty('untold');
+  });
+
+  it('a round asks about a few, in turn: those nobody confirms do not hold up the next', async () => {
+    now(at + 1);
+    const { files } = ownFiles(), names = Array.from({ length: TELL_AGAIN_A_ROUND + 1 }, (_, i) => `f${String(i).padStart(3, '0')}`);
+    for (const n of names) await files.forget(n, alicePub, at, true);
+    const asked: string[] = [];
+    files.setArchiveProbe(async cid => { asked.push(cid); return { present: false, removed: false }; });
+    await files.reannounce();
+    expect(asked).toEqual(names.slice(0, TELL_AGAIN_A_ROUND));
+    await files.reannounce();
+    expect(asked.slice(TELL_AGAIN_A_ROUND)).toEqual([names.at(-1), ...names.slice(0, TELL_AGAIN_A_ROUND - 1)]);
+  });
+
+  it('a file published again is never withdrawn by it, not even while the archives are being asked', async () => {
+    now(at + 1);
+    const { files, published, saved } = ownFiles();
+    await files.forget('mine', alicePub, at, true);
+    for (const answer of [{ present: false, removed: false }, { present: true, removed: true, at: at + 1_000 }]) {
+      await files.forget('mine', alicePub, Date.now() + 1, true);
+      files.setArchiveProbe(async () => { files.adopt(announce(alice, 'mine', 100, Date.now() + 2)); return answer; });
+      await files.reannounce();
+      expect(saved.get('mine')).toMatchObject({ sizeBytes: 100 });
+      vi.setSystemTime(Date.now() + 10);
+    }
+    await files.reannounce();
+    expect(removals(published)).toEqual([]);
+  });
+
+  it('not past the time an archive keeps it: none could show it', async () => {
+    now(at + tombstoneRetainMs() + 1);
+    const { files, published, saved } = ownFiles();
+    await files.forget('gone', alicePub, at, true);
+    files.setArchiveProbe(async () => ({ present: false, removed: false }));
+    await files.reannounce();
+    expect([published, saved.get('gone')]).toEqual([[], expect.not.objectContaining({ untold: true })]);
+  });
+
+  it('a withdrawal older than the announcement takes nothing away, and a repeated one does not undo what is known', async () => {
+    now(at + 1);
+    const { files, saved } = ownFiles();
+    files.adopt(announce(alice, 'mine', 100, at));
+    await files.forget('mine', alicePub, at - 1);
+    expect([files.index.has('mine'), files.withdrawnAt('mine')]).toEqual([true, undefined]);
+    await files.forget('mine', alicePub, at + 1, true);
+    await files.forget('mine', alicePub, at);
+    expect([files.index.has('mine'), files.withdrawnAt('mine'), saved.get('mine')]).toEqual([false, at + 1, { cid: 'mine', uploaderPub: alicePub, sizeBytes: 0, timestamp: at + 1, removed: true, untold: true }]);
+  });
+});
+
 describe('how others keep an own file, for the fee', () => {
   it('is said once, at the file\'s old place in the order; other devices take it, and no replay takes it back', async () => {
     const a = ownFiles(), b = ownFiles();
@@ -207,7 +302,7 @@ describe('how others keep an own file, for the fee', () => {
     expect(again.index.get('mine')).toMatchObject({ slices: true });
     await files.reannounce();
     expect(ownFiles().files.adopt(published.at(-1)!)).toBe(true);
-    await files.forget('mine');
+    await files.forget('mine', alicePub, Date.now());
     expect([await files.keptIn('mine', alicePub, false, alice), files.adopt(published.at(-1)!), files.index.has('mine')]).toEqual([false, false, false]);
   });
 });

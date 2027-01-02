@@ -36,8 +36,8 @@ export interface WithdrawalDeps {
   servesFromThisDevice: (pub: string) => boolean;
   /** Owner of a CID this node tracks, if it tracks it. */
   trackedOwnerOf: (cid: string) => string | undefined;
-  /** Stop tracking an own CID and drop its file record. */
-  forgetOwned: (cid: string) => void;
+  /** Stop tracking a CID `owner` withdrew at `at`, and drop its file record if that is an account of this device. */
+  forgetOwned: (cid: string, owner: string, at: number) => void;
   /**
    * Is this CID part of a file this node uploaded and tracks? Never taken in
    * for another key — as at intake (cache-intake.ts → IntakeDeps.isOwnUpload).
@@ -114,7 +114,7 @@ export async function applyWithdrawal(
   deps.clock.note(withdrawnHere(cids, releasedCids, ownerPub, timestamp, deps), ownerPub, timestamp, 'withdrawal');
   // Bookkeeping is gated on the same proof as the bytes — else a stranger's
   // delete stops the owner's own node tracking and repairing the file.
-  if (primaryOwned) deps.forgetOwned(cids[0]);
+  if (primaryOwned) deps.forgetOwned(cids[0], ownerPub, timestamp);
   return { released: releasedCids, deleted: deletedCids };
 }
 
@@ -219,5 +219,5 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
   }
 
   // If we own it, drop the old tracking and file-index entries.
-  if (deps.trackedOwnerOf(req.oldCid) === req.ownerPub) deps.forgetOwned(req.oldCid);
+  if (deps.trackedOwnerOf(req.oldCid) === req.ownerPub) deps.forgetOwned(req.oldCid, req.ownerPub, req.timestamp);
 }

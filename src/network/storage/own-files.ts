@@ -8,10 +8,11 @@ import type { KeyPair } from '../../core/crypto';
 import type { Libp2pNetwork, FileIndexRecord } from '../libp2p-network';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 // One builder for signer and verifier (SCREENING.md §3).
-import { fileAnnouncePayload, isNewer, isWellFormedFileRecord, payloadFor } from '../../engine/content/file-index';
+import { fileAnnouncePayload, fileRemovePayload, isNewer, isWellFormedFileRecord, payloadFor, tombstoneRetainMs } from '../../engine/content/file-index';
 import { keptBytes } from './kept';
 
-export type ArchiveProbe = (cid: string, uploaderPub: string) => Promise<{ present: boolean; removed: boolean }>;
+/** `at`: when the record it shows was signed. */
+export type ArchiveProbe = (cid: string, uploaderPub: string) => Promise<{ present: boolean; removed: boolean; at?: number }>;
 
 /**
  * Own withdrawals remembered, so a replayed older announcement cannot put a
@@ -20,6 +21,9 @@ export type ArchiveProbe = (cid: string, uploaderPub: string) => Promise<{ prese
  * forgotten, and a replay of THAT file's announcement is taken in again.
  */
 export const MAX_OWN_WITHDRAWALS = 10_000;
+
+/** Withdrawals no archive has shown yet that one round asks about, in turn. */
+export const TELL_AGAIN_A_ROUND = 20;
 
 /** A record as published: `public` stays on this device (D32 (a)), and where it heard the form. */
 function announced(rec: FileIndexRecord): Omit<FileIndexRecord, 'public' | 'formAdopted'> {
@@ -39,6 +43,8 @@ export class OwnFiles {
   private readonly withdrawn = new Map<string, number>();
   /** Asks the archives whether they hold a file record yet — injected by node.ts, which owns the relay bases. */
   private archiveProbe?: ArchiveProbe;
+  /** The last one `tellAgain` asked about: the next round goes on after it, so those nobody confirms hold up no others. */
+  private lastTold = '';
 
   constructor(private readonly deps: {
     net: Pick<Libp2pNetwork, 'loadFileIndex' | 'saveFileIndexRecord' | 'deleteFileIndexRecord'
@@ -60,11 +66,11 @@ export class OwnFiles {
   }
 
   /** Remember (and persist) an own withdrawal; past the cap the oldest goes, record and all. */
-  private noteWithdrawn(cid: string, uploaderPub: string, at: number, persist = true): Promise<void> {
+  private noteWithdrawn(cid: string, uploaderPub: string, at: number, persist = true, untold = false): Promise<void> {
     this.withdrawn.delete(cid);
     this.withdrawn.set(cid, at);
     const saved = persist
-      ? this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, timestamp: at, removed: true })
+      ? this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, timestamp: at, removed: true, ...(untold && { untold: true as const }) })
       : Promise.resolve();
     for (const old of this.withdrawn.keys()) {
       if (this.withdrawn.size <= this.maxWithdrawals) break;
@@ -136,14 +142,18 @@ export class OwnFiles {
   }
 
   /**
-   * Drop one own record from memory and IDB — a withdrawal, remembered as of
-   * `withdrawnAt` so a replay of an older announcement cannot restore it.
+   * Drop one own record from memory and IDB — a withdrawal by `owner`, remembered as of
+   * `withdrawnAt` so a replay of an older announcement cannot restore it. Nothing if the file
+   * was announced after it, or a withdrawal as new is known. `untold`: say it again until an archive shows it.
    */
-  forget(cid: string, withdrawnAt = Date.now()): Promise<void> {
-    const uploaderPub = this.index.get(cid)?.uploaderPub ?? '';
+  async forget(cid: string, owner: string, withdrawnAt: number, untold = false): Promise<void> {
+    if ((this.index.get(cid)?.timestamp ?? -Infinity) > withdrawnAt || (this.withdrawn.get(cid) ?? -Infinity) >= withdrawnAt) return;
     this.index.delete(cid);
-    return this.noteWithdrawn(cid, uploaderPub, Math.max(withdrawnAt, this.withdrawn.get(cid) ?? -Infinity));
+    await this.noteWithdrawn(cid, owner, withdrawnAt, true, untold);
   }
+
+  /** When this file of these accounts was withdrawn, if it is not published again. */
+  withdrawnAt(cid: string): number | undefined { return this.index.has(cid) ? undefined : this.withdrawn.get(cid); }
 
   /** Forget everything, withdrawals included (testnet reset). */
   clear(): void {
@@ -230,7 +240,7 @@ export class OwnFiles {
     const message = { ...announced(record), signature };
     net.publishFileAnnouncement(message);
     this.deps.emit('file:index-updated');
-    void this.confirm(cid, uploaderPub, false, () =>
+    void this.confirm(cid, uploaderPub, undefined, () =>
       net.publishFileAnnouncement(message));
     this.deps.broadcastStorageStats(uploaderPub, keys).catch(() => {});
   }
@@ -239,15 +249,17 @@ export class OwnFiles {
    * Publish, then CHECK with an archive, then republish — a fire-and-forget
    * announcement into an empty mesh is silently dropped (SCREENING.md §7).
    * Four attempts over ~3 min, then the 5-minute re-announce is the backstop.
+   * `withdrawnAt`: it is the withdrawal signed then that an archive must show, or a later one.
    */
-  async confirm(cid: string, uploaderPub: string, expectRemoved: boolean, republish: () => void): Promise<void> {
+  async confirm(cid: string, uploaderPub: string, withdrawnAt: number | undefined, republish: () => void): Promise<void> {
     if (!this.archiveProbe) return;                 // no archives wired (tests)
-    const what = expectRemoved ? 'withdrawal' : 'announcement';
+    const what = withdrawnAt !== undefined ? 'withdrawal' : 'announcement';
     for (const delayMs of [5_000, 15_000, 45_000, 120_000]) {
       await new Promise((r) => setTimeout(r, delayMs));
       if (!this.deps.net.isRunning()) return;
       const seen = await this.archiveProbe(cid, uploaderPub).catch(() => null);
-      if (seen?.present && seen.removed === expectRemoved) {
+      if (withdrawnAt === undefined ? seen?.present && !seen.removed : shows(seen, withdrawnAt)) {
+        if (withdrawnAt !== undefined) await this.told(cid, uploaderPub, withdrawnAt);
         console.log(`[StorageManager] ${what} confirmed by an archive for ${cid.slice(0, 16)}…`);
         return;
       }
@@ -269,5 +281,30 @@ export class OwnFiles {
       const signature = signStorageMsg(fileAnnouncePayload(rec), keys);
       this.deps.net.publishFileAnnouncement({ ...announced(rec), signature });
     }
+    await this.tellAgain(records.filter(r => r.removed && r.untold && this.deps.localKeys.has(r.uploaderPub)));
+  }
+
+  /** Holders that missed a deletion, and the person's other devices, learn it from the archives alone: one that reached none is told again. */
+  private async tellAgain(untold: FileIndexRecord[]): Promise<void> {
+    if (!this.archiveProbe) return;
+    untold.sort((a, b) => (a.cid < b.cid ? -1 : 1));
+    const from = untold.findIndex(r => r.cid > this.lastTold), turn = from < 0 ? untold : [...untold.slice(from), ...untold.slice(0, from)];
+    for (const { cid, uploaderPub, timestamp } of turn.slice(0, TELL_AGAIN_A_ROUND)) {
+      this.lastTold = cid;
+      // Past that no archive keeps it, so none can show it.
+      const over = Date.now() - timestamp > tombstoneRetainMs();
+      if (over || shows(await this.archiveProbe(cid, uploaderPub).catch(() => null), timestamp)) { await this.told(cid, uploaderPub, timestamp); continue; }
+      const keys = this.deps.localKeys.get(uploaderPub);
+      if (!keys || !this.deps.net.isRunning() || this.withdrawn.get(cid) !== timestamp) continue;   // published again meanwhile
+      this.deps.net.publishFileAnnouncement({ cid, uploaderPub, sizeBytes: 0, timestamp, removed: true, signature: signStorageMsg(fileRemovePayload(cid, uploaderPub, timestamp), keys) });
+    }
+  }
+
+  /** An archive shows the withdrawal of `at`. Not if it is no longer this device's last word on the file. */
+  private async told(cid: string, uploaderPub: string, at: number): Promise<void> {
+    if (this.withdrawn.get(cid) === at) await this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, timestamp: at, removed: true });
   }
 }
+
+/** An older withdrawal is not enough: holders asked again after it refuse it. */
+const shows = (seen: Awaited<ReturnType<ArchiveProbe>> | null, at: number): boolean => !!seen?.present && seen.removed && (seen.at ?? -Infinity) >= at;
