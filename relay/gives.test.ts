@@ -3,6 +3,7 @@ import { promises as fs } from 'fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { GIVES_FILE } from './config.js';
+import { setStartedAt } from './day-over.js';
 import { clearGives, giverOf, givesTick, lessFrom, loadGives, saveGives, smallOf, type GivesDeps } from './gives.js';
 
 const N = 'testnet', D = 20_000, GB = 1024 ** 3;
@@ -19,9 +20,17 @@ async function days(from: number, to: number, w: World): Promise<string[]> {
   return said;
 }
 const told = (p: string) => giverOf(N, p)?.told;
-beforeEach(() => { clearGives(); });
+beforeEach(() => { setStartedAt(0); clearGives(); });
 
 describe('who loses the free gigabyte', () => {
+  it('is not counted by a relay that just came back before its checks of the day are: an hour after them', async () => {
+    const w: World = { offers: { a: 20 }, shown: { a: 1 } }, back = (D + 1) * STORAGE_EPOCH_MS + STORAGE_EPOCH_MS / 8, hour = STORAGE_EPOCH_MS / 24;
+    setStartedAt(back);
+    expect([await givesTick(N, deps(w), back + 60_000), await givesTick(N, deps(w), back + 2.5 * hour - 1)]).toEqual([undefined, undefined]);
+    expect(giverOf(N, 'a')).toBeUndefined();
+    expect(await givesTick(N, deps(w), back + 2.5 * hour)).toContain(`${D}: 1 person offers`);
+  });
+
   it('counts a day once, when its statements are in, and adds up a person\'s devices', async () => {
     const w: World = { offers: { a: 10, 'a-2': 5, b: 12, c: 100 }, shown: { a: 2, c: 7 } };
     expect(await givesTick(N, deps(w), after(D) - 1)).toBeUndefined();

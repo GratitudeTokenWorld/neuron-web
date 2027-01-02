@@ -3,11 +3,11 @@
  * without (day-pay.ts); only whom ALL of them name has less, so a relay that lost its disk, or lies, takes nothing from anybody. Logged as sums.
  */
 import { dayOf } from '../src/engine/content/checker-draw.js';
-import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { GB_BYTES } from '../src/engine/content/storage-price.js';
 import { givesEnough, GIVES_GB, NEW_DAYS, NOTICE_AGAIN_DAYS, NOTICE_DAYS, SHORT_DAYS } from '../src/engine/content/gives.js';
 import type { Hex } from '../src/engine/core/hash.js';
 import { GIVES_FILE } from './config.js';
+import { HOUR_MS, mayCloseYesterday } from './day-over.js';
 import { forgetNetwork } from './network-keys.js';
 import { durableSaver, readStored } from './persist.js';
 
@@ -19,8 +19,6 @@ const GOOD_DAYS = 7;
 const KEPT_DAYS = 400;
 /** Of one network. ASSUMED, as for the statements (day-pay.ts). */
 const MAX_PEOPLE = 20_000;
-/** A day is counted once its statements are in (day-pay.ts). */
-const COUNT_AFTER_MS = STORAGE_EPOCH_MS / 12;
 
 /** Of a person who offers, or offered, {@link GIVES_GB}. `told`: the day from which the notice runs. `before`: an earlier one was taken back, or the person had only the small free part. */
 export interface Giver { first: number; last: number; short: number[]; told?: number; before?: true }
@@ -48,7 +46,8 @@ export interface GivesDeps {
 export async function givesTick(network: string, t: GivesDeps, now = Date.now()): Promise<string | undefined> {
   const n = netOf(network), day = dayOf(now) - 1;
   let said: string | undefined;
-  if ((n.through ?? -1) < day && now - (day + 1) * STORAGE_EPOCH_MS >= COUNT_AFTER_MS) {
+  // Once the day's checks are counted and its statements are in (day-pay.ts).
+  if ((n.through ?? -1) < day && mayCloseYesterday(now, HOUR_MS)) {
     n.through = day;
     said = count(n, day, t);
     saver.mark();

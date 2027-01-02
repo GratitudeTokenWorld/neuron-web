@@ -177,13 +177,14 @@ async function main() {
           .catch(e => console.error(`[Day] ${network}: this step failed, tried again in a minute:`, e));
         presenceHistoryTick(network, { heardOn: day => heardOn(network, day), personOf: pub => personsOf(network, pub)[0] }).then(said => { if (said) console.log(said); })
           .catch(e => console.error(`[Presence] ${network}: when devices are on is not persisted:`, e));
-        givesTick(network, givesDepsOf(network)).then(said => { if (said) console.log(said); }).catch(e => console.error(`[Gives] ${network}: what people give is not persisted:`, e));
         openLogTick(network, { referees: refereesOf(network), ask: askPeers, judgedBy: hash => judgedBy(network, hash),
           archived: () => [...potEventsOf(network).opens.values()].reduce((a, b) => a + b, 0) })
           .then(said => { if (said) console.log(said); }).catch(e => console.error(`[Humans] ${network}: the log of judged accounts is not persisted:`, e));
         votesTick(network, voteDepsOf(attester)(network)).then(said => said.forEach(s => console.log(s))).catch(e => console.error(`[Vote] ${network}: what people signed is not persisted:`, e));
         labelsTick(network, labelDepsOf(attester)(network)).then(said => { if (said) console.log(said); }).catch(e => console.error(`[Labels] ${network}: what people said is not persisted:`, e));
         dayChecksTick(network).catch(e => console.error('[Relay] the drawn checks are not persisted:', e));
+        // After the count, which it reads: late in a day both may run in this minute.
+        givesTick(network, givesDepsOf(network)).then(said => { if (said) console.log(said); }).catch(e => console.error(`[Gives] ${network}: what people give is not persisted:`, e));
         dayPayTick(network, closingOf(network, attester, path => askPeers(path, MAX_ANSWER))).catch(e => console.error(`[Pay] ${network}: this step failed, tried again in a minute:`, e));
       }
       saveAttendance().catch(e => console.error('[Relay] who was heard is not persisted:', e));

@@ -28,6 +28,7 @@ import { sign, verify } from '../src/engine/core/keys.js';
 import { Journal } from '../src/storage-node/journal.js';
 import { isPeerRelay } from './attendance.js';
 import { DAY_PAY_FILE } from './config.js';
+import { mayCloseYesterday } from './day-over.js';
 import { MAX_JSON_BODY, networkHeader, networkParam, readJsonBody } from './http-util.js';
 import { checkAndRecordIp, DAY_PAY_IP_MAX, getClientIp, ipDayPayLog, ipMyPayLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
 import { forgetNetwork } from './network-keys.js';
@@ -46,8 +47,6 @@ const holdersIn = (keys: readonly string[]): number => new Set(keys.map(k => (is
  * A holder's first line and one that ends are not counted: refused, they cost holders their pay and the owner its room, and MAX_PERSON_LINES bounds them.
  */
 export const MAX_CHANGES_A_DAY = 6_000;
-/** A day is stated this long after it ended, when the last results are in. */
-const STATE_AFTER_MS = STORAGE_EPOCH_MS / 24;
 /** A shelf of free files is forgotten after this many days; the next one takes its place long before. */
 const FREE_KEPT_DAYS = 30;
 /** So long a proven lie about empty space counts. */
@@ -498,7 +497,7 @@ const busy = new Set<string>();
  */
 function notePassed(network: string, n: Net, t: Closing, now: number, today: number): void {
   const day = today - 1;
-  if (n.noted === day || now - today * STORAGE_EPOCH_MS < STATE_AFTER_MS) return;
+  if (n.noted === day || !mayCloseYesterday(now)) return;
   n.noted = day;
   for (const holder of n.shelves.keys()) {
     const r = runOn(n, holder, day);
@@ -558,7 +557,7 @@ async function step(network: string, t: Closing): Promise<void> {
 
   // This relay's own, one a day; only for days every other one has just shown what it has of: that may be a statement of this relay which its disk lost.
   if (answers.length >= referees.length - 1) {
-    const last = Math.min(now - today * STORAGE_EPOCH_MS >= STATE_AFTER_MS ? today - 1 : today - 2, ...answers.map(x => (Number.isSafeInteger(x.upTo) ? x.upTo as number : Infinity)));
+    const last = Math.min(mayCloseYesterday(now) ? today - 1 : today - 2, ...answers.map(x => (Number.isSafeInteger(x.upTo) ? x.upTo as number : Infinity)));
     // Not of earlier ones, though a period of the others that this relay lost is open to it now: they are asked for the next time.
     for (let day = Math.max(open() * PERIOD_DAYS, asked); day <= last; day++) {
       if (n.statements.get(day)?.has(me.pub) || n.months.get(payPeriodOf(day))?.days.has(day)) continue;
@@ -596,6 +595,8 @@ async function step(network: string, t: Closing): Promise<void> {
     try { addDay(month.sums, all, (holder, root) => { const r = runOn(n, holder, day); return r?.days.get(day)?.shelf.root.hash === root ? r.lines : []; }, month.devices); } catch (e) { console.error(`[Pay] ${network} ${day}: pays nobody:`, e); }
     noteFull(network, n, day, agreedFull(all), today);
     noteSmall(network, n, day, agreedSmall(all), personsIn(n, t, today), today);
+    const lacks = storersLacking(all, me.pub);
+    if (lacks) console.log(`[Pay] ${network} ${day}: ${lacks}`);
     month.days.add(day);
     n.months.set(p, month);
     putMonth(network, p, month);
@@ -612,6 +613,15 @@ async function step(network: string, t: Closing): Promise<void> {
   }
   sweep(network, n, t, period, today);
   await saved();
+}
+
+/** What the others' statements say of the chains this relay lacks: to know how much an outage leaves behind. Nothing rests on it. Undefined: they name nobody. */
+function storersLacking(all: readonly DayStatement[], me: Hex): string | undefined {
+  const here = new Map(all.find(s => s.referee === me)?.storers.map(o => [o.owner, o.fee])), theirs = new Map<Hex, Set<bigint>>();
+  for (const s of all) if (s.referee !== me) for (const o of s.storers) theirs.set(o.owner, (theirs.get(o.owner) ?? new Set()).add(o.fee));
+  if (theirs.size === 0) return undefined;
+  const known = [...theirs].filter(([owner]) => here.has(owner)), other = known.filter(([owner, fees]) => fees.size > 1 || !fees.has(here.get(owner)!));
+  return `of ${theirs.size} storer(s) the other relays name, ${theirs.size - known.length} are not known here and ${other.length} have another fee`;
 }
 
 /** The first day this relay still lacks a statement of somebody for. */

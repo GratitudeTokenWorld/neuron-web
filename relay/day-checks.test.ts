@@ -11,6 +11,7 @@ import { shelfRootOf } from '../src/engine/content/shelf-root.js';
 import { acceptLines, acceptShelf, clearDayPay, emptyShown, freeShelvesOn } from './day-pay.js';
 import { attendanceTick, clearAttendance, noteHeard, ringOf } from './attendance.js';
 import { acceptResult, clearDayChecks, countDay, dayChecksTick, dayFailed, dayPassed, handleCheckResult, handleSeats, loadDayChecks, lookAtLie, saveDayChecks, seatsFor } from './day-checks.js';
+import { setStartedAt } from './day-over.js';
 import { archiveEngineBlock, clearEngineBlocks } from './engine-blocks.js';
 import { encodeBlock } from '../src/engine/core/block.js';
 import { TestChain } from './test-chains.js';
@@ -20,7 +21,7 @@ const me = generateKeyPair();
 type Who = ReturnType<typeof generateKeyPair>;
 let said: string[];
 beforeEach(() => {
-  clearAttendance(); clearDayChecks(); clearEngineBlocks(); said = [];
+  setStartedAt(0); clearAttendance(); clearDayChecks(); clearEngineBlocks(); said = [];
   vi.spyOn(console, 'log').mockImplementation((s: string) => { said.push(s); });
 });
 afterEach(() => { vi.restoreAllMocks(); });

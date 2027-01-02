@@ -44,7 +44,7 @@ other documents carry what this one deliberately does not:
 | Phase 1 — Partial replication + discovery | **done** | `src/engine/node` — delta sync, archival tiering, snapshots |
 | Phase 2 — Sharded consensus + identity | **done** | `src/engine/consensus`; 2-of-2 attester quorum exercised in TESTPLAN T1 |
 | Phase 3 — Storage CDN + tiered nodes | **build list done 2026-08-15**; T9/T10 pass, T8's heartbeat-era rows are superseded | `src/engine/content`, `src/storage`, `src/network/storage-manager.ts` (façade) + `src/network/storage/` |
-| Phase 4 — Scale hardening | **in progress** | archive backfill built (§6.3); still missing: provider-record backfill, adaptive limits/compression, security bounds, a live sustained load test |
+| Phase 4 — Scale hardening | **in progress** | archive backfill built (§6.3); still missing: what a relay missed of chains and withdrawals while it was off (§6.3), adaptive limits/compression, security bounds, a live sustained load test |
 | G1 / G2 / G3 (`O(N)` violations) | **closed** 2026-08-10 / 2026-08-15 | verified archive queries (§7) |
 | Key custody | **v3 split since 2026-08-15** | §10.3 |
 | Infrastructure | **two cloudify relays, rebuilt from zero 2026-12-26** (generation 9); one zone, so §13 S7 stands, and a production client needs both up to open an account or recover on a fresh device | CLOUD.md → *Relay boxes* |
@@ -1108,8 +1108,17 @@ the storage repair loop (§11, principle 3).
   `relayHttpBase` deliberately ignores tcp multiaddrs because each base is
   another request per lookup (§11).
 
-Not backfilled: provider records (the remaining gap), key-blobs, recovery shares
-and the username registry (SUPERNODE.md). History: HISTORY.md → *Archive
+Provider records need no backfill: a holder that is online sends its chain's
+missing blocks to the relays again within minutes (`network/node/claims.ts`), its
+presence every half hour, and apps read all relays together. What an outage does
+leave behind (read from the code, 2027-01-02; how much is not measured): blocks
+of an author who went offline, until somebody asks for that chain or the author
+returns; and withdrawals of files, which nobody announces again, so the relay
+goes on showing the file when browsing. Each relay logs once a day how many storers
+the others' statements name that it does not know, or with another fee
+(`relay/day-pay.ts`), and how many drawn openings it lacks (`relay/open-log.ts`).
+Not backfilled either: key-blobs, recovery shares and the username registry
+(SUPERNODE.md). History: HISTORY.md → *Archive
 backfill: principle self-review*.
 
 ### 6.4 libp2p interop workarounds
@@ -2155,7 +2164,9 @@ without billing people for what they were told was free. Amounts are integers of
 2. *Shelf.* Each morning a holder signs one root over all its paid lines and gives it to the referees, who make it again from their own lines.
 3. *Checks.* Three people are drawn a day for each holder, by a number nobody can choose (`content/checker-draw.ts`, `day-check.ts`); two
    passes make a paid day. Below 20 people, counted by the accounts opened before that day (`humansOn`), the referees check instead (`relay/own-checks.ts`).
-4. *Statements.* An hour after midnight each referee signs once whom it would pay and what each storer's fee was. Paid is what all of them
+4. *Statements.* An hour after midnight each referee signs once whom it would pay and what each storer's fee was. One that started less than an hour and a half before waits that long,
+   for checkers tell it again each hour what it missed, and a statement without those results would cost their holders the day at all of them; an hour and a half before the next midnight it
+   signs in any case. The count of the checks, the passes it writes down and who gives enough follow the same rule (`relay/day-over.ts`). It does not bring back a shelf that never reached it that day. Paid is what all of them
    name; a fee is the least of theirs (`content/day-pay.ts`). A day without a number, or that a referee missed, pays nobody and the fees go back.
 5. *Close.* After 30 days each person has a row: earned, paid to others, back. What a person's devices earned first covers what its own storing
    paid others (space for space, a byte kept for a byte kept, 100 GB at most); a tenth of the rest is burned (`closeRow`).
@@ -3556,8 +3567,8 @@ a publisher says of itself is blurred from the start.
 
 ### 14.5 Other specified-but-unbuilt items
 
-- **Provider-record backfill** between relays — the remaining discovery store
-  that does not heal (§6.3 lists the others not backfilled).
+- **What a relay missed while it was off**: blocks whose author stayed away, and
+  withdrawals of files (§6.3). Provider records heal by themselves.
 - **Adaptive rate limits and gossip compression** (§6.2); **relay federation at
   runtime** (`RelayDirectory` has no caller, §6.2).
 - **A live sustained load test** at target write rates with the invariant intact

@@ -31,6 +31,7 @@ async function start(key: Key, file: string): Promise<Mod> {
   vi.resetModules();
   process.env.DAY_PAY_FILE = file;
   const mod = await import('./day-pay.js');
+  (await import('./day-over.js')).setStartedAt(0);
   delete process.env.DAY_PAY_FILE;
   await mod.loadDayPay();
   mod.setOwnKey(key.pub);
@@ -119,6 +120,23 @@ describe('two relays close a period', () => {
       expect(pay(r, h2)!.paid).toBe((27n * 50n + 5n) * 9n / 10n);
       expect(pay(r, other)).toBeUndefined();
     }
+  });
+
+  it('each says once a day how many storers the other names whose chains it lacks, or has an older part of', async () => {
+    const third = generateKeyPair(), said: string[] = [], of = (who: Key, fee: bigint): Storer => ({ owner: who.pub, person: who.pub, fee, reserved: GB });
+    relays[0].storers = () => [of(owner, FEE), of(other, 5n)];
+    relays[1].storers = () => [of(owner, FEE), of(other, 7n), of(third, 3n)];
+    vi.mocked(console.log).mockImplementation((s: string) => { said.push(s); });
+    lines(D * DAY);
+    morning(D);
+    for (let i = 0; i < 4; i++) await tick(after(D) + i * 60_000);
+    expect(said.filter(s => s.includes('the other relays name')).sort()).toEqual([
+      `[Pay] ${N} ${D}: of 2 storer(s) the other relays name, 0 are not known here and 1 have another fee`,
+      `[Pay] ${N} ${D}: of 3 storer(s) the other relays name, 1 are not known here and 1 have another fee`]);
+    relays.forEach(r => { r.storers = () => []; });
+    morning(D + 1);
+    for (let i = 0; i < 4; i++) await tick(after(D + 1) + i * 60_000);
+    expect(said.filter(s => s.includes('the other relays name'))).toHaveLength(2);       // nobody named, nothing to say
   });
 
   it('one that was down for days pays nobody for them, the fees go back, and both close alike', async () => {

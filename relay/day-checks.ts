@@ -15,6 +15,7 @@ import type { Hex } from '../src/engine/core/hash.js';
 import { verify } from '../src/engine/core/keys.js';
 import { heardOn, isRevoked, personsOf, ringOf } from './attendance.js';
 import { DAY_CHECKS_FILE } from './config.js';
+import { mayCloseYesterday } from './day-over.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
 import { fillerShelvesOn, freeShelvesOn, isLieKnown, noteFiller, noteFillerLie, noteFree, shelfOn } from './day-pay.js';
 import { LATE_DAYS, ownFailed, ownPassed } from './own-checks.js';
@@ -30,8 +31,6 @@ const CLOCK_MS = 10 * 60_000;
 const SEATED_MS = 5 * 60_000;
 /** A holder not heard for this many parts of a day is not at home: a seat for it would only take another's place. */
 const HEARD_SLOTS = 3;
-/** Results of a day are counted this long after it ended. */
-const COUNT_AFTER_MS = STORAGE_EPOCH_MS / 24;
 
 interface Day { /** seatKey → its result. */ results: Map<string, CheckResult>; counted: boolean; /** Of a counted day: holder → the shelf two people passed it over. */ passed?: Map<Hex, Hex>; /** Those two people caught at a wrong answer. */ failed?: Set<Hex> }
 const days = new Map<string, Day>();                    // `${network} ${day}`
@@ -72,16 +71,20 @@ export function seatsFor(network: string, checker: Hex, attester: { pub: Hex; pr
     .slice(0, MAX_SEATS_TOLD).map(s => signSeat({ network, day, checker, person, ...s }, attester));
 }
 
-export type ResultAnswer = 'stored' | 'known' | 'malformed' | 'another-day' | 'not-drawn';
+export type ResultAnswer = 'stored' | 'known' | 'malformed' | 'another-day' | 'not-drawn' | 'not-yet';
 export function acceptResult(network: string, raw: unknown, now = Date.now()): ResultAnswer {
   const r = parseResult(raw, network), today = dayOf(now);
   if (!r) return 'malformed';
   if (r.day !== today && r.day !== today - 1) return 'another-day';
+  const key = `${network} ${r.day}`, day = days.get(key) ?? { results: new Map<string, CheckResult>(), counted: false };
+  if (day.counted) return 'another-day';
+  // After a start, who was drawn is worked out anew: until then a refusal would be final for the checker.
+  const ring = ringOf(network, r.day);
+  if (!ring) return 'not-yet';
   const person = personOf(network, r.checker), holders = personsOf(network, r.holder);
   const heard = [r.day - 1, r.day].some(d => heardOn(network, d).has(r.holder));
-  if (!person || !heard || holders.length !== 1 || !ringOf(network, r.day)?.seatsOf(r.holder, holders[0]!).includes(person)) return 'not-drawn';
-  const key = `${network} ${r.day}`, day = days.get(key) ?? { results: new Map<string, CheckResult>(), counted: false }, id = seatKey(r.holder, person, r.kind);
-  if (day.counted) return 'another-day';
+  if (!person || !heard || holders.length !== 1 || !ring.seatsOf(r.holder, holders[0]!).includes(person)) return 'not-drawn';
+  const id = seatKey(r.holder, person, r.kind);
   if (day.results.has(id)) return 'known';
   day.results.set(id, r);
   days.set(key, day);
@@ -195,7 +198,7 @@ export async function dayChecksTick(network: string, now = Date.now()): Promise<
   const today = dayOf(now), over = today - 1, key = `${network} ${over}`;
   for (const k of days.keys()) if (Number(k.split(' ')[1]) < today - LATE_DAYS) { days.delete(k); saver.mark(); }
   for (const k of looked) if (Number(k.split(' ')[1]) < today - LATE_DAYS) looked.delete(k);
-  if (now - today * STORAGE_EPOCH_MS >= COUNT_AFTER_MS && !days.get(key)?.counted) {
+  if (mayCloseYesterday(now) && !days.get(key)?.counted) {
     if (days.has(key) || heardOn(network, over).size > 0) console.log(countDay(network, over));
     const free = countFree(network, over);
     if (free) console.log(free);
@@ -224,7 +227,7 @@ export function handleSeats(req: IncomingMessage, res: ServerResponse, attester:
   res.end(JSON.stringify(ok ? { seats: seatsFor(network, pub, attester) } : { error: 'the question must be signed by the device it is about, now' }));
 }
 
-const REPLY: Record<ResultAnswer, number> = { stored: 200, known: 200, malformed: 400, 'another-day': 400, 'not-drawn': 403 };
+const REPLY: Record<ResultAnswer, number> = { stored: 200, known: 200, malformed: 400, 'another-day': 400, 'not-drawn': 403, 'not-yet': 503 };
 /** POST /check-result (x-network header). */
 export async function handleCheckResult(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (limited(req, res)) return;
