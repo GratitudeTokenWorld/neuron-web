@@ -910,6 +910,18 @@ describe('a client holds its own chains and those it dealt with, not what its sh
     expect(await swept(node, own)).toEqual([]);
   });
 
+  it('a payment taken by proof and then sent on to a new peer is still taken from the pull: the payer is caught, and an honest one\'s chain has no hole', async () => {
+    for (const honest of [false, true]) {
+      const { node, payer, missed, before, pay, signal } = await returning();
+      signal(); await settled();
+      await node.publishLocalData(true);
+      if (!honest) await hear(node, send(before, openChain(), 9n));
+      for (const b of [missed, pay]) await hear(node, b);
+      await settled();
+      expect([node.ledger.isEquivocated(pub(payer)), node.ledger.getAccountHead(pub(payer))?.hash === pay.hash]).toEqual([!honest, honest]);
+    }
+  });
+
   it('an honest returning payer\'s payment does not wait for that pull, answered or not, and stays credited after a restart', async () => {
     for (const answered of [false, true]) {
       const { node, own, app, payer, missed, pay, signal } = await returning();

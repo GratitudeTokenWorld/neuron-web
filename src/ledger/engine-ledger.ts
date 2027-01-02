@@ -1386,6 +1386,11 @@ export class EngineLedger extends EventEmitter {
     return { success: true };
   }
 
+  /** Does this block stand on a chain held here — not kept alone, as a send or mint taken on a proof is, or a fork's second block? */
+  onHeldChain(block: Block): boolean {
+    return blockAt(this.held.get(block.accountId), block.index)?.hash === block.hash;
+  }
+
   /** Is this block the start of a chain held from a checkpoint, or from before it — not for a peer, who could not link it? */
   inStartedPrefix(block: Block): boolean {
     const start = this.held.get(block.accountId)?.start;

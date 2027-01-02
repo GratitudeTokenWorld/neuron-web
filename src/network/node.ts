@@ -719,7 +719,10 @@ export class NeuronNode extends EventEmitter {
     // Each on its shard topic. Receivers dedup on hash; a full pass is bounded
     // by what this node holds (own + followed).
     publishBlocks(this.ledger.allBlocks.values(), this.publishedBlocks, full, (b) => {
-      if (!this.ledger.inStartedPrefix(b)) this.net.publishEngineBlock(b);
+      if (this.ledger.inStartedPrefix(b)) return;
+      this.net.publishEngineBlock(b);
+      // Sent, it counts as seen; but one kept alone is still missing from its chain, and must be taken when that is pulled.
+      if (!this.ledger.onHeldChain(b)) this.net.forgetEngineBlock(b.hash);
     });
   }
 
