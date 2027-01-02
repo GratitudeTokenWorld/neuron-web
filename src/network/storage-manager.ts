@@ -2221,7 +2221,7 @@ export class StorageManager extends EventEmitter {
     const index = f.t.slices.lists.findIndex(l => l.cid === list) * SLICE_LIST_PARTS + part, cid = f.t.additionalCids[index];
     if (!cid) return undefined;
     if (f.t.letGo) { f.t.letGo = undefined; this.saveTracked(f.root, f.t); }
-    return this.store.mended(f.root, cid, index, 120_000);
+    return this.store.mended(f.root, cid, index, 120_000, false);
   }
 
   /**

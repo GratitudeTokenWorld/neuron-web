@@ -1,6 +1,6 @@
 /**
  * Test-only: complete devices in one process — the real StorageManager, SmokeStore, block server, signalling and signatures. Faked: smoke's
- * WebRTC and its file system, the relays' answers, and the clock. Import it before anything of `src/network`.
+ * WebRTC (unless `net.real`) and its file system, the relays' answers, and the clock. Import it before anything of `src/network`.
  */
 
 import { afterEach, expect, vi } from 'vitest';
@@ -9,12 +9,21 @@ const net = vi.hoisted(() => ({
   /** Address → that device's block server. */
   servers: new Map<string, (req: Request) => Promise<Response>>(),
   off: new Set<string>(),
+  /** Set before {@link world}, after installRtcGlobals: devices reach each other over smoke's own WebRTC connections. */
+  real: false,
+  /** Address → ends that device's connections, when they are real. */
+  hangUp: new Map<string, () => void>(),
 }));
 vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined, deviceGroupKey: () => undefined }));
-vi.mock('@sinclair/smoke', () => ({
+vi.mock('@sinclair/smoke', async load => { const smoke = await load<typeof import('@sinclair/smoke')>(); return {
   Network: class {
     Hub; Http; WebRtc = { terminate: async () => {} };
     constructor({ hub }: { hub: { address(): Promise<string>; receive(cb: () => void): void } }) {
+      if (net.real) {
+        const real = new smoke.Network({ hub: hub as never });
+        void hub.address().then(a => net.hangUp.set(a, () => real.dispose()));
+        return real as never;
+      }
       hub.receive(() => {});
       this.Hub = hub;
       this.Http = {
@@ -41,7 +50,7 @@ vi.mock('@sinclair/smoke', () => ({
       };
     },
   },
-}));
+}; });
 
 import { SmokeStore } from '../smoke-store';
 import { encodeFileManifest } from '../smoke/manifest-codec';
@@ -73,7 +82,7 @@ import { type TimedCheckDeps } from './timed-checks';
 export { net };
 export const HOUR = 3_600_000;
 const stops: Array<() => void> = [];
-afterEach(() => { for (const s of stops.splice(0)) s(); net.servers.clear(); net.off.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { for (const s of stops.splice(0)) s(); for (const end of net.hangUp.values()) end(); net.hangUp.clear(); net.servers.clear(); net.off.clear(); net.real = false; vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 export type Inner = {
   files: { index: Map<string, FileIndexRecord> }; holderLists: { publishDue(): Promise<number> }; watch: { round(): Promise<number> };
@@ -81,7 +90,7 @@ export type Inner = {
 };
 
 export type World = Awaited<ReturnType<typeof world>>;
-export async function world(size: number) {
+export async function world(size: number, partBytes = 75_000) {
   // Always eight in the evening: a test that goes on to the next day must not come 25 hours later because it was started at midnight.
   vi.useFakeTimers({ toFake: ['Date'], now: Math.floor(Date.now() / (24 * HOUR)) * 24 * HOUR + 20 * HOUR });
   for (const m of ['log', 'warn'] as const) vi.spyOn(console, m).mockImplementation(() => {});
@@ -139,18 +148,18 @@ export async function world(size: number) {
   const cids: string[] = [];
   const chunks = [];
   for (let i = 0; i < 2; i++) {
-    const part = new Uint8Array(75_000).map((_, j) => (j * (i + 3)) & 255), cid = await owner.store.store(part);
+    const part = new Uint8Array(partBytes).map((_, j) => (j * (i + 3)) & 255), cid = await owner.store.store(part);
     chunks.push({ cid, size: part.length, pieces: await piecesRootOf(part) });
   }
-  const manifest = encodeFileManifest({ mimeType: 'video/mp4', size: 150_000, encrypted: false, timestamp: 1, streamChunks: chunks });
-  const root = await owner.store.store(manifest), bytes = 150_000 + manifest.length;
+  const manifest = encodeFileManifest({ mimeType: 'video/mp4', size: 2 * partBytes, encrypted: false, timestamp: 1, streamChunks: chunks });
+  const root = await owner.store.store(manifest), bytes = 2 * partBytes + manifest.length;
   cids.push(root, ...chunks.map(c => c.cid));
   const having = async () => {
     const out = [];
     for (const d of others) if (!net.off.has(d.addr) && (await Promise.all(cids.map(c => d.store.hasLocalBlock(c)))).every(Boolean)) out.push(d);
     return out;
   };
-  owner.inner.files.index.set(root, { cid: root, sizeBytes: 150_000, timestamp: Date.now(), uploaderPub: owner.pub, public: true });
+  owner.inner.files.index.set(root, { cid: root, sizeBytes: 2 * partBytes, timestamp: Date.now(), uploaderPub: owner.pub, public: true });
   const settle = () => new Promise(r => setTimeout(r, 30));
   const publish = async () => {
     await owner.sm.distributeContent(root, owner.pub, owner.app, cids.slice(1));

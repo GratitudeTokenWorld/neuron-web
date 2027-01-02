@@ -293,6 +293,18 @@ describe('a file in slices', () => {
     expect(t.letGo).toBeUndefined();                                            // it has brought the parts back for them
   }, 180_000);
 
+  it('with no room to keep the part it brings back, the storer makes the lost slices all the same', async () => {
+    const w = await placed(62), t = fileOf(w), { owner } = w, lost = [...t.confirmedProviders].slice(0, 10), parts = w.cids.slice(1);
+    for (const c of owner.sm.dropsHere(w.root)) await owner.store.deleteBlock(c);
+    const write = blocksOn(owner).write.bind(blocksOn(owner));
+    vi.spyOn(blocksOn(owner), 'write').mockImplementation(async (c, ...rest) => { if (parts.includes(c)) throw new DOMException('full', 'QuotaExceededError'); return write(c, ...rest); });
+    for (const p of lost) net.off.add(w.others.find(d => d.pub === p)!.addr);
+    vi.spyOn((owner.sm as unknown as { ledger: { isProviderLive(p: string): boolean } }).ledger, 'isProviderLive').mockImplementation(p => !lost.includes(p));
+    t.lastDistributed = 0;
+    await vi.waitFor(async () => { await owner.inner.retryUnconfirmedDistributions(); vi.setSystemTime(Date.now() + 60_000); expect(live(w)).toBe(50); }, { timeout: 90_000, interval: 1_000 });
+    expect(await hereOf(owner, parts)).toBe(0);
+  }, 180_000);
+
   it('the same bytes stored again stay, though the file before let its copy go; of two such files in slices neither keeps them for the other', async () => {
     const w = await placed(56), t = fileOf(w), { owner } = w, parts = w.cids.slice(1), go = () => insideOf(owner).letPartsGo(w.root, [...t.confirmedProviders]), bytes = await Promise.all(parts.map(async c => (await owner.store.getBlock(c))!));
     vi.spyOn(owner.inner, 'retryUnconfirmedDistributions').mockResolvedValue();

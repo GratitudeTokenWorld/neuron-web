@@ -1466,20 +1466,23 @@ export class SmokeStore {
     has: root => this.hasLocalBlock(root),
   });
 
-  /** A part of an own file, or its root (no `index`), that only others have, whole or in slices: read, and kept here as before. Undefined: not to be had now. */
+  /** A part of an own file, or its root (no `index`), that only others have, whole or in slices: read, and kept here as before if there is room. Undefined: not to be had now. */
   async bringBack(root: string, cid: string, index: number | undefined, timeoutMs: number): Promise<Uint8Array | undefined> {
-    const data = await this.readBlock(cid, { root, part: index }, timeoutMs).catch(() => undefined);
-    return data && await this.hasLocalBlock(cid) ? data : undefined;
+    return this.readBlock(cid, { root, part: index }, timeoutMs).catch(() => undefined);
   }
 
-  /** The same, also when it is here and damaged. The damaged one stays if nobody has a better one: of a film it is still most. */
-  async mended(root: string, cid: string, index: number | undefined, timeoutMs: number): Promise<Uint8Array | undefined> {
+  /**
+   * The same, also when it is here and damaged. The damaged one stays if nobody has a better one: of a film it is still most.
+   * `toKeep` false: the bytes are wanted even if there is no room here for them, as on a full disk.
+   */
+  async mended(root: string, cid: string, index: number | undefined, timeoutMs: number, toKeep = true): Promise<Uint8Array | undefined> {
     const here = await this.getBlock(cid).catch(() => null);
     if (here && await verifyCID(cid, here)) return here;
     if (here) await this.blocks.delete(cid);
     const data = await this.bringBack(root, cid, index, timeoutMs);
-    if (here && !data) await this.blocks.write(cid, here);
-    return data;
+    const kept = !!data && await this.hasLocalBlock(cid);
+    if (here && !kept) await this.blocks.write(cid, here);
+    return kept || !toKeep ? data : undefined;
   }
 
   /** Bytes of a block held here; undefined when it is not. */
