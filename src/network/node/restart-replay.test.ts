@@ -25,6 +25,10 @@ const h = vi.hoisted(() => ({
   startAnswers: new Map<string, unknown[]>(),
   earlier: new Map<string, unknown>(),
   published: [] as string[],
+  /** What the fake archive lists as sent to us, and the genesis blocks it has (account → base64); how often it was asked. */
+  pending: [] as { sender: string; blockHash: string; shard: number; type: string }[],
+  genesis: new Map<string, string>(),
+  genesisAsked: 0, proofsAsked: [] as string[],
 }));
 
 vi.mock('libp2p', () => ({ createLibp2p: async () => { throw new Error('unused: start() is stubbed'); } }));
@@ -98,10 +102,14 @@ vi.mock('../account-resolver', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../account-resolver')>()),
   fetchProviders: async () => [],
   SENDS_NAMED_MAX: 50,
-  fetchPendingSends: async () => ({ headIndex: -1, sends: [] }),
-  fetchHeadProof: async (_bases: unknown, _sender: string, hash: string) => h.proofs.get(hash) ?? null,
+  fetchPendingSends: async () => ({ headIndex: -1, sends: h.pending }),
+  fetchProviderGenesis: async (_bases: unknown, _net: string, pubs: string[]) => { h.genesisAsked++; return [pubs.flatMap(p => h.genesis.get(p) ?? [])]; },
+  fetchHeadProof: async (_bases: unknown, _sender: string, hash: string) => { h.proofsAsked.push(hash); return h.proofs.get(hash) ?? null; },
   fetchMintProof: async () => null,
-  fetchCheckpointStart: async (_b: unknown, pub: string, _n: string, accept: (s: unknown) => boolean) => (h.startAnswers.get(pub) ?? []).find(accept) ?? null,
+  fetchCheckpointStart: async (_b: unknown, pub: string, _n: string, accept: (s: unknown) => Promise<boolean>) => {
+    for (const s of h.startAnswers.get(pub) ?? []) if (await accept(s)) return s;
+    return null;
+  },
   fetchEarlierBlock: async (_b: unknown, hash: string, _n: string, accept: (e: unknown) => boolean) => [h.earlier.get(hash)].filter(Boolean).find(accept) ?? null,
 }));
 
@@ -111,16 +119,21 @@ import { topicEngineBlocks } from '../p2p/topics';
 import { EngineLedger } from '../../ledger/engine-ledger';
 import { MINT } from '../../ledger/engine/types';
 import { generateKeyPair, type KeyPair } from '../../engine/core/keys';
-import { testIdentity, testIdentityPolicy } from '../../engine/core/test-identity';
+import { attestAt, testIdentity, testIdentityPolicy } from '../../engine/core/test-identity';
 import { testLedger } from '../../ledger/test-ledger';
 import { deriveCommitment } from '../../engine/core/identity';
 import { createOpenBlock, createBlock, encodeBlock, type Block } from '../../engine/core/block';
-import { encodeBlockMessage } from '../../engine/core/block-codec';
+import { blockToBase64, encodeBlockMessage } from '../../engine/core/block-codec';
 import { AccountAccumulator } from '../../engine/core/accumulator';
 import { buildPacketFromChain } from '../../engine/core/counterparty-proof';
 import { buildEarlierBlock } from '../../ledger/engine/checkpoint-start';
 import { at, checkpointAt, recallAt, worldLedger, DAY, WORLD_POLICY, YEAR } from '../../ledger/test-world';
-import { head, open as openChain, pub, type Chain } from '../../ledger/test-chains';
+import { append, copy, head, open as openChain, pub, receive, send, sub as device, type Chain } from '../../ledger/test-chains';
+import { generateKeyPair as appKeyPair } from '../../core/crypto';
+import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
+import { sign } from '../../engine/core/keys';
+import { createSubOpenBlock } from '../../engine/core/sub-accounts';
+import { inboxSignalPayload } from './ingest';
 
 const fakeLibp2p = {
   peerId: { toString: () => '12D3KooWSelf' },
@@ -136,6 +149,7 @@ const nodes: NeuronNode[] = [];
 beforeEach(() => {
   h.rows.clear(); h.version = 0; h.duringStart = null; h.proofs.clear();
   h.starts.clear(); h.startAnswers.clear(); h.earlier.clear(); h.published = [];
+  h.pending = []; h.genesis.clear(); h.genesisAsked = 0; h.proofsAsked = [];
   // No sockets, no relay lookups: the transport is "up" and empty.
   vi.spyOn(Libp2pNetwork.prototype, 'start').mockImplementation(async function (this: Libp2pNetwork) {
     this.running = true;
@@ -164,8 +178,15 @@ async function restart(node: NeuronNode): Promise<NeuronNode> {
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
-/** Deliver `block` the way a peer's gossip does, through the real handler. */
+type Asks = { interest: { ask(pub: string): void } };
+/** Deliver `block` the way a peer answers a pull: its account was asked for (interest.ts). */
 async function gossip(node: NeuronNode, block: Block): Promise<void> {
+  (node as unknown as Asks).interest.ask(block.accountId);
+  await hear(node, block);
+}
+
+/** Deliver `block` the way a peer's gossip does, asked for or not, through the real handler. */
+async function hear(node: NeuronNode, block: Block): Promise<void> {
   const net = node.net as unknown as { handleMessage(topic: string, data: Uint8Array, from?: string): Promise<void> };
   await net.handleMessage(topicEngineBlocks('testnet', block.shard), encodeBlockMessage(0, encodeBlock(block)), '');
   await settle();
@@ -560,5 +581,236 @@ describe('D31: a followed chain is held from its checkpoint', () => {
     row.state = 'ff' + row.state.slice(2);
     n = await again(n);
     expect([h.starts.size, chainOf(n, w.alice).length]).toEqual([0, 0]);
+  });
+});
+
+describe('a client holds its own chains and those it dealt with, not what its shard carries', () => {
+  type Inner = {
+    engineResyncAccount(pub: string, sendHash?: string): void;
+    claims: { checkPendingInbound(pub: string): Promise<void>; sweepUnclaimedReceives(): Promise<void>; claimViaProof(r: string, s: string, h: string): Promise<boolean> };
+    startChain(pub: string): Promise<void>;
+  };
+  const inner = (n: NeuronNode) => n as unknown as Inner;
+  const rows = () => new Set(h.rows.keys());
+  const hashes = (...cs: Chain[]) => new Set(cs.flatMap(c => c.blocks).map(b => b.hash));
+  const settled = async () => { for (let i = 0; i < 8; i++) await settle(); };
+
+  /** A node with an opened account of its own, its key as the wallet hands it over. */
+  async function me() {
+    const app = await appKeyPair(), keys = engineKeysFromAppPrivate(app.priv), acc = new AccountAccumulator();
+    const c = deriveCommitment(`nid-${keys.pub.slice(0, 10)}#0`, keys.pub), ts = Date.now() - DAY;
+    const own: Chain = { keys: { pub: keys.pub, priv: keys.priv } as KeyPair, acc, blocks: [] };
+    own.blocks.push(createOpenBlock({ accountId: keys.pub, identityCommitment: c, attestations: attestAt(keys.pub, c, ts), timestamp: ts, balance: MINT }, keys.priv, acc));
+    const node = new NeuronNode('testnet', testIdentityPolicy());
+    nodes.push(node);
+    node.localKeys.set(keys.pub, app);
+    await node.start();
+    await hear(node, own.blocks[0]!);
+    expect(node.ledger.getAccountHead(keys.pub)?.index).toBe(0);
+    return { node, own, app };
+  }
+  const nothingOf = (n: NeuronNode, c: Chain) => {
+    expect(n.ledger.getAccountHead(pub(c))).toBeNull();
+    for (const b of c.blocks) { expect(n.ledger.allBlocks.has(b.hash)).toBe(false); expect(h.rows.has(b.hash)).toBe(false); }
+  };
+
+  it('a stranger\'s whole valid chain: not held, stored, sent on or replayed', async () => {
+    const { node, own } = await me(), stranger = openChain(), other = openChain();
+    send(stranger, other, 5n);
+    const sent = vi.spyOn(node.net, 'publishEngineBlock');
+    for (const b of stranger.blocks) await hear(node, b);
+    await node.publishLocalData(false); await node.publishLocalData(true); await node.publishLocalData(false);
+    nothingOf(node, stranger);
+    expect(new Set(sent.mock.calls.map(c => c[0].hash))).toEqual(hashes(own));
+    nothingOf(await restart(node), stranger);
+  });
+
+  it('a block refused as a stranger\'s is taken when its chain is pulled', async () => {
+    const { node } = await me(), c = openChain();
+    await hear(node, head(c));
+    nothingOf(node, c);
+    await gossip(node, head(c));
+    expect(node.ledger.getAccountHead(pub(c))?.hash).toBe(head(c).hash);
+  });
+
+  it('first blocks signed by made-up mains, and one naming ours on a forged delegation: nothing held, the ledger hardly asked', async () => {
+    const { node, own } = await me(), judged = vi.spyOn(node.ledger, 'addBlock');
+    for (let i = 0; i < 50; i++) await hear(node, head(device(openChain())));
+    expect(judged).not.toHaveBeenCalled();
+    const k = generateKeyPair(), { hash: _h, signature: _s, accumulatorRoot: _r, ...fields } = head(device(openChain()));
+    const forged = createBlock({ ...fields, accountId: k.pub, parent: pub(own) }, k.priv, new AccountAccumulator());
+    await hear(node, forged);
+    expect([judged.mock.calls.length, node.ledger.getAccountHead(k.pub)]).toEqual([1, null]);
+    expect(rows()).toEqual(hashes(own));
+  });
+
+  it('a payment of a key nobody attested, its first block signed by an invented main: pulled, and still nothing is held', async () => {
+    const { node, own } = await me(), invented = openChain(), d = device(invented);
+    const lone = send(d, own, 0n);
+    h.pending = [{ sender: pub(d), blockHash: lone.hash, shard: lone.shard, type: 'send' }];
+    await hear(node, lone);
+    await inner(node).claims.checkPendingInbound(pub(own));   // the minute's check pulls the chain
+    await settled();
+    h.genesisAsked = 0;
+    for (let i = 0; i < 20; i++) for (const b of d.blocks) await hear(node, b);
+    await settled();
+    expect(h.genesisAsked).toBeGreaterThan(0);
+    expect(h.genesisAsked).toBeLessThanOrEqual(3);           // its key signs as many first blocks as it likes
+    nothingOf(node, d);
+    // The same over a main that is itself somebody's device, and a main whose open the relay answers with another's.
+    h.genesis.set(pub(invented), blockToBase64(head(device(openChain()))));
+    await gossip(node, head(d));
+    h.genesis.set(pub(invented), blockToBase64(head(openChain())));
+    await gossip(node, head(d));
+    await settled();
+    nothingOf(node, d);
+    h.pending = [];
+    const after = await restart(node);
+    nothingOf(after, d);
+    expect(rows()).toEqual(hashes(own));
+  });
+
+  it('a payment from a real device is claimed: its main\'s attested open is shown', async () => {
+    const { node, own } = await me(), main = openChain(), d = device(main);
+    const given = send(own, d, 5n);
+    await hear(node, given);
+    receive(d, given);
+    const pay = send(d, own, 5n);
+    h.genesis.set(pub(main), blockToBase64(head(main)));
+    h.pending = [{ sender: pub(d), blockHash: pay.hash, shard: pay.shard, type: 'send' }];
+    await inner(node).claims.checkPendingInbound(pub(own));
+    for (const b of [...d.blocks].reverse()) await hear(node, b);   // as holders answer, in any order
+    await settled();
+    expect(node.ledger.getAccountHead(pub(d))?.hash).toBe(pay.hash);
+    await inner(node).claims.sweepUnclaimedReceives();
+    expect(node.ledger.getAccountHead(pub(own))).toMatchObject({ type: 'receive', sourceHash: pay.hash });
+    expect([node.ledger.getAccountHead(pub(main)), h.genesisAsked]).toEqual([null, 1]);   // asked about, not held
+  });
+
+  it('no more devices of one person than relays archive', async () => {
+    const { node } = await me(), main = openChain();
+    h.genesis.set(pub(main), blockToBase64(head(main)));
+    for (let i = 0; i < 20; i++) await gossip(node, head(device(main, `d${i}`)));
+    await settled();
+    expect(node.ledger.subAccountsOf(pub(main))).toHaveLength(16);
+  });
+
+  it('a device\'s chain is not started at a checkpoint either before its main is shown', async () => {
+    const t0 = Date.now() - 3 * YEAR, v = worldLedger(), main = openChain(t0), d = device(main, 'home', t0 + DAY);
+    for (const b of [...main.blocks, ...d.blocks]) expect(v.addBlock(b).success).toBe(true);
+    const cp = checkpointAt(d, v, t0 + 400 * DAY);
+    expect(v.addBlock(cp).success).toBe(true);
+    h.startAnswers.set(pub(d), [v.checkpointStart(pub(d))]);
+    const node = await startNode();
+    node.ledger.setCheckpointPolicy(WORLD_POLICY);
+    await inner(node).startChain(pub(d));
+    expect([node.ledger.getAccountHead(pub(d)), h.starts.size]).toEqual([null, 0]);
+    h.genesis.set(pub(main), blockToBase64(head(main)));
+    await inner(node).startChain(pub(d));
+    expect(node.ledger.getAccountHead(pub(d))?.hash).toBe(cp.hash);
+  });
+
+  it('a payment from an attested sender needs no relay: a peer that answers the pull is enough', async () => {
+    const { node, own } = await me(), c = openChain(), pay = send(c, own, 7n);
+    inner(node).engineResyncAccount(pub(c), pay.hash);
+    for (const b of c.blocks) await hear(node, b);
+    expect(node.ledger.getUnclaimedForAccount(pub(own)).map(u => u.sendBlockHash)).toEqual([pay.hash]);
+    expect(h.genesisAsked).toBe(0);
+  });
+
+  it('the inbox signal lost, the send heard on the shard wakes one claim; the signal then still says so, and there is one receive', async () => {
+    const { node, own } = await me(), c = openChain(), pay = send(c, own, 7n);
+    h.proofs.set(pay.hash, buildPacketFromChain(c.blocks, pay.hash));
+    const signals: unknown[] = [];
+    node.on('inbox:signal', s => signals.push(s));
+    await hear(node, pay); await hear(node, pay); await settled();
+    expect(h.proofsAsked).toEqual([pay.hash]);
+    expect(node.ledger.getAccountHead(pub(c))).toBeNull();   // the chain itself is not followed for it
+    const payload = inboxSignalPayload(pay.hash, pub(c), pub(own), 7);
+    node.net.emit('inbox:signal', { sender: pub(c), blockHash: pay.hash, amount: 7, signature: sign(payload, c.keys.priv) });
+    await settled();
+    expect([signals.length, h.proofsAsked.length]).toEqual([1, 1]);
+
+    // Within the challenge window the sweep writes nothing; after it, one receive.
+    const t = Date.now(), sweep = () => inner(node).claims.sweepUnclaimedReceives();
+    vi.useFakeTimers({ now: t + 1_000, toFake: ['Date'] });
+    try {
+      await sweep();
+      expect(node.ledger.getAccountHead(pub(own))?.index).toBe(0);
+      vi.setSystemTime(t + 5_001);
+      await sweep(); await sweep();
+    } finally { vi.useRealTimers(); }
+    expect(node.ledger.getAccountChain(pub(own)).slice(1).map(b => b.sourceHash)).toEqual([pay.hash]);
+  });
+
+  it('a wake-up whose proof fails pulls the chain, and the very block that woke it is then taken', async () => {
+    const { node, own } = await me(), c = openChain(), pay = send(c, own, 7n);
+    await hear(node, pay); await settled();
+    for (const b of c.blocks) await hear(node, b);
+    expect(node.ledger.getAccountHead(pub(c))?.hash).toBe(pay.hash);
+  });
+
+  it('a flood of sends to us starts four claims at once, and one with a broken signature none', async () => {
+    const { node, own } = await me(), bad = { ...send(openChain(), own, 1n) };
+    bad.signature = head(own).signature;
+    await hear(node, bad);
+    expect(h.proofsAsked).toEqual([]);
+    const claim = vi.spyOn(inner(node).claims, 'claimViaProof').mockImplementation(() => new Promise(() => {}));
+    for (let i = 0; i < 12; i++) await hear(node, send(openChain(), own, 1n));
+    expect(claim).toHaveBeenCalledTimes(4);
+  });
+
+  it('an inbox signal nobody signed pulls nothing', async () => {
+    const { node } = await me(), pulled = vi.spyOn(node as unknown as Inner, 'engineResyncAccount');
+    node.net.emit('inbox:signal', { sender: pub(openChain()), blockHash: 'ab'.repeat(32), amount: 1, signature: '' });
+    await settled();
+    expect([h.proofsAsked, pulled.mock.calls]).toEqual([[], []]);
+  });
+
+  it('what others published is not sent again by the 20 s pass, a proven send included; a new peer is offered it all', async () => {
+    const { node, own } = await me(), c = openChain(), payer = openChain(), pay = send(payer, own, 7n);
+    send(c, openChain(), 1n);
+    h.proofs.set(pay.hash, buildPacketFromChain(payer.blocks, pay.hash));
+    for (const b of c.blocks) await gossip(node, b);
+    expect(await inner(node).claims.claimViaProof(pub(own), pub(payer), pay.hash)).toBe(true);
+    const sent = vi.spyOn(node.net, 'publishEngineBlock');
+    await node.publishLocalData(false);
+    expect(sent).not.toHaveBeenCalled();
+    await node.publishLocalData(true);
+    expect(new Set(sent.mock.calls.map(x => x[0].hash))).toEqual(new Set([...hashes(own, c), pay.hash]));
+  });
+
+  it('a block that could not be saved is left to the 20 s pass, which saves as it sends', async () => {
+    const { node } = await me(), c = openChain();
+    vi.spyOn(node.net, 'saveEngineBlock').mockRejectedValueOnce(new Error('quota'));
+    await gossip(node, head(c));
+    expect(h.rows.has(head(c).hash)).toBe(false);
+    await node.publishLocalData(false);
+    await settled();
+    expect(h.rows.has(head(c).hash)).toBe(true);
+  });
+
+  it('another device with our key, and our own new device, are heard without being asked for', async () => {
+    const { node, own } = await me();
+    const there = append(copy(own), { type: 'update', updates: { username: 'luci' } });
+    const d = createSubOpenBlock({ network: 'testnet', child: generateKeyPair(), parent: own.keys, label: 'phone', timestamp: Date.now() }, new AccountAccumulator());
+    await hear(node, there); await hear(node, d);
+    expect([node.ledger.getAccountHead(pub(own))?.hash, node.ledger.subParentOf(d.accountId)]).toEqual([there.hash, pub(own)]);
+    expect([h.rows.has(there.hash), h.rows.has(d.hash), h.genesisAsked]).toEqual([true, true, 0]);
+  });
+
+  it('heard while starting: a followed chain\'s next block is taken after the replay, a stranger\'s is not', async () => {
+    const { node, own } = await me(), followed = openChain(), stranger = openChain();
+    await gossip(node, head(followed));
+    const next = send(followed, own, 3n);
+    await node.stop(); nodes.splice(nodes.indexOf(node), 1);
+    const n = new NeuronNode('testnet', testIdentityPolicy());
+    nodes.push(n);
+    h.duringStart = async () => { await hear(n, head(stranger)); await hear(n, next); };
+    await n.start();
+    h.duringStart = null;
+    await settled();
+    expect(n.ledger.getAccountHead(pub(followed))?.hash).toBe(next.hash);
+    nothingOf(n, stranger);
   });
 });

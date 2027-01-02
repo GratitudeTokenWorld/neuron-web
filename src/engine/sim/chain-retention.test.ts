@@ -166,9 +166,9 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     expect(balance).toBeLessThan(2);
   }, 120_000);   // runs the real HRW assignment (8,000 accounts × 128 nodes); ~30 s under full-suite load
 
-  it('the shipping client persists whole subscribed shards — the term retention does not fix', () => {
+  it('a client that kept whole subscribed shards: the term retention does not fix', () => {
     const perYear = mixPerYear(MIXES.humans, costs, (c) => c.device);
-    console.log('\n  ONE DEVICE, per subscribed shard (shipping: every accepted block on own + senders\' shards is saved)');
+    console.log('\n  ONE DEVICE, per subscribed shard, were every block on it kept');
     for (const N of [1e6, 1e8, 1e10]) {
       console.log(`  N=${N.toExponential(0).padEnd(6)} ${fmt(shardSubscriptionBytesPerYear(N, perYear))}/yr per shard`);
     }

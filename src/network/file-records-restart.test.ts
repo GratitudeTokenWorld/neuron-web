@@ -100,7 +100,9 @@ async function shutdown(node: NeuronNode): Promise<void> {
   await dd!.close(); dd = null;
 }
 
+/** As a peer answers a pull: the account was asked for (node/interest.ts). */
 async function gossip(node: NeuronNode, block: Block): Promise<void> {
+  (node as unknown as { interest: { ask(pub: string): void } }).interest.ask(block.accountId);
   const net = node.net as unknown as { handleMessage(topic: string, data: Uint8Array, from?: string): Promise<void> };
   await net.handleMessage(topicEngineBlocks('testnet', block.shard), encodeBlockMessage(0, encodeBlock(block)), '');
   await new Promise(r => setTimeout(r, 0));

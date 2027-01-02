@@ -157,7 +157,7 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
       net: { publishEngineBlock: () => {}, saveEngineBlock: async () => {}, subscribeEngineShard: () => {} },
     });
     Object.assign(h.ledger, {
-      isEquivocated: () => false,
+      isEquivocated: () => false, inChallengeWindow: () => false,
       getUnclaimedForAccount: () => [1, 2, 3].map(i => ({ sendBlockHash: `p${i}`, fromPub: 'x', amount: 1 })),
       getUnclaimedNftsForAccount: () => [1, 2, 3].map(i => ({ nftSendHash: `n${i}`, fromPub: 'x', tokenId: `t${i}` })),
       createReceive: async (_p: string, hash: string) => { created.push(hash); return { block: { hash: `r-${hash}` } }; },
@@ -204,6 +204,13 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
     await new Claims(h).sweepUnclaimedReceives();
     expect(created).toEqual(['p1']);
     expect(runs()).toBe(2);                      // the refusal ends this account's sweep: the next sweep retries
+  });
+
+  it('the sweep leaves what was proven a moment ago, payments and NFTs, to the challenge window', async () => {
+    const { h, created } = gatedHost({ relayHead: -1, allow: 9 });
+    Object.assign(h.ledger, { inChallengeWindow: (hash: string) => hash === 'p1' || hash === 'n3' });
+    await new Claims(h).sweepUnclaimedReceives();
+    expect(created).toEqual(['p2', 'p3', 'n1', 'n2']);
   });
 
   it('the sweep\'s NFT claims go through the gate too', async () => {

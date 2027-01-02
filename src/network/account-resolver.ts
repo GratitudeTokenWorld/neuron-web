@@ -766,7 +766,7 @@ export async function fetchMintProof(
  * until one is taken: a relay that answers first with a bad one hides no other.
  */
 export async function fetchCheckpointStart(
-  bases: readonly string[], pub: string, network: string, accept: (s: CheckpointStart) => boolean,
+  bases: readonly string[], pub: string, network: string, accept: (s: CheckpointStart) => boolean | Promise<boolean>,
   fetchFn: typeof fetch = (...args) => fetch(...args), timeoutMs = 10_000,
 ): Promise<CheckpointStart | null> {
   return firstAccepted(bases, `/checkpoint-start?network=${encodeURIComponent(network)}&pub=${encodeURIComponent(pub)}`, p => ({
@@ -786,7 +786,7 @@ export async function fetchEarlierBlock(
 }
 
 async function firstAccepted<T>(
-  bases: readonly string[], path: string, parse: (body: Record<string, unknown>) => T, accept: (x: T) => boolean,
+  bases: readonly string[], path: string, parse: (body: Record<string, unknown>) => T, accept: (x: T) => boolean | Promise<boolean>,
   fetchFn: typeof fetch, timeoutMs: number,
 ): Promise<T | null> {
   const results = await Promise.allSettled(bases.map(async (base) => {
@@ -794,7 +794,7 @@ async function firstAccepted<T>(
     if (!res.ok) throw new Error(`${path.slice(1, path.indexOf('?'))} ${res.status}`);
     return parse(await res.json() as Record<string, unknown>);
   }));
-  for (const r of results) if (r.status === 'fulfilled' && accept(r.value)) return r.value;
+  for (const r of results) if (r.status === 'fulfilled' && await accept(r.value)) return r.value;
   return null;
 }
 

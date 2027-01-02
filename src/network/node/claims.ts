@@ -19,7 +19,7 @@ export interface ClaimHost {
   ledger: Pick<EngineLedger,
     | 'isEquivocated' | 'createReceive' | 'createReceiveNft' | 'addBlock'
     | 'unshownClaims' | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'transferSettled' | 'getAccountHead'
-    | 'getAccountChain' | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'getShardOf' | 'network'>;
+    | 'getAccountChain' | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'inChallengeWindow' | 'getShardOf' | 'network'>;
   net: Pick<Libp2pNetwork, 'publishEngineBlock' | 'saveEngineBlock' | 'subscribeEngineShard'>;
   /** Keyed by engine accountId; app keys (the engine signer is derived). */
   localKeys: ReadonlyMap<string, KeyPair>;
@@ -29,6 +29,8 @@ export interface ClaimHost {
   /** `sendHash`: the payment the chain is pulled for. */
   resync(accountId: string, sendHash?: string): void;
   emit(event: string, data: unknown): void;
+  /** A block registered from a proof: somebody else published it. */
+  fromOthers?(block: EngineBlock): void;
   /** Devices of `pub`, as relays name them (own-devices.ts). */
   learnDevices?(pub: string, named: readonly string[]): void;
   /** D21: has a referee recalled or pooled this send? (asked only for sends past the recall horizon) */
@@ -111,6 +113,7 @@ export class Claims {
       const isCurrent = async () => current || (current = await this.ownChainIsCurrent(pub));
       let refused = false;
       for (const { sendBlockHash, fromPub, amount } of ledger.getUnclaimedForAccount(pub)) {
+        if (ledger.inChallengeWindow(sendBlockHash)) continue;
         if (await this.host.voidedByReferees?.(sendBlockHash)) continue;
         const done = await gated(gate, pub, async () => {
           if (!await isCurrent()) return false;
@@ -127,6 +130,7 @@ export class Claims {
       if (refused) continue;
       // NFTs too — needed for same-node transfers, since a node gets none of its own gossip.
       for (const { nftSendHash, fromPub, tokenId } of ledger.getUnclaimedNftsForAccount(pub)) {
+        if (ledger.inChallengeWindow(nftSendHash)) continue;
         const done = await gated(gate, pub, async () => {
           if (!await isCurrent()) return false;
           const result = await ledger.createReceiveNft(pub, nftSendHash, signer, tokenId);
@@ -217,7 +221,7 @@ export class Claims {
       hasNftInfo: (tokenId) => !!ledger.getNftInfo(tokenId),
       registerVerifiedMint: (mint, tokenId) => ledger.registerVerifiedMint(mint, tokenId),
       registerVerifiedSend: (packet, recipient) => ledger.registerVerifiedSend(packet, recipient),
-      saveEngineBlock: (block) => net.saveEngineBlock(block),
+      saveEngineBlock: (block) => net.saveEngineBlock(block).then(() => this.host.fromOthers?.(block)),
       watchSender: (sender) => net.subscribeEngineShard(ledger.getShardOf(sender)),
       autoReceive: (block) => this.autoReceiveEngine(block),
     }, recipientPub, senderId, sendBlockHash);

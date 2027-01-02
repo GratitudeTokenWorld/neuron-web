@@ -25,7 +25,9 @@ export interface StoredStart {
 export interface ChainStartsHost {
   ledger: EngineLedger;
   isOwn(pub: string): boolean;
-  fetchStart(pub: string, accept: (s: CheckpointStart) => boolean): Promise<CheckpointStart | null>;
+  fetchStart(pub: string, accept: (s: CheckpointStart) => boolean | Promise<boolean>): Promise<CheckpointStart | null>;
+  /** May a chain with this genesis be held here (interest.ts → humanShown)? */
+  admits(genesis: Block): Promise<boolean>;
   fetchEarlier(hash: string, accept: (e: EarlierBlock) => boolean): Promise<EarlierBlock | null>;
   load(): Promise<StoredStart[]>;
   save(row: StoredStart): Promise<void>;
@@ -76,7 +78,7 @@ export class ChainStarts {
   private async fetchStart(pub: string): Promise<Block | null> {
     const seenAt = Date.now();
     // A relay may answer with a valid start of ANOTHER account; and the key may have arrived here meanwhile.
-    const s = await this.host.fetchStart(pub, x => x.checkpoint.accountId === pub && !this.host.isOwn(pub)
+    const s = await this.host.fetchStart(pub, async x => x.checkpoint.accountId === pub && await this.host.admits(x.genesis) && !this.host.isOwn(pub)
       && this.host.ledger.startFromCheckpoint(x, seenAt).success);
     if (!s) return null;
     const row: StoredStart = {

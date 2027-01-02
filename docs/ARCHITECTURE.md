@@ -203,7 +203,7 @@ is three cooperating tiers (browser clients + relay servers, formalized).
 
 | Tier | Who | Holds | Role |
 |------|-----|-------|------|
-| **Light clients** | Browsers / mobile | Own account chain + followed accounts + subscribed shards | Create blocks, verify via proofs, serve own media |
+| **Light clients** | Browsers / mobile | Own account chain + followed accounts (not their shards, §6.1) | Create blocks, verify via proofs, serve own media |
 | **Super / indexer nodes** | Volunteer/incentivized servers | One or more full shards, DHT server-mode, snapshots, archival history | Sharded consensus, state-sync source, content index, history durability |
 | **Federated relay / attestation tier** | Community operators | No global state; NAT-traversal circuits + identity attestation | Connectivity + pluggable Sybil attestations |
 
@@ -1016,7 +1016,7 @@ for over HTTP (SUPERNODE.md → *HTTP API*) or is **told** point to point.
 
 | Topic | Scope | Carries | State |
 |---|---|---|---|
-| `engine-blocks/{shard}` | per-shard (interest) | engine blocks | ✓ interest-scoped |
+| `engine-blocks/{shard}` | per-shard | engine blocks; a client receives its shard and keeps only its own and followed chains (below) | ✓ held `O(own + followed)`; received `O(N/4096)` (§13) |
 | `engine-delta-req/{shard}` | per-shard | chain-tail requests; holders re-broadcast on `engine-blocks` | ✓ |
 | `engine-conflict/{shard}` | per-shard | equivocation evidence, only when it happens | ✓ zero common-path cost |
 | `engine-vote/{shard}` | per-shard | committee finality votes with VRF proofs | ✓ `O(committee)` |
@@ -1027,6 +1027,18 @@ for over HTTP (SUPERNODE.md → *HTTP API*) or is **told** point to point.
 | `relays` | global | relay announcements — how a new user finds relays beyond the baked ones | operational, `O(relays)` (kept by D8) |
 | `keyblobs`, `blob-requests`, `snapshots`, `blocks/{0..3}`, `votes` | — | **removed** (G3; S23; S24) — neither subscribed nor routed by clients or relays; blobs are targeted HTTP (§7) | ✓ |
 | `lockouts`, `peer-addrs`, `storage/receipts`, `storage/cache-requests`, `delete-requests`, `replace-requests` | — | **removed** (D8): lockout notices had no reader; nothing needs every peer's address; presence is asked of relays (`GET /presence`, §8.4); cache and delete requests and custody receipts go to the parties they name on the smoke signalling channel (`smoke/storage-channel.ts`: the addressee's own `ws/{peerId}` topic through the relays — not a WebRTC dial, which a request must not depend on) | ✓ |
+
+**What a client takes of a shard's blocks** (`node/interest.ts`, 2027-01-02),
+asked before the signature is checked and before the dedup set: blocks of its own
+accounts, of chains it holds and of those it asked for in the last 5 min, and the
+first block of its own new device. A transfer to it from anybody else only wakes
+the normal claim (four at once). The rest leaves no trace. A foreign device's
+chain is held only once its main's attested open is shown, held here or asked of
+the relays, both by gossip and when started at a checkpoint: its first block names
+as main whatever key signed it. That is a rule of the node, never of `addBlock`,
+where it would fork holders by arrival order. The 20 s pass sends only what this
+node made; a new peer is offered everything held. A send taken on a proof is left
+alone by the claim sweep for the challenge window (`EngineLedger.inChallengeWindow`).
 
 **What a relay subscribes to** (`relay/p2p.ts`), for both networks: statically
 `accounts`, `generation`, `files`, `relays` — plus a **mirror** of every
@@ -3215,7 +3227,7 @@ baseline*).
 | `liveness-evidence.ts` | receipts from any key launder liveness — 0 honest repair placements, 13–40 of 40 objects lost in 90 days; self-reported clocks are unbounded (S10, S11; PROPOSALS D7, D9, research C) | 2026-09-26 |
 | `presence-scope.ts` | presence on the global topic is `O(providers)` per node, and every other gossip topic inventoried by scope and need (S5; research D) | 2026-09-26 |
 | `presence-repost-gaps.ts` | a live provider's presence re-post gaps vs `DISCOVERY_LISTED_MS`: summary + the rule that sets the window once n ≥ 3 / target; local run (`scripts/presence-gaps.mts`): 492 gaps, max period + 47 ms — too few and loss-free, window kept (§8.4) | 2026-12-20 |
-| `chain-retention.ts` | retention windows from real signed blocks: a send is 679 B canonical, 258 B binary (it was a 1,559 B hex IndexedDB row before the codec, now 445 B); encode/decode µs per block; a typical account (3 tx/day) costs its device 731 KB/yr (ten years fit a phone), a 1 tx/min machine 343 MB/yr; at 10¹⁰ humans each retained year is ~6.6 PB of archive (×K). Pruning bodies breaks G2 head proofs and delta sync unless a checkpoint replaces the prefix; the reference accumulator costs O(chain) per block. Also found: clients persist whole subscribed shards (O(N/4096)) and a held send can be received twice (docs/research/2026-12-19/chain-retention.md). Step 3 (`measurePruning`, `prunedSteadyState`): the pruning rule on a real 25-period chain drops 336 of 625 blocks (binary 175 → 85 KB; 360 before the cosigner-dated re-cut of 2026-12-21); DERIVED at age 50 over the human mix 33 → 8.0 MB per account, 309 → 74 PB per copy at 10¹⁰ (§4.6). `settlePruningYield`: the share of old settles the sound rule lets go — 100 % with only returning readers, 5.6 % with 1 % one-time readers, 0 % with 10 % | 2026-12-19, step 3 2026-12-20, re-cut 2026-12-21 |
+| `chain-retention.ts` | retention windows from real signed blocks: a send is 679 B canonical, 258 B binary (it was a 1,559 B hex IndexedDB row before the codec, now 445 B); encode/decode µs per block; a typical account (3 tx/day) costs its device 731 KB/yr (ten years fit a phone), a 1 tx/min machine 343 MB/yr; at 10¹⁰ humans each retained year is ~6.6 PB of archive (×K). Pruning bodies breaks G2 head proofs and delta sync unless a checkpoint replaces the prefix; the reference accumulator costs O(chain) per block. Also found: clients persisted whole subscribed shards (O(N/4096); ended 2027-01-02, §6.1) and a held send can be received twice (docs/research/2026-12-19/chain-retention.md). Step 3 (`measurePruning`, `prunedSteadyState`): the pruning rule on a real 25-period chain drops 336 of 625 blocks (binary 175 → 85 KB; 360 before the cosigner-dated re-cut of 2026-12-21); DERIVED at age 50 over the human mix 33 → 8.0 MB per account, 309 → 74 PB per copy at 10¹⁰ (§4.6). `settlePruningYield`: the share of old settles the sound rule lets go — 100 % with only returning readers, 5.6 % with 1 % one-time readers, 0 % with 10 % | 2026-12-19, step 3 2026-12-20, re-cut 2026-12-21 |
 | `holder-audit.ts` | D22: co-holder audits (salted hash, 58 B / 32 B). A holder with no bytes and no source is caught in 5.3 h; one borrowing from a reliable source never, and no deadline separates it from an honest single-board computer; `GET /block` takes no requester identity, so borrowing needs no accomplice. "Every pair daily" is 60,500 dials/day for a phone holding 10 GiB of photos; a 48/day budget is constant. The shipping `FailureCorrelation` merges a hollow holder with a phone/laptop/desktop accomplice, never a 99.9 % server. On `planRepair`: at 30 % hollow holders the owner counts 9.9 copies and 6.5 are real | 2026-12-21 |
 | `holding-chain-weight.ts` | D22: payroll and claim bytes from real signed blocks (claim shapes MOCKED on `recall` / `checkpoint`): payroll +41 B (root) or +38 B per listed holder; a claim 222–450 B with a proof, 35 B against an inline list. Weight follows owner–holder pairs and the claim threshold, not bytes: at 10¹⁰ (ASSUMED shares) +15 % on the payments chain at 10 GiB of one owner per holder, +1,475 % at 3 MiB; placement is per file today | 2026-12-21 |
 | `human-count.ts` | D29: counting humans without a scan. Per-attester open logs (the real ones are `core/open-log.ts`): head 139–141 B, by-judge sums partition opens exactly, padding audits match 1 − (1 − f)^s; 25.6 KB of heads at 10¹⁰ (ASSUMED 179 attesters). Sampled active share ± 0.92 pt at 16,590 (coverage 99.0 %); an id-prefix slice estimates N to 1.11 % RMS. An account's own clock can date "activity" into a closed window; a cosigned record cannot. Sampling a Pareto(1.5) money sum misses by 2.9 % median, 80 % worst (docs/research/2026-12-21/D29-counting-humans.md) | 2026-12-21 |
@@ -3381,13 +3393,21 @@ Not security findings, recorded so they are not lost:
 - Dev and test only: `e2e/device.ts` → `RELAY_BASES` defaults to localhost
   plus the two TLS relays; the automated rows still run with
   `E2E_RELAYS=http://localhost:9092`.
-- **Clients persist whole subscribed shards** (chain-retention research
-  2026-12-19): every accepted block on the node's own shard and on each
-  sender's shard is saved (`network/node.ts`, `node/claims.ts`) — at 10¹⁰
-  accounts ≈ 3.7 TB/yr per shard in the binary encoding (13 TB in the old
-  hex-in-JSON; §4.1.1 shrank it 3.5×, did not change its order). §6.1 calls
-  `engine-blocks/{shard}` interest-scoped, but every client pays it; no
-  retention window fixes it.
+- **A client still RECEIVES its own shard, and the shards of those who paid it**
+  (held and stored whole until 2027-01-02, §6.1): `O(N/4096)` bytes, decoded and
+  dropped. A foreign shard's subscription ends only with the program, so a shop
+  that stays open hears more of the network with each new payer. Leaving one's
+  own shard must come last: relays archive from the topics clients keep open
+  (`relay/topic-mirror.ts`), so first they take blocks by POST, then a delta goes
+  to who asked, then topics are per account.
+- **A pulled chain has no remover** (every paying device's is pulled: a light
+  proof refuses a `sub-open`): `EngineLedger.purgeAccount` would have to clear
+  `allBlocks` and the store too. Bounded by the people dealt with and by the 16
+  devices each may have, not by size in time.
+- **Chains can be asked for by anyone with a free key** (an inbox signal, or a
+  send of a chain that does not exist): nothing of them is held (§6.1), but
+  each costs relay requests, and 256 at once push an honest pull out of the list
+  (`node/interest.ts`) until the next minute's check.
 - **The relay archive is held whole** (`relay/engine-blocks.ts`). Since 2027-01-02 a save appends what is
   new (`relay/append-log.ts`) and no longer rewrites the file, but three things stay `O(archive)`: memory
   (about 2 KB a block, MEASURED once on a laptop with synthetic blocks), the start, which verifies every

@@ -35,6 +35,7 @@ import { OwnDevices } from './node/own-devices';
 import { gated, type OwnWriteGate } from './node/own-writes';
 import { ClaimEvidence } from './node/claim-evidence';
 import { ChainStarts } from './node/chain-starts';
+import { Interest, humanShown } from './node/interest';
 import { checkpointBeforeSend, checkpointForStorage } from './node/checkpoints';
 import { revokeSub, type RevokeAttempt } from './node/sub-cut';
 import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './node/recall';
@@ -66,6 +67,9 @@ const SOURCE_ROWS = 10;
 const LISTS_GRACE_MS = 500;
 /** The most a read waits to learn its sources. ASSUMED. */
 const LEARN_SOURCES_MS = 5_000;
+
+/** Claims started at once by gossip alone: each costs the relays requests, and a payer's key is free. The rest wait for the inbox signal or the minute's check. ASSUMED. */
+const MAX_WAKES = 4;
 
 let contentStoreFor: () => SmokeStore = () => new SmokeStore();
 
@@ -135,6 +139,10 @@ export class NeuronNode extends EventEmitter {
 
   localKeys: Map<string, KeyPair> = new Map();
   private processedInbox = new BoundedSeen(MAX_INBOX);
+  private readonly interest = new Interest({
+    isLocal: (pub) => this.localKeys.has(pub), isHeld: (pub) => this.ledger.getAccountHead(pub) !== null,
+  });
+  private waking = 0;
   private watchedInboxes: Set<string> = new Set();
   private relayLivenessInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -143,6 +151,8 @@ export class NeuronNode extends EventEmitter {
     super();
     this.ledger = new EngineLedger(network, undefined, identityPolicy);
     this.net = new Libp2pNetwork(network);
+    // Before the replay the ledger is empty and cannot tell: everything is buffered, and asked about when drained.
+    this.net.setBlockFilter((b) => this.preReplayBlocks !== null || !!this.interest.wants(b));
     this.store = contentStoreFor();
     this.relays = new RelayBases({
       knownRelayAddrs: () => this.net.getKnownRelays().map((r) => r.addr),
@@ -165,6 +175,7 @@ export class NeuronNode extends EventEmitter {
       resync: (accountId, sendHash) => this.engineResyncAccount(accountId, sendHash),
       emit: (event, data) => this.emit(event, data),
       ownWriteGate: () => this.ownWriteGate,
+      fromOthers: (block) => { this.publishedBlocks.add(block); },
       // D21: a send old enough to have been recalled is claimed only if no referee voided it.
       voidedByReferees: async (sendHash) => {
         const send = this.ledger.allBlocks.get(sendHash);
@@ -176,6 +187,7 @@ export class NeuronNode extends EventEmitter {
     this.starts = new ChainStarts({
       ledger: this.ledger,
       isOwn: (pub) => this.localKeys.has(pub),
+      admits: (genesis) => this.admits(genesis),
       fetchStart: (pub, accept) => fetchCheckpointStart(this.relayResolveBases(), pub, this.ledger.network, accept),
       fetchEarlier: (hash, accept) => fetchEarlierBlock(this.relayResolveBases(), hash, this.ledger.network, accept),
       load: () => this.net.loadChainStarts(),
@@ -308,6 +320,7 @@ export class NeuronNode extends EventEmitter {
         this.starts.clear();
         this.localKeys.clear();
         this.processedInbox.clear();
+        this.interest.clear();
         this.emit('generation:reset'); // → ui/events.ts → location.reload()
       } else {
         // Generation-only update (IDB not cleared): re-publish so our messages
@@ -343,8 +356,43 @@ export class NeuronNode extends EventEmitter {
       else this.net.forgetEngineBlock(b.hash);
       return;
     }
-    await this.handleIncomingEngineBlock(b);
+    await this.takeGossiped(b);
   };
+
+  /** What gossip delivered, by what it is to us. What others hand over because this node asked for it goes straight to handleIncomingEngineBlock. */
+  private async takeGossiped(block: EngineBlock): Promise<void> {
+    const want = this.interest.wants(block);
+    if (want === 'chain' && await this.admits(block, () => this.interest.mayQuestion(block.accountId))) {
+      await this.handleIncomingEngineBlock(block);
+      return;
+    }
+    // Not held: the same block must be taken when its chain is pulled.
+    this.net.forgetEngineBlock(block.hash);
+    if (want === 'inbound') this.wakeClaim(block);
+  }
+
+  private admits(genesis: EngineBlock, mayAsk?: () => boolean): Promise<boolean> {
+    return humanShown(genesis, {
+      ledger: this.ledger, isLocal: (pub) => this.localKeys.has(pub),
+      genesis: (pubs) => fetchProviderGenesis(this.relayResolveBases(), this.ledger.network, pubs),
+    }, mayAsk);
+  }
+
+  /** A transfer to us from an account not followed: what the inbox signal would have started, should that be lost. */
+  private wakeClaim(send: EngineBlock): void {
+    const to = send.recipient!, key = `gossip:${send.hash}`;
+    if (this.waking >= MAX_WAKES || this.processedInbox.has(key) || this.processedInbox.has(inboxSignalKey(send.hash, send.accountId))
+      || this.ledger.transferSettled(send.hash)) return;
+    this.processedInbox.add(key);
+    this.waking++;
+    void this.claimOrPull(to, send.accountId, send.hash).catch(() => {}).finally(() => { this.waking--; });
+  }
+
+  /** G2: claim via a proof packet (no sender chain held); fall back to the chain pull if no relay can serve one yet. */
+  private async claimOrPull(to: string, sender: string, sendHash: string): Promise<void> {
+    const epoch = this.lifecycleEpoch;
+    if (!await this.claims.claimViaProof(to, sender, sendHash) && epoch === this.lifecycleEpoch) this.engineResyncAccount(sender, sendHash);
+  }
 
   /**
    * A reset (from any path, including one landing inside start()) drops what
@@ -379,7 +427,8 @@ export class NeuronNode extends EventEmitter {
     // Its chain is held from a checkpoint and it names an older send: fetch that, then judge it again.
     if (result.needs?.length && await this.starts.show(block.accountId, result.needs)) result = this.ledger.addBlock(block, seenAt);
     if (result.success) {
-      await this.net.saveEngineBlock(block, seenAt).catch(() => {});
+      // Saved and somebody else's to send: the 20 s pass sends only what this node made. A full pass still offers it to a new peer.
+      await this.net.saveEngineBlock(block, seenAt).then(() => { this.publishedBlocks.add(block); }, () => {});
       this.dirtyAccounts.add(block.accountId);
       this.emit('engineblock:received', block);
       await this.claims.autoReceiveEngine(block);
@@ -422,19 +471,12 @@ export class NeuronNode extends EventEmitter {
     this.net.watchInbox(pub, async (signal) => {
       const key = inboxSignalKey(signal.blockHash, signal.sender);
       if (this.processedInbox.has(key)) return;
-      if (signal.signature) {
-        // Engine identity: the sender signs with its engine key over accountId.
-        const payload = inboxSignalPayload(signal.blockHash, signal.sender, pub, signal.amount);
-        if (!engineVerify(signal.signature, payload, signal.sender)) { console.warn(`[Inbox] Rejected signal - invalid signature`); return; }
-      }
+      // Engine identity: the sender signs with its engine key over accountId. Unsigned, anyone could name any account for us to pull.
+      const payload = inboxSignalPayload(signal.blockHash, signal.sender, pub, signal.amount);
+      if (!signal.signature || !engineVerify(signal.signature, payload, signal.sender)) { console.warn(`[Inbox] Rejected signal - invalid signature`); return; }
       this.processedInbox.add(key);
       this.emit('inbox:signal', signal);
-      // G2: claim via a proof packet (no sender chain held); fall back to the
-      // chain pull if no relay can serve one yet.
-      if (!this.ledger.transferSettled(signal.blockHash)) {
-        const proven = await this.claims.claimViaProof(pub, signal.sender, signal.blockHash);
-        if (!proven) this.engineResyncAccount(signal.sender, signal.blockHash);
-      }
+      if (!this.ledger.transferSettled(signal.blockHash)) await this.claimOrPull(pub, signal.sender, signal.blockHash);
     });
   }
 
@@ -448,6 +490,7 @@ export class NeuronNode extends EventEmitter {
     const shard = this.ledger.getShardOf(accountId);
     // Verbose; enable in the browser console with localStorage.neuron_debug = '1'.
     try { if (localStorage.getItem('neuron_debug') === '1') console.log(`[engine] pull acct=${accountId.slice(0, 12)}… shard=${shard} have=${this.ledger.getAccountHead(accountId)?.index ?? -1}`); } catch { /* no localStorage */ }
+    this.interest.ask(accountId);
     // Follow on demand, so the holder's re-broadcast reaches us.
     this.net.subscribeEngineShard(shard);
     const ask = () => this.net.requestEngineDelta(accountId, this.ledger.getAccountHead(accountId)?.index ?? -1, shard);
@@ -547,7 +590,7 @@ export class NeuronNode extends EventEmitter {
     // Then what was gossiped meanwhile, through the live ingest (it persists on accept).
     const early = this.preReplayBlocks ?? [];
     this.preReplayBlocks = null;
-    for (const block of early) await this.handleIncomingEngineBlock(block);
+    for (const block of early) await this.takeGossiped(block);
 
     // Seed peer fallbacks from known smoke addresses. They come from off-chain
     // presence beacons, so on a cold start this is usually empty.
@@ -692,6 +735,7 @@ export class NeuronNode extends EventEmitter {
     this.preReplayBlocks = null;
     this.deferredEngineBlocks.clear();
     this.processedInbox.clear();
+    this.interest.clear();
     this.watchedInboxes.clear();
     this.status = 'stopped';
     this.startTime = null;

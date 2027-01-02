@@ -26,6 +26,7 @@ vi.mock('../libp2p-network', async () => {
     markRelayFailed() {}
     upsertKnownRelay() {}
     subscribeEngineShard() {}
+    setBlockFilter() {}
     requestEngineDelta() {}
     forgetEngineBlock() {}
     watchInbox() {}

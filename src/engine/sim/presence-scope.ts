@@ -298,7 +298,7 @@ export function todayTopicCosts(a: TopologyAssumptions, s: MessageSizes): TopicC
   // engine-blocks/{shard}: writes + every online holder re-publishing the whole shard every 20 s.
   // A node never receives its own publishes (emitSelf: false), so the re-publish
   // term counts the OTHER online accounts in the shard, each holding the whole
-  // shard's blocks (it ingests every valid block on a subscribed topic) and at
+  // shard's blocks (it ingested every valid block on a subscribed topic until 2027-01-02) and at
   // least its own chain.
   const shardAccounts = N / a.numShards;
   const othersOnlineInShard = shardAccounts * a.onlineFraction;

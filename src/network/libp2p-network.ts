@@ -32,7 +32,7 @@ import { GossipSub } from '@chainsafe/libp2p-gossipsub';
 import { EventEmitter } from '../core/events';
 // Engine blocks carry bigints, so they cannot travel as plain JSON: they go as
 // hex via the bigint-safe codec.
-import { encodeBlock, type Block as EngineBlock } from '../engine/core/block';
+import { encodeBlock, verifyBlock, type Block as EngineBlock } from '../engine/core/block';
 import { encodeBlockMessage, encodeBlockPair } from '../engine/core/block-codec';
 import { sign as engineSign } from '../engine/core/keys';
 import { signKeyBlob } from '../engine/core/key-blob-sig';
@@ -45,7 +45,7 @@ import {
   topicEngineConflict, topicEngineVote,
 } from './p2p/topics';
 import {
-  encode, decode, acceptReset, resetPayload, parseEngineBlockMessage, parseDeltaRequest,
+  encode, decode, acceptReset, resetPayload, decodeEngineBlockMessage, parseDeltaRequest,
   parseConflictMessage, isCommitteeVoteMessage, isStorableAccountGossip,
   isInboxSignal, relayAnnouncePayload, acceptRelayAnnouncement,
   type ResetMessage, type RelayAnnouncement,
@@ -115,6 +115,7 @@ export class Libp2pNetwork extends EventEmitter {
   private peerId = '';
   private trackedPeers: Set<string> = new Set();
   private processedEngineBlocks: Set<string> = new Set();
+  private blockFilter: (block: EngineBlock) => boolean = () => true;
   /** Shards this node subscribes to (own accounts + followed). */
   private subscribedEngineShards: Set<number> = new Set();
   /** accountIds allowed to reset the network (union across relays' /relay-info). */
@@ -561,9 +562,10 @@ export class Libp2pNetwork extends EventEmitter {
       }
 
       case 'engine-blocks': {
-        const block = parseEngineBlockMessage(data, this.generation);
-        if (!block) return;
-        if (this.processedEngineBlocks.has(block.hash)) return;
+        const block = decodeEngineBlockMessage(data, this.generation);
+        if (!block || this.processedEngineBlocks.has(block.hash)) return;
+        // Before the signature check, which is the cost; and before the dedup set, or a block refused now is lost when it is pulled later.
+        if (!this.blockFilter(block) || !verifyBlock(block)) return;
         this.processedEngineBlocks.add(block.hash);
         capSet(this.processedEngineBlocks);
         // NOT persisted here: the node writes a block only once the ledger accepts
@@ -637,6 +639,9 @@ export class Libp2pNetwork extends EventEmitter {
     const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
     for (const topic of engineShardTopics(this.network, shard)) pubsub.subscribe(topic);
   }
+
+  /** Which gossiped blocks are wanted at all: asked of each new one, still unverified. Unset, every one is. */
+  setBlockFilter(wanted: (block: EngineBlock) => boolean): void { this.blockFilter = wanted; }
 
   /** Gossip an engine block (binary, stamped with our epoch) on its shard topic and persist it: saved first where the records ask for it. */
   publishEngineBlock(block: EngineBlock): void {

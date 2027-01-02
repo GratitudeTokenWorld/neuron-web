@@ -49,18 +49,18 @@ export function acceptReset(
 
 // ── Engine topics ───────────────────────────────────────────────────────────
 
-/**
- * Engine block message (binary: `uv generation | block`, block-codec.ts):
- * decoded and verified (hash + signature) BEFORE persisting; an older epoch's is dropped.
- */
-export function parseEngineBlockMessage(data: Uint8Array, generation: number): EngineBlock | null {
-  let block: EngineBlock;
+/** Engine block message (binary: `uv generation | block`, block-codec.ts), NOT verified; an older epoch's is dropped. */
+export function decodeEngineBlockMessage(data: Uint8Array, generation: number): EngineBlock | null {
   try {
     const msg = decodeBlockMessage(data);
-    if (msg.generation < generation) return null;
-    block = decodeBlock(msg.block);
+    return msg.generation < generation ? null : decodeBlock(msg.block);
   } catch { return null; }
-  return verifyBlock(block) ? block : null;
+}
+
+/** The same, decoded and verified (hash + signature). */
+export function parseEngineBlockMessage(data: Uint8Array, generation: number): EngineBlock | null {
+  const block = decodeEngineBlockMessage(data, generation);
+  return block && verifyBlock(block) ? block : null;
 }
 
 export function parseDeltaRequest(req: { accountId?: string; haveIndex?: number; shard?: number }):

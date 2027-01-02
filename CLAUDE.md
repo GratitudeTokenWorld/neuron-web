@@ -296,6 +296,9 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
 - Only blocks a replay VALIDATED count under a signature: the archive stores
   what is signed, not what is valid (SCREENING §30). A referee persists with
   `durableSaver` (it rejects); `atomicWrite` swallows failures.
+- A client holds its own and followed chains only, never its shard's (`network/node/interest.ts`, asked before the
+  signature check). A foreign device's chain needs its main's attested open shown, at BOTH doors (gossip, checkpoint
+  start): any free key can sign itself a device. A rule of the node, never of `addBlock`.
 - A timestamp orders only its own signer's records — never rank or grant
   anything across signers by it (T3; the audit of what remains: ARCHITECTURE §4.5).
 - A checkpoint (ARCHITECTURE §4.6) is valid on the block, its parent, the

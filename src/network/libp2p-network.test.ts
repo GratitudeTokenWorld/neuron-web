@@ -141,6 +141,28 @@ describe('Libp2pNetwork engine-block gossip', () => {
     expect(h.savedEngineBlocks).toEqual([]);
     await net.stop();
   });
+
+  it('asks the filter before it checks a signature, and a block refused once is not taken for one already seen', async () => {
+    const net = new Libp2pNetwork('testnet');
+    await net.start();
+    const received: string[] = [], asked: string[] = [];
+    let want = false;
+    net.on('engineblock:received', (b: unknown) => received.push((b as { hash: string }).hash));
+    net.setBlockFilter((b) => { asked.push(b.hash); return want; });
+    const account = generateKeyPair();
+    const block = createOpenBlock({ accountId: account.pub, identityCommitment: 'ab'.repeat(32), attestations: [], timestamp: 1000 }, account.priv, new AccountAccumulator());
+    const hear = (b: typeof block) => internals(net).handleMessage(topicEngineBlocks('testnet', b.shard), encodeBlockMessage(0, encodeBlock(b)), '');
+    await hear({ ...block, signature: '00'.repeat(64) });
+    expect(asked).toHaveLength(1);                          // not verified first
+    await hear(block);
+    expect([received, internals(net).processedEngineBlocks.size]).toEqual([[], 0]);
+    want = true;
+    await hear({ ...block, signature: '00'.repeat(64) });   // wanted, and still has to be signed
+    expect([received, internals(net).processedEngineBlocks.size]).toEqual([[], 0]);
+    await hear(block); await hear(block);
+    expect([received, asked.length]).toEqual([[block.hash], 4]);   // seen: neither asked about nor verified again
+    await net.stop();
+  });
 });
 
 describe('Libp2pNetwork relay announcements', () => {

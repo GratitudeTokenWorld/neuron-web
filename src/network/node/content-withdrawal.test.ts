@@ -15,6 +15,7 @@ vi.mock('../libp2p-network', async () => {
     getKnownRelays() { return []; }
     recordRelaySeen() {}
     markRelayFailed() {}
+    setBlockFilter() {}
     deleteTrackedCid() {}
     saveTrackedCid() {}
     async deleteFileIndexRecord() {}

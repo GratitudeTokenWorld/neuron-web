@@ -562,10 +562,9 @@ export function measuredArchiveBalance(redundancy: number): number {
 }
 
 /**
- * The shipping client persists every accepted block of every subscribed shard
- * (network/node.ts handleIncomingEngineBlock → saveEngineBlock; subscribed: own
- * shard + senders' shards). Under a fixed 4096-shard space that is N/4096
- * accounts' traffic per subscribed shard — DERIVED here, per year.
+ * What one subscribed shard would cost a client that kept it all, as it did
+ * until 2027-01-02 (now it keeps own and followed chains: network/node/interest.ts).
+ * Under a fixed 4096-shard space that is N/4096 accounts' traffic — DERIVED here, per year.
  */
 export function shardSubscriptionBytesPerYear(accounts: number, perAccountDeviceBytes: number, numShards = DEFAULT_NUM_SHARDS): number {
   return (accounts / numShards) * perAccountDeviceBytes;
