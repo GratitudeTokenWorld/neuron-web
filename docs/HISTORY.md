@@ -255,7 +255,8 @@ count from 182 to 123. (The `DAGLedger` class itself was deleted on 2026-09-23.)
 - **2027-01-01** — three boxes twice: generation 12 (deleted 14:33) and generation 13 (16:25 to 19:42), both by the two-hour rule. The addresses
   of generation 13, for reference only: 185.104.183.48, 185.104.181.133, 185.104.181.67 (the first came back on relay-2 of generation 14).
 - **2027-01-02** — three boxes again, generation 14: the price by what others keep, slices, the free-space rule, refusing a file. 10:10 to 12:10, by the two-hour rule;
-  their addresses, for reference only: 185.104.183.235, 185.104.183.48, 185.104.181.19 (the first two came back as relay-2 and relay-1 of generation 15, 13:20).
+  their addresses, for reference only: 185.104.183.235, 185.104.183.48, 185.104.181.19 (the first two came back as relay-2 and relay-1 of generation 15).
+  The same day 13:20 to 14:58, generation 15, by the same rule: 185.104.183.48, 185.104.183.235, 185.104.181.42.
 
 **Relay state and wipes.**
 - Until 2026-12-15 only the three relay key files and the share store were
