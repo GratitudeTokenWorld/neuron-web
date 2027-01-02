@@ -405,6 +405,26 @@ describe('fetchFileRecords — a timestamp orders only its own signer (SCREENING
     }
   });
 
+  it('a relay whose answer is no list, or holds rows that are none, hides nobody else\'s: and no field nobody knows is handed on', async () => {
+    const gone = { ...row(OWNER, 100, true), upTo: 300 }, deep = (n: number) => '['.repeat(n) + ']'.repeat(n);
+    for (const [said, answered] of [
+      ['{"records":5}', 1], ['{"records":{"length":1}}', 1], ['{}', 1], ['null', 1], ['7', 1],
+      ['{"records":[null,7,[],{"cid":"c"}]}', 2],
+      [`{"records":[{"cid":"c","x":${deep(20_000)}}]}`, 2],
+      [`{"records":[{"cid":${deep(20_000)}}]}`, 2],
+      [`{"records":[${JSON.stringify(gone).slice(0, -1)},"x":${deep(20_000)}}]}`, 2],
+    ] as const) {
+      const fetchFn = (async (url: RequestInfo | URL) => new Response(String(url).startsWith('http://evil') ? said : JSON.stringify({ records: [gone] }))) as unknown as typeof fetch;
+      const out = await fetchFileRecords(['http://evil', 'http://a'], 'testnet', { cid: CID }, fetchFn, 1_000);
+      expect([out.records, out.answered], said.slice(0, 60)).toEqual([[gone], answered]);
+    }
+  });
+
+  it('takes no more rows from one relay than a page holds', async () => {
+    const fetchFn = fromRelays({ 'http://evil': Array.from({ length: 5_000 }, (_, i) => row(OWNER, i + 1, false)) });
+    expect((await fetchFileRecords(['http://evil'], 'testnet', {}, fetchFn, 1_000)).records.length).toBeLessThan(300);
+  });
+
   it('the same row from several archives is kept once; display still picks one record per CID', async () => {
     const live = row(STRANGER, 200, false);
     const fetchFn = fromRelays({ 'http://a': [live], 'http://b': [live, row(OWNER, 100, false)] });

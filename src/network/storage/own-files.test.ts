@@ -208,6 +208,23 @@ describe('more withdrawals on another device than one page shows', () => {
   });
 });
 
+describe('a disk that does not take a record', () => {
+  it('ends neither the round nor the program: a deletion heard from another device is written down later', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}), saved = new Map<string, unknown>(), { files, published } = ownFiles({ saved });
+    files.adopt(announce(alice, 'mine', 1, 1_000));
+    files.adopt(announce(alice, 'other', 1, 1_000));
+    const set = saved.set.bind(saved);
+    saved.set = () => { throw new Error('ENOSPC'); };
+    files.adopt({ cid: 'mine', uploaderPub: alicePub, sizeBytes: 0, timestamp: 2_000, removed: true, signature: signStorageMsg(fileRemovePayload('mine', alicePub, 2_000), alice) });
+    await files.reannounce();
+    expect([published.map(p => p.cid), files.index.has('mine')]).toEqual([['other'], false]);
+    saved.set = set;
+    await files.reannounce();
+    expect(saved.get('mine')).toMatchObject({ removed: true, timestamp: 2_000 });
+    warn.mockRestore();
+  });
+});
+
 describe('a device opened for a few minutes at a time', () => {
   afterEach(() => { vi.useRealTimers(); });
   const N = 3 * ASK_BY_NAME_A_ROUND;

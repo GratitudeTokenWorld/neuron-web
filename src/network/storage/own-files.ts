@@ -38,6 +38,8 @@ function inTurn<T extends { cid: string }>(all: T[], last: string): T[] {
   return from < 0 ? all : [...all.slice(from), ...all.slice(0, from)];
 }
 
+const triedAgain = (e: unknown): void => console.warn('[StorageManager] A withdrawal is not written down, tried again with the next announcements:', e);
+
 type Times = Pick<FileRecord, 'timestamp' | 'upTo'>;
 
 /** The withdrawal of a file as the archives take it, whatever this device's clock did before `now`: it takes back all dated before `at`. */
@@ -62,6 +64,8 @@ export class OwnFiles {
    * replaced when the owner publishes the CID again.
    */
   private readonly withdrawn = new Map<string, Times>();
+  /** Those of them whose record the disk has not taken yet: tried again each round, until it is written or the file is published again. */
+  private readonly unwritten = new Map<string, FileIndexRecord>();
   /** Asks the archives whether they hold a file record yet — injected by node.ts, which owns the relay bases. */
   private archiveProbe?: ArchiveProbe;
 
@@ -92,15 +96,31 @@ export class OwnFiles {
     this.withdrawn.delete(cid);
     this.withdrawn.set(cid, times);
     const saved = persist
-      ? this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, ...times, removed: true, ...(untold && { untold: true as const }) })
+      ? this.write({ cid, uploaderPub, sizeBytes: 0, ...times, removed: true, ...(untold && { untold: true as const }) })
       : Promise.resolve();
     for (const old of this.withdrawn.keys()) {
       if (this.withdrawn.size <= this.maxWithdrawals) break;
       this.withdrawn.delete(old);
+      this.unwritten.delete(old);
       if (!this.index.has(old)) void this.deps.net.deleteFileIndexRecord(old);
     }
     return saved;
   }
+
+  private async write(rec: FileIndexRecord): Promise<void> {
+    this.unwritten.set(rec.cid, rec);
+    await this.deps.net.saveFileIndexRecord(rec);
+    if (this.unwritten.get(rec.cid) === rec) this.unwritten.delete(rec.cid);
+  }
+
+  /** The withdrawal of this file is on the disk once this resolves; rejects if the disk still does not take it. */
+  async writeDown(cid: string): Promise<void> {
+    const rec = this.unwritten.get(cid);
+    if (rec) await this.write(rec);
+  }
+
+  /** Whose file it was, if its withdrawal is not written down. */
+  unwrittenOf(cid: string): string | undefined { return this.unwritten.get(cid)?.uploaderPub; }
 
   /**
    * A file record of one of this node's OWN accounts — another device's
@@ -132,12 +152,13 @@ export class OwnFiles {
     }
     if (a.removed) {
       this.index.delete(a.cid);
-      void this.noteWithdrawn(a.cid, a.uploaderPub, a);
+      void this.noteWithdrawn(a.cid, a.uploaderPub, a).catch(triedAgain);
     } else {
       const record: FileIndexRecord = { cid: a.cid, sizeBytes: a.sizeBytes, mimeType: a.mimeType, timestamp: a.timestamp, uploaderPub: a.uploaderPub, ...formOf(a), ...(a.slices === undefined ? {} : { formAdopted: true as const }) };
       // The same CID is the same bytes, so what this device knows of its visibility still holds.
       if (known?.public) record.public = true;
       this.withdrawn.delete(record.cid);
+      this.unwritten.delete(record.cid);
       this.index.set(record.cid, record);
       this.deps.net.saveFileIndexRecord(record);
     }
@@ -198,9 +219,11 @@ export class OwnFiles {
    * Drop one own record from memory and IDB — a withdrawal by `owner` of all dated before
    * `withdrawnAt`, remembered so a replay of an older announcement cannot restore it. Nothing if the file
    * was announced after it, or a withdrawal as new is known. `untold`: say it again until an archive shows it.
+   * Counts at once. Rejects if the disk does not take the record: it is tried again (`writeDown`, `reannounce`).
    */
   async forget(cid: string, owner: string, withdrawnAt: number, untold = false): Promise<void> {
-    if ((this.index.get(cid)?.timestamp ?? -Infinity) > withdrawnAt || this.withdrawnTo(cid) >= withdrawnAt) return;
+    if ((this.index.get(cid)?.timestamp ?? -Infinity) > withdrawnAt) return;
+    if (this.withdrawnTo(cid) >= withdrawnAt) return this.writeDown(cid);
     this.index.delete(cid);
     await this.noteWithdrawn(cid, owner, withdrawalTimes(withdrawnAt, Date.now()), true, untold);
   }
@@ -214,6 +237,7 @@ export class OwnFiles {
   clear(): void {
     this.index.clear();
     this.withdrawn.clear();
+    this.unwritten.clear();
   }
 
   /** When a file of these accounts was last withdrawn, as far as this device knows. */
@@ -290,6 +314,7 @@ export class OwnFiles {
     const signature = signStorageMsg(fileAnnouncePayload({ cid, sizeBytes, uploaderPub, timestamp, ...form }), keys);
     const record: FileIndexRecord = { cid, sizeBytes, mimeType, timestamp, uploaderPub, ...form, ...(isPublic && { public: true as const }) };
     this.withdrawn.delete(cid);
+    this.unwritten.delete(cid);
     this.index.set(cid, record);
     await net.saveFileIndexRecord(record);
     const message = { ...announced(record), signature };
@@ -328,11 +353,12 @@ export class OwnFiles {
   /** Re-sign and re-publish every persisted own record (archives that missed one learn it). */
   async reannounce(): Promise<void> {
     if (!this.deps.net.isRunning()) return;
+    for (const cid of [...this.unwritten.keys()]) await this.writeDown(cid).catch(triedAgain);
     const records = await this.deps.net.loadFileIndex();
     for (const rec of records) {
       if (rec.removed) { await this.datedRight(rec); continue; }   // a remembered withdrawal, not a file
       const keys = this.deps.localKeys.get(rec.uploaderPub);
-      if (!keys) continue;
+      if (!keys || this.unwritten.has(rec.cid)) continue;          // deleted, though the disk still says otherwise
       const signature = signStorageMsg(fileAnnouncePayload(rec), keys);
       this.deps.net.publishFileAnnouncement({ ...announced(rec), signature });
     }
@@ -344,7 +370,7 @@ export class OwnFiles {
     const now = Date.now();
     if (rec.timestamp <= now || this.withdrawn.get(rec.cid)?.timestamp !== rec.timestamp) return;
     Object.assign(rec, withdrawalTimes(ranksAt(rec), now));
-    await this.noteWithdrawn(rec.cid, rec.uploaderPub, rec, true, !!rec.untold);
+    await this.noteWithdrawn(rec.cid, rec.uploaderPub, rec, true, !!rec.untold).catch(triedAgain);
   }
 
   /** Holders that missed a deletion, and the person's other devices, learn it from the archives alone: one that reached none is told again. */
@@ -364,7 +390,7 @@ export class OwnFiles {
 
   /** An archive shows the withdrawal of `at`. Not if it is no longer this device's last word on the file. */
   private async told(cid: string, uploaderPub: string, at: number): Promise<void> {
-    if (this.withdrawnTo(cid) === at) await this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, ...this.withdrawn.get(cid)!, removed: true });
+    if (this.withdrawnTo(cid) === at) await this.write({ cid, uploaderPub, sizeBytes: 0, ...this.withdrawn.get(cid)!, removed: true }).catch(triedAgain);
   }
 }
 

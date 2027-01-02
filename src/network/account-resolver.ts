@@ -5,7 +5,7 @@ import { blockFromBase64 } from '../engine/core/block-codec';
 import { bytesToHex, type Hex } from '../engine/core/hash';
 import type { CheckpointStart, EarlierBlock } from '../ledger/engine/checkpoint-start';
 import { MAX_PACKET_HISTORY, type ClosedSegment, type CounterpartyPacket, type MintProof } from '../engine/core/counterparty-proof';
-import type { FileRecord } from '../engine/content/file-index';
+import { FILE_QUERY_LIMIT_MAX, isWellFormedFileRecord, type FileRecord } from '../engine/content/file-index';
 import { MAX_LISTS_PER_ANSWER } from '../engine/content/holder-list';
 import { presenceRepostMs } from '../engine/content/presence';
 
@@ -575,6 +575,16 @@ export async function postHolderList(
   return results.filter(r => r.status === 'fulfilled').length;
 }
 
+/** A relay's row as a record, nothing else of it: a field nobody knows, nested deep enough, makes whoever writes it out throw. */
+function knownFields(v: unknown): FileRecord[] {
+  if (!isWellFormedFileRecord(v)) return [];
+  const { cid, uploaderPub, timestamp, upTo, removed, sizeBytes, mimeType, slices, formAt, signature } = v;
+  return [{
+    cid, uploaderPub, timestamp, sizeBytes, signature, ...(upTo !== undefined && { upTo }), ...(removed !== undefined && { removed }),
+    ...(mimeType !== undefined && { mimeType }), ...(slices !== undefined && { slices }), ...(formAt !== undefined && { formAt }),
+  }];
+}
+
 /**
  * File-record lookup (GET /files) — the union across relays (ARCHITECTURE.md
  * §8.5). Records are returned UNVERIFIED; `foldFileRecords` verifies them.
@@ -582,7 +592,7 @@ export async function postHolderList(
  * double-counts, and no node knows a network total — present each as what one
  * archive can see.
  *
- * Never throws: an unreachable relay is just absent from the union. `answered`
+ * Never throws: a relay that is unreachable, or answers with anything but a list, is just absent from the union. `answered`
  * counts the bases that DID answer, so a caller can tell "no records" from "no
  * archive reachable" — an empty result alone cannot (a full withdrawal check
  * once recorded itself complete with every relay down).
@@ -612,7 +622,9 @@ export async function fetchFileRecords(
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`files ${res.status}`);
-      return (await res.json()) as { records?: FileRecord[]; total?: number; lists?: unknown };
+      const said = (await res.json()) as { records?: unknown; total?: unknown; lists?: unknown } | null;
+      if (!Array.isArray(said?.records)) throw new Error('files: no list');
+      return { ...said, records: (said.records as unknown[]).slice(0, FILE_QUERY_LIMIT_MAX + MAX_LISTS_PER_ANSWER).flatMap(knownFields) };
     }),
   );
 
@@ -634,10 +646,9 @@ export async function fetchFileRecords(
     onBaseResult?.(bases[i]!, r.status === 'fulfilled');
     if (r.status !== 'fulfilled') continue;
     answered++;
-    if (typeof r.value?.total === 'number') archiveTotals.push(r.value.total);
-    if (query.holders && Array.isArray(r.value?.lists)) lists.push(...r.value.lists.slice(0, MAX_LISTS_PER_ANSWER));
-    for (const rec of r.value?.records ?? []) {
-      if (!rec || typeof rec.cid !== 'string') continue;
+    if (typeof r.value.total === 'number') archiveTotals.push(r.value.total);
+    if (query.holders && Array.isArray(r.value.lists)) lists.push(...r.value.lists.slice(0, MAX_LISTS_PER_ANSWER));
+    for (const rec of r.value.records) {
       const key = JSON.stringify(rec);   // all of it: a relay may send the genuine row with one field changed, which fails its check later
       if (seen.has(key)) continue;   // the same row from several archives
       seen.add(key);

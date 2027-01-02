@@ -42,7 +42,7 @@ export interface PublishedFile extends OwnFile {
   sentTo: number;
   /** True if the account had this very file already: the same bytes, name, type and visibility are the same file. */
   again: boolean;
-  /** Why it could not be sent to all it should; it is stored here and goes out later. Of a replacement also why the old version may still be there; removing that one again is safe. */
+  /** Why it could not be sent to all it should; it is stored here and goes out later. Of a replacement also why the old version may still be there; removing that one again is safe, and NOT_FOUND then says that it is gone. */
   warning?: string;
 }
 
@@ -94,7 +94,7 @@ export class Files {
 
   /** Deletes it here and asks its holders and the relays to: signed, and not to be taken back. */
   async remove(cid: string, owner?: string): Promise<void> {
-    const pub = this.ownerOf(cid, owner), keys = keysOf(this.node, pub);
+    const pub = this.ownerOf(cid, owner ?? this.node.storage.ownerOfUnwritten(cid)), keys = keysOf(this.node, pub);
     await this.node.deleteContent([cid, ...await this.blocksOf(cid, keys)], pub, keys);
   }
 

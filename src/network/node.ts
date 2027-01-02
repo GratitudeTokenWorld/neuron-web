@@ -1150,20 +1150,24 @@ export class NeuronNode extends EventEmitter {
   /**
    * Delete content locally, stop tracking it, and broadcast a signed delete
    * request to its holders (StorageManager.publishDelete). Done once it is written down and told: bytes the disk does not let go now go at the next sync.
+   * Rejects if it cannot be written down: holders and relays are told and the bytes are gone all the same, and it is tried again
+   * while the node runs. If it never succeeds, the file is listed again after a restart, until a relay's answer or a second deletion takes it off.
    */
   async deleteContent(cids: string[], ownerPub: string, keys: KeyPair): Promise<void> {
     if (!cids[0]) return;
     const at = this.storage.deletionTime(cids[0]);
     cids = this.storage.publishDelete(cids, ownerPub, keys, at);
     // Told to the relays here, not by the caller: a holder that was off learns it nowhere else.
-    await this.storage.removeFileAnnouncement(cids[0]!, ownerPub, keys, at);
-    // Last: a file is never listed without its bytes.
+    const written = this.storage.removeFileAnnouncement(cids[0]!, ownerPub, keys, at).catch(() => {});   // asked about below
+    // Before anything is waited for: a stop leaves no bytes that are on no list.
     const cleared = this.storage.stillToClear(cids[0]!, ownerPub, cids.slice(1));
+    await written;
     let all = true;
     for (const cid of cids) {
       try { await this.store.deleteBlock(cid); } catch (e) { all = false; console.warn(`[Node] ${cid.slice(0, 16)}… is not gone from this disk, tried again at the next sync:`, e); }
     }
     if (all) cleared();
+    await this.storage.writeWithdrawal(cids[0]!);   // a full disk has room for it only now
   }
 
   // ── Community relay registry ──────────────────────────────────────────────

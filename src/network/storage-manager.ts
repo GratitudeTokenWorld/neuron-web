@@ -2375,7 +2375,7 @@ export class StorageManager extends EventEmitter {
   private forgetOwnedCid(cid: string, owner: string, at: number): void {
     this.untrack(cid);
     if (!this.localKeys.has(owner)) return;
-    void this.files.forget(cid, owner, at);
+    this.files.forget(cid, owner, at).catch(e => console.warn(`[StorageManager] The withdrawal of ${cid.slice(0, 16)}… is not written down yet:`, e));
     this.emit('file:index-updated');
   }
 
@@ -2810,14 +2810,20 @@ export class StorageManager extends EventEmitter {
 
   /** `at`: the time of the delete request sent with it. */
   async removeFileAnnouncement(cid: string, ownerPub: string, keys: KeyPair, at = this.deletionTime(cid)): Promise<void> {
-    await this.withdrawRecord(cid, ownerPub, keys, at);
+    const written = this.withdrawRecord(cid, ownerPub, keys, at);
     this.commits.schedule(ownerPub);
+    await written;
   }
 
-  /** Writes the withdrawal down and tells the archives. No storage commit: for a deletion made elsewhere that device writes it, and two would fork the chain. */
+  /** Writes down a withdrawal the disk did not take at first; rejects if it still does not. */
+  writeWithdrawal(cid: string): Promise<void> { return this.files.writeDown(cid); }
+  /** Whose file it was, if it is deleted and that is not written down: it may be deleted again. */
+  ownerOfUnwritten(cid: string): string | undefined { return this.files.unwrittenOf(cid); }
+
+  /** Writes the withdrawal down and tells the archives, at once and whatever the disk does; rejects if it is not written. No storage commit: for a deletion made elsewhere that device writes it, and two would fork the chain. */
   private async withdrawRecord(cid: string, ownerPub: string, keys: KeyPair, at: number): Promise<void> {
     const tombstone = withdrawalRecord(cid, ownerPub, at, keys);
-    await this.files.forget(cid, ownerPub, at, true);
+    const written = this.files.forget(cid, ownerPub, at, true);
     this.untrack(cid);
     this.observed.forgetCid(cid);
     this.net.publishFileAnnouncement(tombstone);
@@ -2826,6 +2832,7 @@ export class StorageManager extends EventEmitter {
     // the tombstone keeps serving withdrawn content.
     void this.files.confirm(cid, ownerPub, at, () => this.net.publishFileAnnouncement(tombstone));
     this.broadcastStorageStats(ownerPub, keys).catch(() => {});
+    await written;
   }
 
   /** Return known provider smoke addresses for a specific CID, for targeted retrieval. */

@@ -38,6 +38,7 @@ import { fileAnnouncePayload, fileRemovePayload, selectFileRecords, type FileQue
 import { holderListPayload } from '../../engine/content/holder-list';
 import { presencePayload } from '../../engine/content/presence';
 import { NeuronNode } from '../node';
+import { Files } from '../../app/files';
 
 let alice: KeyPair, mallory: KeyPair, alicePub: string, malloryPub: string;
 beforeAll(async () => {
@@ -109,6 +110,64 @@ describe('owner\'s node: what a deletion leaves written down', () => {
     expect([listed, here(), n.storage.getFileIndex().has('m1'), n.storage.partsOf('m1')]).toEqual([['m1 3'], ['m1'], false, ['c', 'd']]);
     await n.syncOwnFiles();
     expect([here(), n.storage.partsOf('m1')]).toEqual([[], undefined]);
+  });
+
+  /** A disk that takes the record of a deletion only while `takes()`. */
+  function fullDisk(takes: (here: number) => boolean) {
+    const { n, files } = node(['m1', 'c']), disk = new Map<string, Record<string, unknown>>(), posted: Array<Record<string, unknown>> = [];
+    n.localKeys.set(alicePub, alice);
+    const live = { cid: 'm1', sizeBytes: 1, timestamp: 1_000, uploaderPub: alicePub };
+    disk.set('m1', live);
+    n.storage.getFileIndex().set('m1', live);
+    const inner = n.storage as unknown as { track(cid: string, e: unknown): void; net: Record<string, unknown>; files: { reannounce(): Promise<void> }; commits: { schedule(p: string): void } };
+    inner.track('m1', { ownerPub: alicePub, confirmedProviders: new Set(), additionalCids: ['c'], lastDistributed: 0 });
+    Object.assign(inner.net, {
+      isRunning: () => true, loadFileIndex: async () => [...disk.values()],
+      publishFileAnnouncement: (r: Record<string, unknown>) => { posted.push(r); },
+      saveFileIndexRecord: async (r: { cid: string }) => { if (!takes(files.size)) throw new Error('QuotaExceededError'); disk.set(r.cid, r); },
+    });
+    const schedule = vi.spyOn(inner.commits, 'schedule').mockImplementation(() => {});
+    return { n, files, disk, posted, schedule, api: new Files(n), reannounce: () => inner.files.reannounce(), at: () => n.storage.getFileIndex().has('m1') };
+  }
+
+  it('a disk too full to take the record takes it once the bytes are gone: the deletion is done', async () => {
+    const d = fullDisk(here => here === 0);
+    await d.api.remove('m1');
+    expect([d.files.size, d.disk.get('m1')?.removed, d.at(), d.n.storage.partsOf('m1'), d.posted.map(r => r.removed)]).toEqual([0, true, false, undefined, [true]]);
+  });
+
+  it('a disk that never takes it: the bytes go, the relays hear it, the fee follows, and the file can be deleted again', async () => {
+    let takes = false;
+    const d = fullDisk(() => takes);
+    await expect(d.api.remove('m1')).rejects.toThrow('Quota');
+    expect([d.files.size, d.at(), d.posted.map(r => r.removed), d.schedule.mock.calls]).toEqual([0, false, [true], [[alicePub]]]);
+    await d.reannounce();                                              // the disk still says that it is there
+    expect(d.posted.filter(r => !r.removed)).toEqual([]);
+    await expect(d.api.remove('m1')).rejects.toThrow('Quota');         // and not that it is none of this account's
+    takes = true;
+    await d.api.remove('m1');
+    expect(d.disk.get('m1')).toMatchObject({ removed: true, untold: true });
+    await expect(d.api.remove('m1')).rejects.toThrow('not one of this account');
+  });
+
+  it('or it is written down with the next announcements, unless the file was published again', async () => {
+    for (const again of [false, true]) {
+      let takes = false;
+      const d = fullDisk(() => takes);
+      await expect(d.api.remove('m1')).rejects.toThrow('Quota');
+      takes = true;
+      if (again) await d.n.storage.announceFile('m1', 1, 'a/b', alicePub, alice);
+      await d.reannounce();
+      expect([d.disk.get('m1')?.removed, d.at()]).toEqual(again ? [undefined, true] : [true, false]);
+    }
+  });
+
+  it('an app closed while the record is being written finds the rest of its work at the next start', async () => {
+    const d = fullDisk(() => true), listed: string[] = [];
+    Object.assign((d.n.storage as unknown as { net: object }).net, { saveFileIndexRecord: () => new Promise(() => {}), saveTrackedCid: (t: { cid: string }) => { listed.push(t.cid); } });
+    void d.n.deleteContent(['m1', 'c'], alicePub, alice);
+    await new Promise(r => setTimeout(r));
+    expect([listed, d.posted.length, d.files.size]).toEqual([['m1'], 1, 2]);
   });
 
   it('a part stored here within the hour may be in a file just being published: it goes at a later sync, not never', async () => {
