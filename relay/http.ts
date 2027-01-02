@@ -9,6 +9,7 @@ import { handleCheckpoint, handleOutcome, handleRecall, relayCheckpointPolicy } 
 import { handleSubCut } from './sub-cuts.js';
 import { createServer } from 'http';
 import type { IncomingMessage, Server, ServerResponse } from 'http';
+import type { Socket } from 'net';
 import { promises as fs } from 'fs';
 import { LISTEN, PORT, PUBLIC_HOST, RELOAD_LOG_FILE, RELOAD_LOG_MAX_BYTES, RELOAD_LOG_MAX_LINE, TLS_HOST } from './config.js';
 import { tlsRelayAddr } from '../src/network/account-resolver.js';
@@ -114,8 +115,9 @@ function handleLogReload(req: IncomingMessage, res: ServerResponse) {
 const POSTED_ACROSS = ['/recovery-share', '/keyblob', '/presence', '/calibration', '/own-'], POSTED_EXACTLY = new Set(['/holders', '/check-result', '/lines', '/shelf', '/checkpoint', '/recall', '/sub-cut', '/vote', '/link', '/label']);
 const isPostedAcross = (url: string): boolean => POSTED_EXACTLY.has(url) || POSTED_ACROSS.some(p => url.startsWith(p));
 
-export function createRelayHttpServer(ctx: RelayHttpContext) {
-  return createServer(async (req, res) => {
+/** `server`: one that already holds the port (server.ts takes it before it opens a store). */
+export function createRelayHttpServer(ctx: RelayHttpContext, server: Server = createServer()): Server {
+  return server.on('request', async (req: IncomingMessage, res: ServerResponse) => {
     // CORS preflight for the JSON-POST endpoints; the judge's are its own. GET endpoints stay preflight-free by using query params only.
     if (isPostedAcross(req.url ?? '')) {
       res.setHeader('Access-Control-Allow-Origin', '*');
@@ -184,6 +186,11 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
   });
 }
 
+const hangUp = (socket: Socket) => { socket.destroy(); };
+/** Keeps the port and answers nobody: a caller sees a closed connection, as if no relay ran, never an answer from half-read stores. */
+export function shutDoor(server: Server): void { server.on('connection', hangUp); server.closeIdleConnections(); }
+export function openDoor(server: Server): void { server.off('connection', hangUp); }
+
 /**
  * Bind the HTTP API, and make a bind failure FATAL and loud.
  *
@@ -202,6 +209,8 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
  * may have gone by then); a persistent conflict shows as a climbing restart
  * count in `pm2 jlist`, and after `max_restarts` starts that die inside
  * `min_uptime`, as status `errored` in `pm2 list` — visible, not silent.
+ * It is bound before any store is opened, so a second relay on this PORT ends
+ * here without having read or written a file of the first.
  * Without the handler the 'error' event was unhandled and the process died
  * with a bare stack trace.
  */

@@ -5,8 +5,8 @@
  * custodian; archive (engine blocks, account/file records, key blobs) behind the
  * verified archive queries. docs/SUPERNODE.md.
  *
- * This file only WIRES the relay together: load state, start the timers, start
- * HTTP then libp2p. Each concern lives in its own relay/ module, and each piece
+ * This file only WIRES the relay together: take the HTTP port, load state, start
+ * the timers, answer on HTTP, then start libp2p. Each concern lives in its own relay/ module, and each piece
  * of mutable state has exactly one owner module:
  *
  *   config.ts          every env var and shared constant
@@ -42,6 +42,7 @@
  */
 
 import { promises as fs } from 'fs';
+import { createServer } from 'http';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { applyGossipsubCompat } from '../src/network/gossipsub-compat.js';
 import { ARCHIVE_ENABLED, DATA_DIR, JUDGE_ENABLED, JUDGE_QUEUE_MAX, JUDGE_WORKERS, PEER_RELAYS, PORT } from './config.js';
@@ -68,7 +69,7 @@ import { loadHolderLists, saveHolderLists, sweepHolderLists } from './holder-lis
 import { IP_LOG_SWEEP_MS, sweepIpLogs } from './rate-limit.js';
 import { onHeard, onPresenceOpenMissing, sweepPresence } from './presence.js';
 import { sweepProbeResults } from './calibration.js';
-import { createRelayHttpServer, listenOrExit } from './http.js';
+import { createRelayHttpServer, listenOrExit, openDoor, shutDoor } from './http.js';
 import { loadSendOutcomes, reconcileTentative, saveSendOutcomes } from './send-outcomes.js';
 import { loadSubCuts, saveSubCuts } from './sub-cuts.js';
 import { loadUnseen, saveUnseen, sweepUnseen } from './unseen-locks.js';
@@ -94,8 +95,8 @@ import { startP2P } from './p2p.js';
 applyGossipsubCompat();
 
 /**
- * Every background timer the stores need, started before main() — in the order
- * the pre-split module registered them at import.
+ * Every background timer the stores need, started once they are loaded: a save
+ * must not write a store that is still being read.
  */
 function startTimers() {
   // Flush periodically rather than on every block (archival is append-heavy).
@@ -123,6 +124,12 @@ let serving = false;
 // ── Start relay ───────────────────────────────────────────────────────────────
 
 async function main() {
+  // Every store has one writer. The port is what the system lets one process hold, and frees when it dies: taken before
+  // any file is touched, and kept until the process ends. A bind failure is fatal (http.ts → listenOrExit).
+  const httpServer = createServer();
+  shutDoor(httpServer);
+  await new Promise<void>(taken => listenOrExit(httpServer, PORT + 2, taken));
+  console.log(`[Relay] Port ${PORT + 2} is ours: reading the stores`);
   await fs.mkdir(DATA_DIR, { recursive: true });
   const privKey = await loadOrCreatePrivKey();
   const peerId = peerIdFromPrivateKey(privKey);
@@ -154,6 +161,7 @@ async function main() {
   // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
   if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUnseen(); await loadUbiPot(); await loadAttendance(); await loadPresenceHistory(); await loadGives(); setLogKey(attester); await loadOpenLog(); await loadVotes(); await loadLabels(); await loadDayChecks(); await loadDayPay(); await loadOwnChecks(); }
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); await loadHolderLists(); }
+  startTimers();
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
   if (ARCHIVE_ENABLED) retireExpiredTombstones();
@@ -208,14 +216,14 @@ async function main() {
   // relayAddrs is populated after libp2p starts; empty until then (relay-info returns [] multiaddrs)
   let relayAddrs: string[] = [];
 
-  // ── HTTP server (started BEFORE libp2p so face-verify works even if libp2p's ports conflict) ──
-  const httpServer = createRelayHttpServer({
+  // ── HTTP API (answers BEFORE libp2p so face-verify works even if libp2p's ports conflict) ──
+  createRelayHttpServer({
     peerId: peerId.toString(),
     signingPubKeyStr: signingKey.pubKeyStr,
     attester,
     relayAddrs: () => relayAddrs,
     judge,
-  });
+  }, httpServer);
   attachSmokeHub(httpServer, judge.handleUpgrade);
   // Give back a face slot whose attempt provably never became an account (face-slots.ts).
   const askHeld = peerHeldAsker(PEER_RELAYS.map(peerRelayHttpBase).filter((b): b is string => !!b));
@@ -239,8 +247,8 @@ async function main() {
       await saveSendOutcomes();
     })().catch((e) => console.error('[Outcome] reconcile sweep failed:', e));
   }, 5 * 60_000).unref?.();
-  // A bind failure here is fatal and logged (http.ts → listenOrExit explains why).
-  listenOrExit(httpServer, PORT + 2, () => console.log(`[Relay] HTTP/face-verify server listening on port ${PORT + 2}`));
+  openDoor(httpServer);
+  console.log(`[Relay] HTTP/face-verify server listening on port ${PORT + 2}`);
   serving = true;
 
   // ── Start libp2p node ────────────────────────────────────────────────────────
@@ -253,7 +261,7 @@ async function main() {
   // ── Graceful shutdown ─────────────────────────────────────────────────────
 
   const shutdown = async () => {
-    httpServer.close();
+    shutDoor(httpServer);   // not closed: the port stays ours while the stores are written
     await saveAttendance().catch(() => {});
     await savePresenceHistory().catch(() => {});
     await saveGives().catch(() => {});
@@ -271,10 +279,9 @@ async function main() {
   process.on('SIGTERM', shutdown);
 }
 
-startTimers();
 main().catch(err => {
   if (serving) { console.error('[Relay] Unhandled error in main():', err); return; }
-  // The timers would keep a relay that serves nobody "online" in pm2.
+  // The held port would keep a relay that serves nobody "online" in pm2.
   console.error(`[Relay] FATAL: not started: ${(err as Error)?.message ?? err}`, err);
   process.exit(1);
 });

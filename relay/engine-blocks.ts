@@ -234,11 +234,13 @@ export async function loadEngineBlocks() {
     await d.log.read(body => { for (const b of decodeRecords(body)) blocks.push(b); });
     read.push([network, d, blocks]);
   }
-  let refused = 0;
+  let refused = 0, seen = 0;
   for (const [network, d, blocks] of read) {
     d.unsaved = []; d.wiped = false;   // what the disk holds is what there is
     const open = admissionPolicy(network), policy = checkpointPolicyFrom(open);
     for (const bytes of blocks) {
+      // The port is held meanwhile: whoever calls is hung up on now, not left waiting until the last block is verified.
+      if (++seen % 64 === 0) await new Promise(next => setImmediate(next));
       let block: Block | undefined;
       try { block = decodeBlock(bytes); } catch { /* said below */ }
       if (!block || !verifyBlock(block) || !wellFormedForArchive(block)) {

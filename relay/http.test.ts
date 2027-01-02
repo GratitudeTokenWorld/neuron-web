@@ -4,7 +4,7 @@ import { createServer } from 'http';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import { readFileSync } from 'node:fs';
-import { createRelayHttpServer, listenOrExit } from './http.js';
+import { createRelayHttpServer, listenOrExit, openDoor, shutDoor } from './http.js';
 
 const servers: Server[] = [];
 const make = () => { const s = createServer(); servers.push(s); return s; };
@@ -38,6 +38,25 @@ describe('listenOrExit — an HTTP bind failure is fatal and says why', () => {
     await new Promise<void>(r => listenOrExit(s, 0, r, exit));
     expect(s.listening).toBe(true);
     expect(exit).not.toHaveBeenCalled();
+  });
+});
+
+describe('the port is held while nobody is answered (before the stores are read, and while they are written at the end)', () => {
+  it('hangs up when shut, answers when open, hangs up again, and no second relay gets the port meanwhile', async () => {
+    const s = make();
+    shutDoor(s);
+    await new Promise<void>(r => listenOrExit(s, 0, r, () => {}));
+    const port = (s.address() as AddressInfo).port;
+    const ask = () => fetch(`http://127.0.0.1:${port}/nothing`).then(async r => { await r.arrayBuffer(); return r.status; }, () => 'hung up');
+    expect(await ask()).toBe('hung up');
+    createRelayHttpServer({} as Parameters<typeof createRelayHttpServer>[0], s);
+    expect(await ask()).toBe('hung up');
+    openDoor(s);
+    expect(await ask()).toBe(404);
+    shutDoor(s);   // also ends the connection `fetch` keeps for its next request
+    expect(await ask()).toBe('hung up');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await new Promise(r => listenOrExit(make(), port, () => r('took it'), r))).toBe(1);
   });
 });
 

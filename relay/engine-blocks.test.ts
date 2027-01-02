@@ -233,6 +233,21 @@ describe('archiveEngineBlock', () => {
     await fsp.rm(FILE);
   });
 
+  it('a long load lets the process do other things between blocks: the port is held, and its callers must be hung up on', async () => {
+    const c = chain(Array.from({ length: 150 }, () => '02' + '11'.repeat(32)));
+    await fileOf(c.blocks.map(bin));
+    clearEngineBlocks();
+    const seen = new Set<number>();
+    let loading = true;
+    const look = () => { seen.add(engineBlockStore.size); if (loading) setImmediate(look); };
+    look();
+    await loadEngineBlocks();
+    loading = false;
+    expect(engineBlockStore.size).toBe(151);
+    expect([...seen].filter(n => n > 0 && n < 151).length).toBeGreaterThanOrEqual(2);
+    await fsp.rm(FILE);
+  });
+
   it('a foreign file stops the start, and no save writes over it (S61)', async () => {
     const file = JSON.stringify([{ blockHex: '00' }]);
     await fsp.writeFile(FILE, file);
