@@ -18,7 +18,7 @@ import { engineAccountId } from '../../ledger/key-bridge';
 import { holderListPayload, partsHash, type HolderList } from '../../engine/content/holder-list';
 import { signStorageMsg } from '../storage-signing';
 import { PeerBusy } from '../smoke-store';
-import { localShelfWord, shelfAnswerer, shelfPayload, type ShelfQuestion } from '../smoke/shelf';
+import { GONE, localShelfWord, shelfAnswerer, shelfPayload, type ShelfQuestion } from '../smoke/shelf';
 import { claimOf, withList, type ClaimSet } from './claims';
 import { mayAskShelf } from './shelf-gate';
 import { callPayload, callAgainMs, MISSING_NAMED, stillCounted, Watch, type RelayWord } from './watch';
@@ -362,6 +362,39 @@ describe('the owner is gone', () => {
     for (let i = 0; i < 14; i++) { await w.hour(); for (let k = 0; k < 3; k++) w.restart(k); }
     expect(w.copies()).toBeGreaterThan(3);
   });
+});
+
+describe('with many files', () => {
+  /** One device and two thousand files of ten people each, nobody in two of them: a pass over all takes ninety rounds. */
+  async function hoursUntilCalled(dead: (file: number) => boolean, rounds: number) {
+    const N_FILES = 2_000, me = 'me', called = new Map<string, number>(), claims = new Map<string, ClaimSet>(), off = new Set<string>();
+    for (let f = 0; f < N_FILES; f++) {
+      const holders = [me, ...Array.from({ length: 9 }, (_, i) => `h${f}-${i}`)], list = { cid: `f${f}`, owner: `o${f}`, timestamp: T0 - 2 * DAY, holders, standIns: [`s${f}`], parts: partsHash([]), signature: '' } as HolderList;
+      claims.set(list.cid, { claims: [{ uploaderPub: list.owner, publishedAt: 0, list }] });
+      if (dead(f)) off.add(`h${f}-0`);
+    }
+    const store = {
+      isStarted: () => true, listCached: async () => [...claims.keys()], readClaims: async (c: string) => claims.get(c)!, partsOf: async () => [], localShelfWord: async (_: string, b: string) => `word ${b}`,
+      getBlock: async () => new Uint8Array(1), verifyBlockIntegrity: async () => true,
+      askShelf: async (addr: string, q: ShelfQuestion) => { if (off.has(addr)) throw new Error('timeout'); return q.blocks.map(b => (addr.startsWith('s') ? GONE : `word ${b}`)); },
+    };
+    const watch = new Watch({
+      store: store as never, addrOf: p => p, findAddresses: async () => {}, sign: q => ({ ...q, sig: '' }), relayWord: async () => ({}), drawSlices: async () => [], me: () => me, memory: { get: () => null, set: () => {} },
+      withdrawn: async () => {}, keepList: async () => {}, showList: () => {}, call: (_, c) => { if (!called.has(c.list.cid)) called.set(c.list.cid, (Date.now() - T0) / HOUR); },
+    });
+    for (let i = 0; i < rounds; i++) { await watch.round(); vi.setSystemTime(Date.now() + HOUR); }
+    return { called, due: (watch as unknown as { due: Map<string, number> }).due.size };
+  }
+
+  it('one that went silent is asked again in the next rounds, and made up for three days after it was first missed', async () => {
+    const { called, due } = await hoursUntilCalled(f => f % 200 === 0, 90 + 72 + 4);
+    expect([called.size, due]).toEqual([10, 0]);
+  }, 60_000);
+
+  it('when half of them are off, the other files still get their turn', async () => {
+    const { called } = await hoursUntilCalled(f => f % 2 === 0, 30);
+    expect(called.size).toBe(0);                                              // an outage
+  }, 60_000);
 });
 
 describe('a deletion looks like a loss', () => {

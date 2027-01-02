@@ -323,10 +323,10 @@ Tested between 56 whole devices and two relays' own code
 (`slices-devices.test.ts`, `relay/day-pay-devices.test.ts`), not in a browser.
 
 
-**Still wrong while the switch is off**, to be done before it goes on:
+**Known costs and limits** (the defects found while the switch was off are fixed):
 
-- Each stand-in reads a whole file for a tenth of it. One that made ten slices and passed nine on would cost the network a fifth (DERIVED). Only while an owner is away.
-- A holder asks 200 devices in an hour. With many files at many people it comes to each file about every ten days (DERIVED, 10 GB of files of 100 MB), and who only falls silent is noticed after three questions: a month. Who says "not here" counts at once.
+- Each stand-in reads a whole file for a tenth of it. That is what making a lost copy costs too, and only while an owner is away. One that made ten slices and passed nine on would cost the network a fifth (DERIVED): worth building when it shows.
+- A holder asks 200 devices in an hour. With many files at many people it comes to each file about every ten days (DERIVED, 10 GB of files of 100 MB), each. Who says "not here" counts at once; a file with somebody silent is asked about again in the next rounds, half of a round at most, and once more when the silence counts, after three days at the longest (`watch.ts` → `lookAgain`).
 - Going back to copies when the network is full: the relays then take no more lines than what was paid for when it filled up, which is the room of five copies. So half of the ten have no line and go first when room is needed. Nothing is lost by that alone, for five copies are made good again, but the file rests on fewer than ten.
 - Who stays within the free 10 GB with nearly 2 GB of files in slices is over it when they go back to copies. The file is finished (`isChanging`), and then only the oldest gigabyte is looked after unless the balance pays.
 

@@ -103,15 +103,17 @@ export const wantedOf = (list: HolderList): { enough: number; few: number } => (
 /** A run of unanswered questions. */
 export interface Silence { since: number; misses: number; last: number }
 
+const MISSES = 3;
+const waitOf = (right: number, sliced: boolean): number => STORAGE_EPOCH_MS * (right >= (sliced ? 35 : 8) ? 3 : right >= (sliced ? 25 : 6) ? 1 : 0.5);
+
 /**
  * The copies that still count. Who says "not here" is gone at once. Who is silent counts for as long as the others leave time
  * to wait: three days when eight or more answer, a day with six or seven, half a day with fewer, and three questions at least.
  * In an outage nobody's silence means a loss, unless five or fewer are left. Of slices, of which ten make the file: 35, 25 and 20 in place of eight, six and five. ASSUMED.
  */
 export function stillCounted(right: number, silent: ReadonlyArray<Silence | undefined>, now: number, outage: boolean, sliced = false): number {
-  const [many, some, few] = sliced ? [35, 25, FEW_SLICES] : [8, 6, 5];
-  const wait = STORAGE_EPOCH_MS * (right >= many ? 3 : right >= some ? 1 : 0.5);
-  return right + silent.filter(s => !s || (outage && right > few) || s.misses < 3 || now - s.since < wait).length;
+  const wait = waitOf(right, sliced);
+  return right + silent.filter(s => !s || (outage && right > (sliced ? FEW_SLICES : 5)) || s.misses < MISSES || now - s.since < wait).length;
 }
 
 // ── The call ────────────────────────────────────────────────────────────────
@@ -183,6 +185,8 @@ export class Watch {
   private readonly asked = new Map<string, number>();
   /** By device, one that answers nothing; by `root device`, one that answers for other files and not for this one. */
   private readonly silences = new Map<string, Silence>();
+  /** Files with a holder that fell silent → when to look again: each round until it is known to be silent, then once when it stops counting. With many files their own turn comes after weeks. */
+  private readonly due = new Map<string, number>();
   private running = false;
 
   constructor(private readonly deps: WatchDeps) {
@@ -200,7 +204,7 @@ export class Watch {
   /** A list for this file is now held here. */
   noteFile(cid: string): void { if (this.files && !this.files.has(cid)) this.files.set(cid, 0); }
 
-  clear(): void { for (const m of [this.took, this.called, this.coming, this.asked, this.silences]) m.clear(); this.files = undefined; }
+  clear(): void { for (const m of [this.took, this.called, this.coming, this.asked, this.silences, this.due]) m.clear(); this.files = undefined; }
 
   /** Returns how many stand-ins it called. */
   async round(now = Date.now()): Promise<number> {
@@ -229,6 +233,7 @@ export class Watch {
 
       judged = await this.judge(judged, answered, w => w.list.holders, me);
       for (const w of judged) for (const pub of w.list.holders) this.noteWord(w, pub, answered, now);
+      for (const w of judged) this.lookAgain(w, now);
       let short = judged.filter(w => this.count(w, now, outage) < wantedOf(w.list).enough);
       if (short.length > 0) {
         const { answers: more } = await this.ask(me, nonce, short, w => w.list.standIns);
@@ -268,8 +273,12 @@ export class Watch {
     }
     const out: Watched[] = [], devices = new Set<string>();
     const order = [...this.files].map(([cid, at]) => ({ cid, at, r: random() })).sort((a, b) => a.at - b.at || a.r - b.r);
-    for (const { cid } of order.slice(0, WATCH_LOOKUPS)) {
+    // At most half of a round goes to those with somebody silent, or an outage would leave no time for the rest.
+    const again = new Set([...this.due].filter(([, at]) => at <= now).sort((a, b) => a[1] - b[1]).map(([cid]) => cid));
+    for (const cid of [...again, ...order.slice(0, WATCH_LOOKUPS).map(f => f.cid).filter(c => !again.has(c))]) {
       if (devices.size >= WATCH_DEVICES) break;
+      if (again.has(cid) && devices.size >= WATCH_DEVICES / 2) continue;
+      this.due.delete(cid);
       const set = await store.readClaims(cid).catch(() => undefined);
       if (set === undefined) continue;                                   // the disk did not answer: next time
       const lists = set?.claims.flatMap(c => (c.list ? [{ list: c.list, publishedAt: c.publishedAt }] : [])) ?? [];
@@ -280,7 +289,7 @@ export class Watch {
         // Its own times count as signs of life only when they can be true.
         const seen = Math.max(...[this.asked.get(list.owner) ?? 0, publishedAt, list.timestamp].filter(t => t <= now));
         if (now - seen < awayMs()) continue;
-        if (list.slices && random() * SLICE_ROUNDS >= 1) continue;
+        if (list.slices && !again.has(cid) && random() * SLICE_ROUNDS >= 1) continue;
         const parts = await this.partsHeldFor(list), slices = list.slices && await this.slicesOf(list, me);
         if (!parts || (list.slices && !slices)) continue;                                            // not all of it is here: nothing to pass on
         out.push({ cid, list, parts, blocks: shelfBlocks(cid, parts, random), truth: new Map(), right: new Set([me]), silent: new Set(), wrong: new Set(), coming: new Set(), ...(slices ? { slices } : {}) });
@@ -360,6 +369,12 @@ export class Watch {
   private count(w: Watched, now: number, outage: boolean): number {
     const right = Math.min(w.right.size, w.slices?.atMost ?? Infinity), coming = right > wantedOf(w.list).few ? w.coming.size : 0;   // with so few left, one copy too many is better than one late
     return stillCounted(right, [...w.silent].map(p => this.silenceOf(w, p)), now, outage, !!w.slices) + coming;
+  }
+
+  private lookAgain(w: Watched, now: number): void {
+    const wait = waitOf(w.right.size, !!w.slices);
+    const at = [...w.silent].flatMap(p => { const s = this.silenceOf(w, p), until = s && (s.misses < MISSES ? now : s.since + wait); return until !== undefined && until >= now ? [until] : []; });
+    if (at.length > 0) this.due.set(w.cid, Math.min(...at));
   }
 
   private waitFor(key: string, now: number): boolean {
