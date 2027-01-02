@@ -139,7 +139,10 @@ describe('replaceFile and removeFile', () => {
     ] as const) {
       const old = await api.publishFile(bytes(900, step.length), { owner, mimeType: 'a/b' }), known = new Set(sm.getFileIndex().keys());
       const spy = stop();
-      await expect(api.replaceFile(old.cid, bytes(800, step.length)), step).rejects.toThrow('stopped');
+      const replaced = api.replaceFile(old.cid, bytes(800, step.length));
+      // Once the new one is out and recorded it is not said to have failed: the caller would publish it again.
+      if (step === 'deleting the old one') expect((await replaced).warning).toMatch(/old version.*stopped/);
+      else await expect(replaced, step).rejects.toThrow('stopped');
       spy.mockRestore();
       expect(sm.getFileIndex().has(old.cid), step).toBe(true);
       for (const c of [old.cid, ...sm.partsOf(old.cid)!]) expect(await store.hasLocalBlock(c) || await holding([c]) > 0, step).toBe(true);

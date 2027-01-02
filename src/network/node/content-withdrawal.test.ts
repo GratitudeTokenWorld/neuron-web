@@ -16,6 +16,7 @@ vi.mock('../libp2p-network', async () => {
     recordRelaySeen() {}
     markRelayFailed() {}
     deleteTrackedCid() {}
+    saveTrackedCid() {}
     async deleteFileIndexRecord() {}
     async saveFileIndexRecord() {}
   }
@@ -88,12 +89,40 @@ describe('owner\'s node: what a deletion leaves written down', () => {
     inner.net.publishFileAnnouncement = r => { posted.push(r); };
     inner.net.saveFileIndexRecord = async r => { saved.push(r); bytes.push(files.has('/blocks/m1')); };
     const sent = vi.spyOn(n.storage as unknown as { deliver(kind: string, msg: { timestamp: number }, to: unknown): string[] }, 'deliver').mockReturnValue([]);
-    vi.spyOn(n.store, 'deleteBlock').mockRejectedValueOnce(new Error('stopped here'));
-    await expect(n.deleteContent(['m1', 'c'], alicePub, alice)).rejects.toThrow('stopped here');
+    await n.deleteContent(['m1', 'c'], alicePub, alice);
     const at = posted[0]!.upTo!;
     expect(saved).toEqual([{ cid: 'm1', uploaderPub: alicePub, sizeBytes: 0, timestamp: expect.any(Number), upTo: at, removed: true, untold: true }]);
     expect(posted[0]!.timestamp).toBeLessThanOrEqual(Date.now());
     expect([bytes, sent.mock.calls.map(c => c[1].timestamp), at > Date.now() + 50_000, n.storage.partsOf('m1')]).toEqual([[true], [at], true, undefined]);
+  });
+
+  it('bytes that do not go, for the disk fails or the app is closed, are cleared at the next sync: the deletion itself is done', async () => {
+    const { n, files } = node(['m1', 'c', 'd']), here = () => ['m1', 'c', 'd'].filter(c => files.has(`/blocks/${c}`));
+    n.localKeys.set(alicePub, alice);
+    const inner = n.storage as unknown as { net: { publishFileAnnouncement(r: never): void; saveTrackedCid(t: { cid: string }): void } }, listed: string[] = [];
+    inner.net.publishFileAnnouncement = () => {};
+    inner.net.saveTrackedCid = t => { listed.push(`${t.cid} ${here().length}`); };
+    n.storage.getFileIndex().set('m1', { cid: 'm1', sizeBytes: 1, timestamp: 1_000, uploaderPub: alicePub });
+    vi.spyOn(n.store, 'deleteBlock').mockRejectedValueOnce(new Error('EIO'));
+    await n.deleteContent(['m1', 'c', 'd'], alicePub, alice);
+    // Written down while all of it was still there; one block that fails holds up no other.
+    expect([listed, here(), n.storage.getFileIndex().has('m1'), n.storage.partsOf('m1')]).toEqual([['m1 3'], ['m1'], false, ['c', 'd']]);
+    await n.syncOwnFiles();
+    expect([here(), n.storage.partsOf('m1')]).toEqual([[], undefined]);
+  });
+
+  it('a part stored here within the hour may be in a file just being published: it goes at a later sync, not never', async () => {
+    const { n, files } = node(['m1', 'c']);
+    n.localKeys.set(alicePub, alice);
+    (n.storage as unknown as { net: { publishFileAnnouncement(r: never): void } }).net.publishFileAnnouncement = () => {};
+    const lately = vi.spyOn(n.store, 'storedLately').mockReturnValue(true);
+    vi.spyOn(n.store, 'deleteBlock').mockRejectedValueOnce(new Error('EIO')).mockRejectedValueOnce(new Error('EIO'));
+    await n.deleteContent(['m1', 'c'], alicePub, alice);
+    await n.syncOwnFiles();
+    expect([files.has('/blocks/m1'), files.has('/blocks/c')]).toEqual([false, true]);
+    lately.mockReturnValue(false);
+    await n.syncOwnFiles();
+    expect([files.has('/blocks/c'), n.storage.partsOf('m1')]).toEqual([false, undefined]);
   });
 });
 

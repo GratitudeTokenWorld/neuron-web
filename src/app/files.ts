@@ -42,7 +42,7 @@ export interface PublishedFile extends OwnFile {
   sentTo: number;
   /** True if the account had this very file already: the same bytes, name, type and visibility are the same file. */
   again: boolean;
-  /** Why it could not be sent to all it should; it is stored here and goes out later. */
+  /** Why it could not be sent to all it should; it is stored here and goes out later. Of a replacement also why the old version may still be there; removing that one again is safe. */
   warning?: string;
 }
 
@@ -85,7 +85,10 @@ export class Files {
     const before = [cid, ...await this.blocksOf(cid, keys, old)], sent = await this.node.distributeContent([fresh, ...parts], owner, keys);
     const file = await this.record(fresh, data.length, next, visibility, keys, sent);
     // Last, so that wherever this stops one of the two is whole and listed. What the new one lists too stays (StorageManager.notShared).
-    if (fresh !== cid) await this.node.deleteContent(before, owner, keys);
+    if (fresh !== cid) {
+      // The new one is out and recorded: a caller told that this failed would publish it again.
+      try { await this.node.deleteContent(before, owner, keys); } catch (e) { return { ...file, warning: [file.warning, `The old version may still be there: ${e instanceof Error ? e.message : String(e)}`].filter(Boolean).join(' ') }; }
+    }
     return file;
   }
 

@@ -7,6 +7,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { world, net, HOUR } from '../src/network/storage/test-world';
 import { OwnFiles } from '../src/network/storage/own-files';
 import { signStorageMsg, verifyStorageMsg } from '../src/network/storage-signing';
+import { decodeFileManifest, encodeFileManifest } from '../src/network/smoke/manifest-codec';
 import { claimOf } from '../src/network/storage/claims';
 import { sweepWithdrawn } from '../src/network/node/withdrawal-sweep';
 import { fileAnnouncePayload, ranksAt, selectFileRecords } from '../src/engine/content/file-index';
@@ -55,12 +56,55 @@ describe('a file deleted after the clock of its owner ran ahead', () => {
     });
     expect([await keeps(asked), await asked.store.hasLocalBlock(root)]).toEqual([undefined, false]);
 
-    const other = new OwnFiles({ net: { saveFileIndexRecord: async () => {} } as never, localKeys: new Map([[owner.pub, owner.app]]), emit: () => {}, broadcastStorageStats: async () => {} });
+    const other = new OwnFiles({ net: { saveFileIndexRecord: async () => {} } as never, localKeys: new Map([[owner.pub, owner.app]]), emit: () => {}, broadcastStorageStats: async () => {}, memory: { get: () => null, set: () => {} } });
     expect([other.adopt(announced), other.adopt(page[0] as never), other.adopt(announced), other.index.size, other.withdrawnAt(root)]).toEqual([true, true, false, 0, when]);
     // The lines of a lost device's files are mended two days after the last deletion, which was now.
     const mine = (owner.sm as unknown as { files: OwnFiles }).files;
     expect([mine.lastWithdrawal(), other.lastWithdrawal()]).toEqual([Date.now(), Date.now()]);
   }, 60_000);
+
+  it('the same content published again the next minute is taken in by everybody, kept when the old request is sent again, and deleted in its turn', async () => {
+    const w = await world(13), { owner, root } = w, parts = w.cids.slice(1);
+    const again = await owner.store.store(encodeFileManifest({ ...decodeFileManifest((await owner.store.getBlock(root))!), timestamp: 2 }));
+    const content = await Promise.all(parts.map(async c => (await owner.store.getBlock(c))!));
+    await w.publish();
+    const real = Date.now(), t = owner.inner.trackedCids.get(root)!;
+    vi.setSystemTime(real + AHEAD);
+    t.confirmedProviders.delete([...t.confirmedProviders][0]!);
+    t.lastDistributed = 0;
+    await owner.inner.retryUnconfirmedDistributions();
+    await vi.waitFor(() => expect(owner.sm.holderCounts(root).live).toBe(10), { timeout: 20_000 });
+    const claims = await Promise.all(w.others.map(d => d.store.getClaims(root))), asked = w.others[claims.findIndex(c => claimOf(c, owner.pub)?.publishedAt === real + AHEAD)];
+    expect(asked).toBeDefined();
+    vi.setSystemTime(real + 60_000);
+
+    const requests: Array<[string, unknown]> = [], send = owner.store.sendStorageMessage.bind(owner.store);
+    owner.store.sendStorageMessage = (to, kind, msg) => { if (kind === 'delete') requests.push([to, msg]); return send(to, kind, msg as never); };
+    const having = async (c: string) => (await Promise.all(w.others.map(d => d.store.hasLocalBlock(c)))).filter(Boolean).length;
+    const remove = async (cid: string) => {
+      const when = owner.sm.deletionTime(cid);
+      owner.sm.publishDelete([cid, ...parts], owner.pub, owner.app, when);
+      await owner.sm.removeFileAnnouncement(cid, owner.pub, owner.app, when);
+      await vi.waitFor(async () => { for (const c of [cid, ...parts]) expect(await having(c)).toBe(0); }, { timeout: 20_000 });
+      return when;
+    };
+    expect(await remove(root)).toBeGreaterThan(real + AHEAD);
+
+    vi.setSystemTime(real + 2 * 60_000);
+    for (const b of content) await owner.store.store(b);
+    await owner.sm.distributeContent(again, owner.pub, owner.app, parts);
+    await vi.waitFor(() => expect(owner.sm.holderCounts(again).live).toBe(10), { timeout: 20_000 });
+
+    // Whoever got the old request keeps it. Also to one that never heard it, or has started anew since.
+    const old = requests[0]![1];
+    for (const d of w.others) if (d !== asked) (d.sm as unknown as { withdrawalClock: { clear(): void } }).withdrawalClock.clear();
+    for (const d of w.others) await send(d.addr, 'delete', old as never);
+    await w.settle();
+    for (const c of [again, ...parts]) expect(await having(c)).toBeGreaterThanOrEqual(10);
+
+    vi.setSystemTime(real + 3 * 60_000);
+    expect(await remove(again)).toBeLessThan(real + 4 * 60_000);
+  }, 90_000);
 
   it('an announcement itself dated ahead stays out when its day comes, however often it is sent again', async () => {
     fileStore.clear();

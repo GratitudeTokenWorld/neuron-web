@@ -28,7 +28,7 @@ export interface WithdrawalDeps {
   /** Stop tracking a CID `owner` withdrew at `at`, and drop its file record if that is an account of this device. */
   forgetOwned: (cid: string, owner: string, at: number) => void;
   /** The owner-signed records this node acted on — shared with the cache-request intake. */
-  clock: Pick<WithdrawalClock, 'newest' | 'note'>;
+  clock: Pick<WithdrawalClock, 'newest' | 'note' | 'forget'>;
   /** The publish time of `owner`'s request still taking `cid` in, if any (CacheIntake.takingInFor). */
   takingIn: (cid: string, owner: string) => number | undefined;
   broadcastLocalProviders: () => Promise<void>;
@@ -36,16 +36,17 @@ export interface WithdrawalDeps {
 }
 
 /**
- * The CIDs a valid withdrawal must be remembered for: those it released, and
- * any it names that this node acted on a publish of for that owner signed
+ * The CIDs a valid withdrawal must be remembered for: of those it NAMES, the ones it released, and
+ * any that this node acted on a publish of for that owner signed
  * before it, or that a request of that owner's signed before it is still taking
  * in (cache-intake.ts re-checks the clock after each CID, and drops what that
  * request recorded). Only CIDs already known for that owner: a stranger's
- * delete cannot grow the clock.
+ * delete cannot grow the clock. Not the blocks reached through a root: every request bears its root, which
+ * answers for it, and the same content in a new file has the same blocks. This one's time may be far ahead.
  */
 function withdrawnHere(named: readonly string[], released: readonly string[], owner: string, ts: number,
   deps: Pick<WithdrawalDeps, 'clock' | 'takingIn'>): string[] {
-  const out = new Set(released);
+  const out = new Set(released.filter(c => named.includes(c)));
   for (const c of named) {
     const known = [deps.clock.newest(c, owner), deps.takingIn(c, owner)].filter((t): t is number => t !== undefined);
     if (known.length > 0 && Math.max(...known) < ts) out.add(c);
@@ -89,6 +90,7 @@ export async function applyWithdrawal(
     cascadeOf: cid => deps.store.cascadeOf(cid, ownerPub),
     staleReason: (cid, record) => staleWithdrawal(deps.clock, cid, ownerPub, timestamp, record),
   });
+  deps.clock.forget(releasedCids.filter(c => !cids.includes(c)), ownerPub);
   // Remembered, so this withdrawal cannot act twice, and a replayed older cache
   // request cannot bring the content back (cache-intake.ts).
   deps.clock.note(withdrawnHere(cids, releasedCids, ownerPub, timestamp, deps), ownerPub, timestamp, 'withdrawal');

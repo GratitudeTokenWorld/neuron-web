@@ -1149,7 +1149,7 @@ export class NeuronNode extends EventEmitter {
 
   /**
    * Delete content locally, stop tracking it, and broadcast a signed delete
-   * request to its holders (StorageManager.publishDelete).
+   * request to its holders (StorageManager.publishDelete). Done once it is written down and told: bytes the disk does not let go now go at the next sync.
    */
   async deleteContent(cids: string[], ownerPub: string, keys: KeyPair): Promise<void> {
     if (!cids[0]) return;
@@ -1157,8 +1157,13 @@ export class NeuronNode extends EventEmitter {
     cids = this.storage.publishDelete(cids, ownerPub, keys, at);
     // Told to the relays here, not by the caller: a holder that was off learns it nowhere else.
     await this.storage.removeFileAnnouncement(cids[0]!, ownerPub, keys, at);
-    // Last: stopped before this, the device keeps bytes of no file, not a listed file without bytes.
-    for (const cid of cids) await this.store.deleteBlock(cid);
+    // Last: a file is never listed without its bytes.
+    const cleared = this.storage.stillToClear(cids[0]!, ownerPub, cids.slice(1));
+    let all = true;
+    for (const cid of cids) {
+      try { await this.store.deleteBlock(cid); } catch (e) { all = false; console.warn(`[Node] ${cid.slice(0, 16)}… is not gone from this disk, tried again at the next sync:`, e); }
+    }
+    if (all) cleared();
   }
 
   // ── Community relay registry ──────────────────────────────────────────────

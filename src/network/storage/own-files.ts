@@ -28,6 +28,9 @@ export const TELL_AGAIN_A_ROUND = 20;
 /** Own files one sync asks about by name, in turn, once the page of withdrawals is full. */
 export const ASK_BY_NAME_A_ROUND = 20;
 
+/** Where the last round of `tellAgain` and of `askByName` ended. */
+const LAST_TOLD_KEY = 'neuron_last_told', LAST_NAMED_KEY = 'neuron_last_named';
+
 /** The names from the one after `last` on, and round again: those nobody answers for hold up no others. */
 function inTurn<T extends { cid: string }>(all: T[], last: string): T[] {
   all.sort((a, b) => (a.cid < b.cid ? -1 : 1));
@@ -61,9 +64,6 @@ export class OwnFiles {
   private readonly withdrawn = new Map<string, Times>();
   /** Asks the archives whether they hold a file record yet — injected by node.ts, which owns the relay bases. */
   private archiveProbe?: ArchiveProbe;
-  /** The last one `tellAgain`, and the last one `askByName`, asked about: the next round goes on after it. */
-  private lastTold = '';
-  private lastNamed = '';
 
   constructor(private readonly deps: {
     net: Pick<Libp2pNetwork, 'loadFileIndex' | 'saveFileIndexRecord' | 'deleteFileIndexRecord'
@@ -71,6 +71,8 @@ export class OwnFiles {
     localKeys: Map<string, KeyPair>;
     emit: (event: string, ...args: unknown[]) => void;
     broadcastStorageStats: (pub: string, keys: KeyPair) => Promise<void>;
+    /** Outlives a restart: the last file each round in turn asked about, or a device opened for minutes at a time asks about the same few for ever. */
+    memory: { get(key: string): string | null; set(key: string, value: string): void };
   }, private readonly maxWithdrawals = MAX_OWN_WITHDRAWALS) {}
 
   setArchiveProbe(probe: ArchiveProbe): void {
@@ -172,11 +174,23 @@ export class OwnFiles {
     return records.filter(r => r?.uploaderPub === owner).sort((a, b) => rank(a) - rank(b)).filter(r => this.adopt(r)).length;
   }
 
+  /** The two turns as this run knows them, for where nothing can be kept. */
+  private readonly ends = new Map<string, string>();
+  private lastOf(key: string): string {
+    let kept: string | null = null;
+    try { kept = this.deps.memory.get(key); } catch { /* as at a first start */ }
+    return this.ends.get(key) ?? kept ?? '';
+  }
+  private endAt(key: string, cid: string): void {
+    this.ends.set(key, cid);
+    try { this.deps.memory.set(key, cid); } catch { /* the next start begins where this one did */ }
+  }
+
   /** Also about a file the page of live ones shows: a relay that missed its withdrawal shows it there for good. */
   private async askByName(owners: ReadonlySet<string>, fetchNamed: (owner: string, cid: string) => Promise<readonly Record<string, unknown>[]>): Promise<number> {
-    const turn = inTurn([...this.index.values()].filter(r => owners.has(r.uploaderPub)), this.lastNamed).slice(0, ASK_BY_NAME_A_ROUND);
-    this.lastNamed = turn.at(-1)?.cid ?? '';
+    const turn = inTurn([...this.index.values()].filter(r => owners.has(r.uploaderPub)), this.lastOf(LAST_NAMED_KEY)).slice(0, ASK_BY_NAME_A_ROUND);
     const answers = await Promise.all(turn.map(r => fetchNamed(r.uploaderPub, r.cid).catch(() => [])));
+    this.endAt(LAST_NAMED_KEY, turn.at(-1)?.cid ?? '');
     return turn.reduce((n, r, i) => n + this.adoptAll(r.uploaderPub, answers[i]!.filter(a => a?.cid === r.cid)), 0);
   }
 
@@ -316,7 +330,7 @@ export class OwnFiles {
     if (!this.deps.net.isRunning()) return;
     const records = await this.deps.net.loadFileIndex();
     for (const rec of records) {
-      if (rec.removed) continue;                    // a remembered withdrawal, not a file
+      if (rec.removed) { await this.datedRight(rec); continue; }   // a remembered withdrawal, not a file
       const keys = this.deps.localKeys.get(rec.uploaderPub);
       if (!keys) continue;
       const signature = signStorageMsg(fileAnnouncePayload(rec), keys);
@@ -325,12 +339,20 @@ export class OwnFiles {
     await this.tellAgain(records.filter(r => r.removed && r.untold && this.deps.localKeys.has(r.uploaderPub)));
   }
 
+  /** A deletion made while the clock was ahead counts from when this is found out, or `lastWithdrawal` would lie ahead for as long. What it takes back stays. */
+  private async datedRight(rec: FileIndexRecord): Promise<void> {
+    const now = Date.now();
+    if (rec.timestamp <= now || this.withdrawn.get(rec.cid)?.timestamp !== rec.timestamp) return;
+    Object.assign(rec, withdrawalTimes(ranksAt(rec), now));
+    await this.noteWithdrawn(rec.cid, rec.uploaderPub, rec, true, !!rec.untold);
+  }
+
   /** Holders that missed a deletion, and the person's other devices, learn it from the archives alone: one that reached none is told again. */
   private async tellAgain(untold: FileIndexRecord[]): Promise<void> {
     if (!this.archiveProbe) return;
-    for (const rec of inTurn(untold, this.lastTold).slice(0, TELL_AGAIN_A_ROUND)) {
+    for (const rec of inTurn(untold, this.lastOf(LAST_TOLD_KEY)).slice(0, TELL_AGAIN_A_ROUND)) {
       const { cid, uploaderPub } = rec, at = ranksAt(rec);
-      this.lastTold = cid;
+      this.endAt(LAST_TOLD_KEY, cid);
       // Past that no archive keeps it, so none can show it.
       const over = Date.now() - datedAt(rec, Date.now()) > tombstoneRetainMs();
       if (over || shows(await this.archiveProbe(cid, uploaderPub).catch(() => null), at)) { await this.told(cid, uploaderPub, at); continue; }

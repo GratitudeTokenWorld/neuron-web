@@ -385,7 +385,7 @@ export class StorageManager extends EventEmitter {
       prober: () => this.proberIdentity(),
       transport: () => this.calibrationTransport,
     });
-    this.files = new OwnFiles({ net, localKeys, emit, broadcastStorageStats });
+    this.files = new OwnFiles({ net, localKeys, emit, broadcastStorageStats, memory: { get: key => kv().get(key), set: (key, value) => kv().set(key, value) } });
     this.holderLists = new HolderListPublisher({
       tracked: this.trackedCids,
       fileRecord: cid => this.files.index.get(cid),
@@ -2390,8 +2390,8 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * An own file this device sends out that was withdrawn on another one: withdrawn here too, or the repair loop would bring it back with
-   * requests newer than that deletion. Judged by what is the case, not when the tombstone comes, so a stop in between loses nothing: the
+   * An own file this device sends out that was withdrawn on another one, or here with its bytes left (`stillToClear`): withdrawn here too, or the
+   * repair loop would bring it back with requests newer than that deletion. Judged by what is the case, not when the tombstone comes, so a stop in between loses nothing: the
    * file is off the list of what is sent out only once its bytes are gone here. Until then the repair loop passes it over.
    */
   private async letGoWithdrawnElsewhere(): Promise<void> {
@@ -2401,13 +2401,16 @@ export class StorageManager extends EventEmitter {
     for (const [cid, t] of gone) {
       const keys = this.localKeys.get(t.ownerPub);
       if (!keys || this.files.withdrawnAt(cid) === undefined || this.trackedCids.get(cid) !== t) continue;
-      console.log(`[StorageManager] ${cid.slice(0, 16)}… was deleted on another device — withdrawn here too`);
+      console.log(`[StorageManager] ${cid.slice(0, 16)}… is deleted, and was still here — it goes here too`);
       let cleared = true;
       try {
         const parts = this.notShared([cid, ...t.additionalCids]).slice(1);
         await this.store.deleteBlock(cid);
-        // Kept for somebody, or in a file just being published here: stays.
-        for (const c of parts) if (!(await this.store.isCached(c)) && !this.store.storedLately(c)) await this.store.deleteBlock(c);
+        for (const c of parts) {
+          if (await this.store.isCached(c)) continue;                       // kept for somebody
+          if (this.store.storedLately(c)) cleared = false;                  // may be in a file just being published here: looked at again at the next sync
+          else await this.store.deleteBlock(c);
+        }
       } catch (e) {
         cleared = false;
         console.warn(`[StorageManager] ${cid.slice(0, 16)}… is not all gone from this disk, tried again at the next sync:`, e);
@@ -2416,7 +2419,6 @@ export class StorageManager extends EventEmitter {
       if (this.trackedCids.get(cid) !== t || withdrawn === undefined) continue;
       // Not the present: the file may have been published again elsewhere since.
       const at = this.deletionTime(cid, withdrawn);
-      // ⚠ The root alone: another file of the owner may list the same blocks, and this device need not know it. Each holder does (SmokeStore.cascadeOf).
       this.publishDelete([cid], t.ownerPub, keys, at);
       try { await this.withdrawRecord(cid, t.ownerPub, keys, at); } catch (e) { cleared = false; console.warn(`[StorageManager] The withdrawal of ${cid.slice(0, 16)}… is not written down:`, e); }
       if (!cleared && !this.trackedCids.has(cid)) { this.track(cid, t); this.saveTracked(cid, t); }
@@ -2429,20 +2431,35 @@ export class StorageManager extends EventEmitter {
    * that misses it learns the withdrawal from the archives' tombstone
    * (`removeFileAnnouncement` → NeuronNode.sweepWithdrawnContent). Tracking
    * must stop: a retry would sign a cache request NEWER than the delete, and holders that took it in would refuse the
-   * delete as superseded (withdrawal-clock.ts). Deleting the local bytes is the
+   * delete as superseded (withdrawal-clock.ts).
+   * ⚠ The request names the root alone, and each holder's cascade finds the rest: its time may be ahead (`deletionTime`), and the same content
+   * published again has a new root but the old blocks, which that request, sent again, would take.
+   * Deleting the local bytes is the
    * caller's (`NeuronNode.deleteContent`) — only those returned: an inner CID
-   * another own file still lists is neither withdrawn nor deleted (the same
-   * bytes published twice share it).
+   * another own file still lists is not deleted (the same bytes published twice share it).
    */
   publishDelete(cids: string[], ownerPub: string, keys: KeyPair, ts = this.deletionTime(cids[0] ?? '')): string[] {
     cids = this.notShared(cids);
-    const signature = this.signMsg(deletePayload(this.ledger.network, cids, ownerPub, ts), keys);
-    this.withdrawalClock.note(cids, ownerPub, ts, 'withdrawal');
+    const root = cids[0];
+    if (root === undefined) return cids;
+    const signature = this.signMsg(deletePayload(this.ledger.network, [root], ownerPub, ts), keys);
+    this.withdrawalClock.note([root], ownerPub, ts, 'withdrawal');
     // Its holders, read before forgetting the file forgets them.
     const holders = new Set(cids.flatMap(c => this.holdersOf(c)));
-    if (cids.length > 0 && this.trackedCids.get(cids[0])?.ownerPub === ownerPub) this.untrack(cids[0]);
-    this.deliver('delete', { cids, ownerPub, timestamp: ts, signature }, holders);
+    if (this.trackedCids.get(root)?.ownerPub === ownerPub) this.untrack(root);
+    this.deliver('delete', { cids: [root], ownerPub, timestamp: ts, signature }, holders);
     return cids;
+  }
+
+  /**
+   * A file deleted here whose bytes are about to go: on the list of what this device has until the function returned is called, so that what
+   * a stop or a failing disk leaves of it goes at the next sync (`letGoWithdrawnElsewhere`).
+   */
+  stillToClear(cid: string, ownerPub: string, additionalCids: string[]): () => void {
+    const t: TrackedCid = { ownerPub, confirmedProviders: new Set(), additionalCids, lastDistributed: 0 };
+    this.track(cid, t);
+    this.saveTracked(cid, t);
+    return () => { if (this.trackedCids.get(cid) === t) this.untrack(cid); };
   }
 
   // ── Receipt handling ──────────────────────────────────────────────────────

@@ -21,9 +21,9 @@ beforeAll(async () => {
 });
 
 /** `saved` is the IndexedDB file index; pass another node's to restart it. */
-function ownFiles(opts: { maxWithdrawals?: number; saved?: Map<string, unknown> } = {}) {
+function ownFiles(opts: { maxWithdrawals?: number; saved?: Map<string, unknown>; kept?: Map<string, string> } = {}) {
   const published: Array<Record<string, unknown>> = [];
-  const saved = opts.saved ?? new Map<string, unknown>();
+  const saved = opts.saved ?? new Map<string, unknown>(), kept = opts.kept ?? new Map<string, string>();
   const files = new OwnFiles({
     net: {
       loadFileIndex: async () => [...saved.values()],
@@ -35,8 +35,9 @@ function ownFiles(opts: { maxWithdrawals?: number; saved?: Map<string, unknown> 
     localKeys: new Map([[alicePub, alice]]),
     emit: () => {},
     broadcastStorageStats: async () => {},
+    memory: { get: k => kept.get(k) ?? null, set: (k, v) => { kept.set(k, v); } },
   }, opts.maxWithdrawals);
-  return { files, published, saved };
+  return { files, published, saved, kept };
 }
 
 const announce = (signer: KeyPair, cid: string, sizeBytes: number, timestamp: number) => ({
@@ -207,6 +208,36 @@ describe('more withdrawals on another device than one page shows', () => {
   });
 });
 
+describe('a device opened for a few minutes at a time', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const N = 3 * ASK_BY_NAME_A_ROUND;
+  const names = Array.from({ length: N }, (_, i) => `f${String(i).padStart(3, '0')}`);
+
+  it('goes on at each start where it ended: every file is asked about by name, every untold deletion told', async () => {
+    const saved = new Map<string, unknown>(), kept = new Map<string, string>(), named = new Set<string>();
+    for (const c of names) saved.set(c, { cid: c, sizeBytes: 1, uploaderPub: alicePub, timestamp: 1_000 });
+    const page = async () => Array.from({ length: FILE_QUERY_LIMIT_MAX }, (_, i) => ({ cid: `x${i}`, uploaderPub: 'nobody', removed: true }));
+    for (let start = 0; start < 3; start++) {
+      const { files } = ownFiles({ saved, kept });
+      await files.load();
+      await files.syncFromArchives(page, async (_, cid) => { named.add(cid); return []; });
+    }
+    expect(named.size).toBe(N);
+
+    vi.useFakeTimers({ now: 1_000_000_000_001 });
+    const untold = new Map<string, unknown>(), told = new Set<unknown>();
+    for (const c of names) untold.set(c, { cid: c, sizeBytes: 0, uploaderPub: alicePub, timestamp: 1_000_000_000_000, removed: true, untold: true });
+    for (let start = 0; start < 3; start++) {
+      const { files, published } = ownFiles({ saved: untold, kept });
+      await files.load();
+      files.setArchiveProbe(async () => ({ present: false, removed: false }));
+      await files.reannounce();
+      for (const r of published) told.add(r.cid);
+    }
+    expect([TELL_AGAIN_A_ROUND, told.size]).toEqual([ASK_BY_NAME_A_ROUND, N]);
+  });
+});
+
 describe('a withdrawal no archive has shown is told again until one does', () => {
   const at = 1_000_000_000_000;
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -251,6 +282,23 @@ describe('a withdrawal no archive has shown is told again until one does', () =>
     shown = at + 1_000_000;
     await files.reannounce();
     expect([published.length, saved.get('gone')]).toEqual([1, { cid: 'gone', uploaderPub: alicePub, sizeBytes: 0, timestamp: at, upTo: at + 1_000_000, removed: true }]);
+  });
+
+  it('one made while the clock was ahead counts from when that is found out, not from the time still to come; what it takes back stays', async () => {
+    const ahead = at + 365 * 86_400_000;
+    for (const untold of [true, false]) {
+      now(ahead);
+      const { files, saved } = ownFiles();
+      await files.forget('gone', alicePub, ahead, untold);
+      now(at);
+      await files.reannounce();
+      now(at + 3 * 86_400_000);
+      await files.reannounce();
+      const again = ownFiles({ saved });
+      await again.files.load();
+      for (const f of [files, again.files]) expect([f.lastWithdrawal(), f.withdrawnAt('gone')]).toEqual([at, ahead]);
+      expect('untold' in (saved.get('gone') as object)).toBe(untold);
+    }
   });
 
   it('with no archive answering it is told all the same; the four attempts after a deletion end with the mark or without it', async () => {

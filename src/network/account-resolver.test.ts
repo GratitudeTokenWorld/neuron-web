@@ -16,7 +16,7 @@ import {
   type AccountRecord,
   type PendingSendHint,
 } from './account-resolver';
-import { verifiedWithdrawals, foldFileRecords, type FileRecord } from '../engine/content/file-index';
+import { newestVerifiedFor, payloadFor, verifiedWithdrawals, foldFileRecords, type FileRecord } from '../engine/content/file-index';
 import { presenceRepostMs } from '../engine/content/presence';
 
 /** A well-formed, engine-signed account record for tests. */
@@ -393,6 +393,16 @@ describe('fetchFileRecords — a timestamp orders only its own signer (SCREENING
     });
     const { records } = await fetchFileRecords(['http://a', 'http://evil'], 'testnet', { cid: CID }, fetchFn, 1_000);
     expect((await verifiedWithdrawals(records, verify)).get(CID)?.has(OWNER)).toBe(true);
+  });
+
+  it('a relay that sends the genuine withdrawal with one field changed does not hide it: the changed one fails its check, the real one is there', async () => {
+    const gone = { ...row(OWNER, 100, true), upTo: 300 }, { upTo: _, ...bare } = gone;
+    const signed = (payload: string, _pub: string, sig: string) => sig === 'ok' && payload === payloadFor(gone);
+    for (const changed of [bare, { ...gone, upTo: 200 }, { ...gone, sizeBytes: -1 }, { ...gone, formAt: 5 }]) {
+      const fetchFn = fromRelays({ 'http://evil': [row(OWNER, 50, false), changed], 'http://a': [gone] });
+      const { records } = await fetchFileRecords(['http://evil', 'http://a'], 'testnet', { cid: CID }, fetchFn, 1_000);
+      expect((await newestVerifiedFor(records, CID, OWNER, signed))?.removed, JSON.stringify(changed)).toBe(true);
+    }
   });
 
   it('the same row from several archives is kept once; display still picks one record per CID', async () => {

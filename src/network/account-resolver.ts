@@ -638,7 +638,7 @@ export async function fetchFileRecords(
     if (query.holders && Array.isArray(r.value?.lists)) lists.push(...r.value.lists.slice(0, MAX_LISTS_PER_ANSWER));
     for (const rec of r.value?.records ?? []) {
       if (!rec || typeof rec.cid !== 'string') continue;
-      const key = `${rec.cid}\u0000${rec.uploaderPub}\u0000${rec.timestamp}\u0000${rec.removed ? 1 : 0}\u0000${rec.signature}`;
+      const key = JSON.stringify(rec);   // all of it: a relay may send the genuine row with one field changed, which fails its check later
       if (seen.has(key)) continue;   // the same row from several archives
       seen.add(key);
       records.push(rec);

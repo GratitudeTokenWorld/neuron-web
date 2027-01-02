@@ -68,6 +68,11 @@ export class WithdrawalClock {
     return this.newestTs.get(keyOf(cid, owner))?.withdrawal;
   }
 
+  /** Blocks released with the root they were reached through: that root answers for them. Their own publish may be dated far ahead, and would outlast the next deletion. */
+  forget(cids: Iterable<string>, owner: string): void {
+    for (const cid of cids) this.newestTs.delete(keyOf(cid, owner));
+  }
+
   get size(): number { return this.newestTs.size; }
 
   clear(): void { this.newestTs.clear(); }
