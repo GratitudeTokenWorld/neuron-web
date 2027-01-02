@@ -151,7 +151,7 @@ function observe(fn: () => void): void {
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
-const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces', 'unlisted', 'reads', 'filler', 'slices', 'slice-rows'] as const;
+const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces', 'unlisted', 'reads', 'filler', 'slices', 'slice-rows', 'taking'] as const;
 type NoteDir = typeof NOTE_DIRS[number];
 
 /** What a holder answered in a timed check (smoke/timed.ts), not judged yet. */
@@ -1211,6 +1211,40 @@ export class SmokeStore {
       if (set) await this.writes.write(`/cached-meta/${list.cid}`, new TextEncoder().encode(JSON.stringify(set)));
       return !!set;
     });
+  }
+
+  /**
+   * What is being taken in of a file for an owner, written down before it comes: a file that never came whole has no group, and its parts would be found by nobody who wants
+   * them gone. Ends with {@link tookIn}.
+   */
+  taking(root: string, owner: string, cids: readonly string[]): Promise<void> {
+    return this.notes.write('taking', `${root}-${owner}`, new TextEncoder().encode(JSON.stringify(cids)));
+  }
+  /** It is over. Not whole: what came is filed under the root, or stays written down while the root itself is missing. */
+  async tookIn(root: string, owner: string, cids: readonly string[], whole: boolean): Promise<void> {
+    if (!whole) {
+      const here: string[] = [];
+      for (const c of cids) if (c !== root && claimOf(await this.getClaims(c), owner) && !await this.listedByAnotherRoot(c, root, owner)) here.push(c);
+      if (claimOf(await this.getClaims(root), owner)) await this.saveCacheGroup(root, here); else if (here.length > 0) return this.taking(root, owner, here);
+    }
+    await this.notes.drop('taking', `${root}-${owner}`);
+  }
+  /** What is written down so: of one file, or all there is. */
+  async takings(of?: string): Promise<Array<{ root: string; owner: string; cids: string[] }>> {
+    const out: Array<{ root: string; owner: string; cids: string[] }> = [];
+    for (const name of await this.notes.list('taking')) {
+      const [root = '', owner = ''] = name.split('-');
+      if (of !== undefined && root !== of) continue;
+      let cids: unknown;
+      try { cids = JSON.parse(new TextDecoder().decode(await this.notes.read('taking', name))); } catch { cids = []; }
+      out.push({ root, owner, cids: Array.isArray(cids) ? cids.filter((c): c is string => typeof c === 'string') : [] });
+    }
+    return out;
+  }
+  /** The blocks a public file's own description names, when that is here; a file that was only opened is filed nowhere else. */
+  async namedBy(root: string): Promise<string[]> {
+    const raw = await this.blocks.read(root).catch(() => null), parsed = raw && tryDecodeFileManifest(raw);
+    return parsed ? manifestSubCids(parsed as unknown as Record<string, unknown>) : [];
   }
 
   /** The other blocks filed under this root here: a copy's group, or an own file's chunks. */

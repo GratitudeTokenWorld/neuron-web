@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { HOUR, world, type World } from './test-world';
 import { MAX_REFUSED } from '../../engine/core/label';
 import type { CacheIntake } from './cache-intake';
+import { handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
+import { cachePayload, replacePayload } from './payloads';
+import { computeCID } from '../smoke/cid';
+import { signStorageMsg } from '../storage-signing';
 import { RefusedFiles, type RefusedDeps } from './refused';
 import { runShelfChecks } from './shelf-checks';
 
@@ -12,7 +16,10 @@ const memory = () => { const kept = new Map<string, string>(); return { get: (k:
 const own = (w: World): void => { for (const d of [w.owner, ...w.others]) { const m = memory(); Object.assign((d.sm.refused as unknown as { deps: RefusedDeps }).deps, { kv: () => m }); } };
 const alone = (o: Partial<RefusedDeps> = {}) => {
   const gone: string[] = [], kv = memory(), deps: RefusedDeps = {
-    store: { isStarted: () => true, cascadeOf: async () => ['part', 'mine'], deleteHeld: async c => { gone.push(c); } }, kv: () => kv, isOwnUpload: c => c === 'mine' || c === OTHER, dropped: () => {}, ...o,
+    store: {
+      isStarted: () => true, partsOf: async () => ['part', 'mine'], takings: async () => [], tookIn: async () => {}, namedBy: async () => [], listedByAnotherRoot: async () => false,
+      getClaims: async () => ({ claims: [{ uploaderPub: 'owner', publishedAt: 1 }] }), releaseClaim: async () => true, deleteHeld: async c => { gone.push(c); },
+    }, kv: () => kv, isOwnUpload: c => c === 'mine' || c === OTHER, dropped: () => {}, ...o,
   };
   return { gone, deps, refused: new RefusedFiles(deps) };
 };
@@ -44,7 +51,7 @@ describe('a file one holder does not want', () => {
     const [req] = asked.mock.calls[0]!, here = () => Promise.all(w.cids.map(c => no.store.hasLocalBlock(c)));
     await no.sm.refused.add(w.root);
     await intake.handleCacheRequest(req);
-    expect([await here(), await Promise.all(w.cids.map(c => intake.admitPush(c, 100)))]).toEqual([[false, false, false], [false, false, false]]);
+    expect([await here(), await intake.admitPush(w.root, 100)]).toEqual([[false, false, false], false]);
     no.sm.refused.remove(w.root);
     await intake.handleCacheRequest(req);
     expect(await here()).toEqual([true, true, true]);
@@ -60,6 +67,79 @@ describe('a file one holder does not want', () => {
     await vi.waitFor(async () => expect(await w.having()).toEqual([w.others[1]]), { timeout: 20_000 });
     await w.settle();
     for (const c of w.cids) expect([await no.store.hasLocalBlock(c), await no.store.getClaims(c)]).toEqual([false, null]);
+    expect(await no.store.takings()).toEqual([]);
+  }, 60_000);
+});
+
+describe('whoever publishes the file says what its parts are', () => {
+  type Device = World['owner'];
+  const start = async () => {
+    const w = await world(4), [no, other] = w.others as [Device, Device];
+    own(w);
+    const blocks = await Promise.all([1, 2].map(n => other.store.store(new Uint8Array(3_000).map((_, i) => (i * n) & 255)))) as [string, string];
+    const { intake, withdrawal } = no.sm as unknown as { intake: CacheIntake; withdrawal: WithdrawalDeps };
+    /** A request signed by one device, of blocks it has. */
+    const ask = (by: Device, cids: string[], ago = 0) => {
+      const terms = { cid: cids[0]!, additionalCids: cids.slice(1), targetProviders: [no.pub], uploaderPub: by.pub, uploaderSmokeAddr: by.addr, timestamp: Date.now() - ago };
+      return intake.handleCacheRequest({ ...terms, signature: signStorageMsg(cachePayload('testnet', terms), by.app) });
+    };
+    const here = (...cids: string[]) => Promise.all(cids.map(c => no.store.hasLocalBlock(c)));
+    return { w, no, other, blocks, intake, withdrawal, ask, here };
+  };
+
+  it('a stranger who names another\'s file among them does not have it deleted', async () => {
+    const { w, no, other, blocks: [bad], ask, here } = await start();
+    await ask(w.owner, w.cids);
+    await ask(other, [bad, ...w.cids]);
+    await no.sm.refused.add(bad);
+    expect([await here(bad, ...w.cids), (await no.store.getClaims(w.root))!.claims.map(c => c.uploaderPub)]).toEqual([[false, true, true, true], [w.owner.pub]]);
+  }, 60_000);
+
+  it('a part that nobody has does not keep the rest here, also after a restart in the middle', async () => {
+    const { no, other, blocks: [bad, part], ask, here } = await start(), missing = await computeCID(new Uint8Array([7]));
+    await ask(other, [bad, part, missing]);
+    expect(await here(bad, part)).toEqual([true, true]);
+    await no.sm.refused.add(bad);
+    expect([await here(bad, part), await no.store.takings()]).toEqual([[false, false], []]);
+    no.sm.refused.remove(bad);
+    vi.spyOn(no.store, 'tookIn').mockResolvedValueOnce();                                       // the visit ended before it was filed
+    await ask(other, [bad, part, missing]);
+    expect((await no.store.takings()).map(t => t.root)).toEqual([bad]);
+    await no.sm.refused.add(bad);
+    expect([await here(bad, part), await no.store.takings()]).toEqual([[false, false], []]);
+  }, 60_000);
+
+  it('a replacement under way, refused, leaves nothing; nor does the refused address come back as a part of another file', async () => {
+    const { no, other, blocks: [bad, part], withdrawal, ask, here } = await start(), before = await other.store.store(new Uint8Array(500).fill(9)), cover = await other.store.store(new Uint8Array(400).fill(8));
+    await ask(other, [before]);
+    const cache = no.store.cache.bind(no.store);
+    const spy = vi.spyOn(no.store, 'cache').mockImplementation(async (c, ...rest) => { if (c === part) await no.sm.refused.add(bad); return cache(c, ...rest); });
+    const at = Date.now() + 1;
+    await handleReplaceRequest({
+      oldCid: before, newCid: bad, newAdditionalCids: [part], ownerPub: other.pub, uploaderSmokeAddr: other.addr, timestamp: at,
+      signature: signStorageMsg(replacePayload('testnet', [before], [bad, part], other.pub, at), other.app),
+    }, withdrawal);
+    expect([spy.mock.calls.map(c => c[0]), await here(before, bad, part)]).toEqual([[bad, part], [false, false, false]]);
+    await ask(other, [cover, bad, part]);
+    expect(await here(cover, bad, part)).toEqual([false, false, false]);
+  }, 60_000);
+
+  it('a request for a refused file stops nobody else\'s push', async () => {
+    const { w, no, other, blocks: [bad, part], intake, ask } = await start();
+    await no.sm.refused.add(bad);
+    await ask(other, [bad, part, w.root]);
+    await ask(other, [bad, part, w.root], 400 * 24 * HOUR);
+    expect([await intake.admitPush(w.root, 100), await intake.admitPush(bad, 100)]).toEqual([true, false]);
+  }, 60_000);
+
+  it('a file that was only opened here goes with what it names, unless somebody has it kept here', async () => {
+    const { w, no, ask, here } = await start(), [root, a, b] = w.cids as [string, string, string];
+    no.store.addPeerFallback(w.owner.addr);
+    for (const c of w.cids) await no.store.retrieve(c);
+    expect(await here(root, a, b)).toEqual([true, true, true]);
+    await ask(w.owner, [b]);
+    await no.sm.refused.add(root);
+    expect(await here(root, a, b)).toEqual([false, false, true]);
   }, 60_000);
 });
 

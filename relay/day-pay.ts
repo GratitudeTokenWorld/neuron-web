@@ -60,8 +60,8 @@ const SHOWN_OF_ONE = GB_BYTES;
 const SMALL_KEPT_DAYS = 180;
 /** Days of statements shown in one answer, and letters of it after which no further day is added: the asker drops a longer one than {@link MAX_ANSWER}, and would again every minute. */
 const SHOWN_AT_ONCE = 10, SHOWN_LETTERS = 1_500_000;
-/** Bytes of another relay's answer. One day of 20,000 people without space and as many holders is some 20 MB in three statements, and two closed periods of them come with it. */
-export const MAX_ANSWER = 32 * 1024 * 1024;
+/** Bytes of another relay's answer. One day of 20,000 people without space and as many holders is 30 MB in three statements (MEASURED), and two closed periods of them come with it. */
+export const MAX_ANSWER = 48 * 1024 * 1024;
 /** A period some referee never closed is given up after this many more, or nobody could collect a later one. What it would have paid is lost. */
 const GIVEN_UP_AFTER = 3;
 

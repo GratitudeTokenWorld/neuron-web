@@ -27,7 +27,7 @@ export interface WithdrawalDeps {
   net: Pick<Libp2pNetwork, 'running'>;
   sendReceipt: SendReceipt;
   store: Pick<SmokeStore, 'isStarted' | 'deleteHeld' | 'cascadeOf' | 'isCached' | 'cache' | 'getSmokeHostname'
-    | 'getClaims' | 'saveCacheGroup' | 'storageUsedBytes'>;
+    | 'getClaims' | 'saveCacheGroup' | 'storageUsedBytes' | 'taking' | 'tookIn'>;
   localKeys: Map<string, KeyPair>;
   /** The provable owners, each with the publish time persisted beside it (ownership.ts). */
   ownersOf: (cid: string) => Promise<readonly OwnerRecord[]>;
@@ -43,8 +43,9 @@ export interface WithdrawalDeps {
    * for another key — as at intake (cache-intake.ts → IntakeDeps.isOwnUpload).
    */
   isOwnUpload: (cid: string) => boolean;
-  /** As IntakeDeps.refuses. */
+  /** As IntakeDeps.refuses; and what came of a file while it was refused goes (RefusedFiles.dropAll). */
   refuses?: (cid: string) => boolean;
+  dropRefused?: () => Promise<void>;
   /** The owner-signed records this node acted on — shared with the cache-request intake. */
   clock: Pick<WithdrawalClock, 'newest' | 'note' | 'newestWithdrawal'>;
   /** The publish time of `owner`'s request still taking `cid` in, if any (CacheIntake.takingInFor). */
@@ -175,7 +176,8 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
   // node's own upload as it would record the signer as owner of the uploader's
   // own (maybe only) copy, and the signer's tombstone would then delete it.
   const ownUploads = newCids.filter(c => deps.isOwnUpload(c));
-  if (deps.refuses?.(req.newCid)) {
+  const refused = (): boolean => newCids.some(c => deps.refuses?.(c));
+  if (refused()) {
     console.log(`[StorageManager] Replace of ${req.oldCid.slice(0, 16)}…: its new content is refused on this device`);
   } else if (wasProvider && myProviderPub && staleNew) {
     console.warn(`[StorageManager] Replace of ${req.oldCid.slice(0, 16)}…: not taking in its new content — ${staleNew}`);
@@ -189,13 +191,17 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
       uploaderPub: req.ownerPub, publishedAt: req.timestamp,
       attested: attestedClaimant(req.ownerOpen, req.ownerPub, deps.ledger.identityPolicy),
     };
+    let whole = false;
     try {
+      await store.taking(req.newCid, req.ownerPub, newCids);
       for (const cid of newCids) {
         await store.cache(cid, 600_000, req.uploaderSmokeAddr as string | undefined, owner);
+        if (refused()) throw new Error('refused on this device');
       }
       const keys = localKeys.get(myProviderPub);
       const replyTo = typeof req.replyAddr === 'string' ? req.replyAddr : req.uploaderSmokeAddr as string | undefined;
       const why = await confirmCustody(deps, newCids, req.ownerPub, { pub: myProviderPub, keys }, 0, replyTo);
+      whole = !why;
       if (why) {
         console.warn(`[StorageManager] Replaced ${req.oldCid.slice(0, 16)}…, but no receipt for ${req.newCid.slice(0, 16)}…: ${why}`);
       } else {
@@ -206,6 +212,9 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[StorageManager] Failed to cache replacement ${req.newCid.slice(0, 16)}…: ${msg}`);
+    } finally {
+      await store.tookIn(req.newCid, req.ownerPub, newCids, whole);
+      if (refused()) await deps.dropRefused?.();
     }
   }
 

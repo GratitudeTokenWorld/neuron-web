@@ -199,9 +199,6 @@ export class CacheIntake {
   private readonly unclaimed = new Map<string, { at: number; bytes: number }>();
   private unclaimedBytes = 0;
 
-  /** What requests for refused files named: pushed without a request that awaits it, it is not stored. CID → when; gone after UNCLAIMED_TTL_MS, the oldest first past MAX_AWAITED_CLAIMS. */
-  private readonly unwanted = new Map<string, number>();
-
   constructor(private readonly deps: IntakeDeps) {}
 
   /** The local provider registered on THIS device, if any — fails closed. */
@@ -218,9 +215,8 @@ export class CacheIntake {
   async admitPush(cid: string, bytes: number): Promise<boolean> {
     if (!this.servingPub() || !this.deps.net.running) return false;
     if (this.deps.isOwnUpload(cid)) return false;          // here already, as our own
-    if (this.awaitingBytes.has(cid)) return true;
-    if (this.deps.refuses?.(cid) || Date.now() - (this.unwanted.get(cid) ?? -Infinity) < UNCLAIMED_TTL_MS) return false;
-    if (this.unclaimed.has(cid)) return true;
+    if (this.deps.refuses?.(cid)) return false;
+    if (this.awaitingBytes.has(cid) || this.unclaimed.has(cid)) return true;
     if (await this.deps.store.isCached(cid).catch(() => false)) return true;
     // Here but not a held copy (a read cache, an API write): marked cached as an
     // unclaimed push, it would be deleted once UNCLAIMED_TTL_MS passed.
@@ -233,6 +229,8 @@ export class CacheIntake {
     }
     return true;
   }
+
+  private refusesAny(cids: readonly string[]): boolean { return cids.some(c => this.deps.refuses?.(c)); }
 
   /** Delete every unclaimed push older than UNCLAIMED_TTL_MS. */
   async sweepUnclaimed(now: number): Promise<void> {
@@ -247,6 +245,8 @@ export class CacheIntake {
    */
   async adoptUnclaimed(now = Date.now()): Promise<void> {
     const { store } = this.deps;
+    // What was being taken in when the last visit ended.
+    for (const t of await store.takings()) if (!this.takingIn.get(t.owner)?.has(t.root)) await store.tookIn(t.root, t.owner, t.cids, false);
     for (const cid of await store.listCached()) {
       if (this.deps.isOwnUpload(cid) || this.unclaimed.has(cid)) continue;
       if (heldForSomeone(await store.getClaims(cid).catch(() => null))) continue;
@@ -289,14 +289,6 @@ export class CacheIntake {
     this.unclaimedBytes -= e.bytes;
   }
 
-  /** A request for a refused file: its owner also pushes what is small, before or after it. */
-  private async noteUnwanted(cids: readonly string[]): Promise<void> {
-    const now = Date.now();
-    for (const c of cids) { this.unwanted.delete(c); this.unwanted.set(c, now); }
-    for (const [c, at] of this.unwanted) { if (this.unwanted.size <= MAX_AWAITED_CLAIMS && now - at < UNCLAIMED_TTL_MS) break; this.unwanted.delete(c); }
-    for (const c of cids) if (this.unclaimed.has(c)) await this.evictUnclaimed(c);
-  }
-
   private async evictUnclaimed(cid: string): Promise<void> {
     this.releaseUnclaimed(cid);
     const { store } = this.deps;
@@ -324,7 +316,6 @@ export class CacheIntake {
       if (await store.listedByAnotherRoot(c, cids[0], owner.uploaderPub)) continue;
       if (await store.releaseClaim(c, owner.uploaderPub)) await store.deleteHeld(c);
     }
-    if (this.deps.refuses?.(cids[0]!)) await this.noteUnwanted(cids);
     console.warn(`[StorageManager] handleCacheRequest: ${cids[0].slice(0, 16)}… withdrawn while being taken in — `
       + `dropped what it recorded, no receipt: ${why}`);
   }
@@ -373,8 +364,8 @@ export class CacheIntake {
       try {
         let claim = this.awaitingBytes.get(cid);
         // A claim whose owner withdrew the request since signing it is none.
-        const withdrawn = claim && staleCacheRequest(this.deps.clock,
-          [claim.primary, ...(claim.cids ?? [cid])], claim.owner.uploaderPub, claim.owner.publishedAt);
+        const withdrawn = claim && (staleCacheRequest(this.deps.clock,
+          [claim.primary, ...(claim.cids ?? [cid])], claim.owner.uploaderPub, claim.owner.publishedAt) ?? (this.refusesAny([claim.primary]) ? 'refused on this device' : undefined));
         if (claim && withdrawn) {
           this.awaitingBytes.delete(cid);
           console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — the request awaiting it was withdrawn: ${withdrawn}`);
@@ -383,6 +374,8 @@ export class CacheIntake {
         if (!claim) {
           // Held for someone already (a re-push): nothing to do.
           if (heldForSomeone(await store.getClaims(cid).catch(() => null))) return;
+          // Let in before it was refused.
+          if (this.refusesAny([cid])) { await store.deleteHeld(cid); return; }
           await store.markCached(cid);
           this.holdUnclaimed(cid, bytes);
           console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — no request awaits it here; `
@@ -455,9 +448,9 @@ export class CacheIntake {
       console.warn('[StorageManager] Rejected cache request - invalid signature');
       return;
     }
-    if (this.deps.refuses?.(req.cid)) {
+    // Under another file's root too; the same content with an address of its own is not known here.
+    if (this.refusesAny(allCids)) {
       console.log(`[StorageManager] Not taking in ${req.cid.slice(0, 16)}…: refused on this device`);
-      await this.noteUnwanted(allCids);
       return;
     }
     const slices = sliceRefs(allCids, req.slices);
@@ -509,8 +502,8 @@ export class CacheIntake {
   async takeInSpare(
     file: { cid: string; parts: readonly string[]; owner: string; listedAt: number }, sources: readonly string[], myProviderPub: string, slices?: ReadonlyMap<string, TakenSlice>,
   ): Promise<boolean> {
-    if (this.deps.refuses?.(file.cid)) return false;
     const cids = [...new Set([file.cid, ...file.parts, ...slices?.keys() ?? []])];
+    if (this.refusesAny(cids)) return false;
     const stale = staleCacheRequest(this.deps.clock, cids, file.owner, file.listedAt);
     if (stale) { console.warn(`[StorageManager] Not standing in for ${file.cid.slice(0, 16)}…: ${stale}`); return false; }
     return this.takeIn(
@@ -542,7 +535,7 @@ export class CacheIntake {
     }
     if (!mine) this.takingIn.set(req.uploaderPub, (mine = new Map()));
     const entry = { cids: new Set(allCids), publishedAt: req.timestamp, replyAddr };
-    const gone = (): string | undefined => staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp) ?? (this.deps.refuses?.(req.cid) ? 'refused on this device' : undefined);
+    const gone = (): string | undefined => staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp) ?? (this.refusesAny(allCids) ? 'refused on this device' : undefined);
     mine.set(req.cid, entry);
 
     // Never fetch from ourselves (our address can be in the fallback list).
@@ -551,6 +544,8 @@ export class CacheIntake {
       .filter(a => a !== myProviderSmokeAddr && a !== req.uploaderSmokeAddr);
     console.log(`[StorageManager] handleCacheRequest: starting cache of ${allCids.length} CID(s) via smokeAddr=${req.uploaderSmokeAddr ?? '(none)'}${providedFallbacks.length ? ` + ${providedFallbacks.length} fallback(s)` : ''}`);
 
+    let noted = false, whole = false;
+    const note = async (): Promise<void> => { if (!noted) { noted = true; await store.taking(req.cid, owner.uploaderPub, allCids); } };
     try {
       const start = Date.now();
       // Each CID is independent and held ones are skipped, so retries converge.
@@ -562,6 +557,7 @@ export class CacheIntake {
         if (await store.isCached(c).catch(() => false)) {
           // Keep what we have, but record the owner: pushed bytes carry none,
           // and a re-publish moves the owner's persisted publish time.
+          if (!claimOf(await store.getClaims(c), owner.uploaderPub)) await note();
           await store.recordOwner(c, owner);
           await this.notePublished(c, owner);
           this.releaseUnclaimed(c);
@@ -569,7 +565,7 @@ export class CacheIntake {
           // Files taken in side by side each had room at the start.
           console.warn(`[StorageManager] ${req.cid.slice(0, 16)}… stopped: the space offered is used up`);
           return false;
-        } else if (await this.fetchFor(c, req, claim, providedFallbacks, slices.get(c))) {
+        } else if (await note().then(() => this.fetchFor(c, req, claim, providedFallbacks, slices.get(c)))) {
           await this.notePublished(c, owner);
           this.releaseUnclaimed(c);
         } else {
@@ -614,6 +610,7 @@ export class CacheIntake {
           + `${req.uploaderPub.slice(0, 12)}…: ${why}`);
         return false;
       }
+      whole = true;
       console.log(`[StorageManager] Cached ${req.cid.slice(0, 16)}... in ${latencyMs}ms`);
       this.deps.emit('storage:cached', { pub: myProviderPub, cid: req.cid });
       return true;
@@ -621,6 +618,7 @@ export class CacheIntake {
       console.warn(`[StorageManager] Failed to cache ${req.cid.slice(0, 16)}...: ${errStr(err)}`);
       return false;
     } finally {
+      if (noted) await store.tookIn(req.cid, owner.uploaderPub, allCids, whole).catch(err => console.warn(`[StorageManager] ${req.cid.slice(0, 16)}…: what came of it is not filed: ${errStr(err)}`));
       mine.delete(req.cid);
       if (mine.size === 0 && this.takingIn.get(req.uploaderPub) === mine) this.takingIn.delete(req.uploaderPub);
     }

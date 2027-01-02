@@ -6,11 +6,12 @@
 import { isFileAddress, MAX_REFUSED } from '../../engine/core/label';
 import type { KeyValueStore } from '../kv';
 import type { SmokeStore } from '../smoke-store';
+import { claimOf, heldForSomeone } from './claims';
 
 const KEY = 'neuronchain_refused_files';
 
 export interface RefusedDeps {
-  store: Pick<SmokeStore, 'isStarted' | 'cascadeOf' | 'deleteHeld'>;
+  store: Pick<SmokeStore, 'isStarted' | 'partsOf' | 'takings' | 'tookIn' | 'namedBy' | 'getClaims' | 'listedByAnotherRoot' | 'releaseClaim' | 'deleteHeld'>;
   kv: () => KeyValueStore;
   /** Part of a file this node uploaded: its only copy may be here. */
   isOwnUpload: (cid: string) => boolean;
@@ -56,12 +57,23 @@ export class RefusedFiles {
   /** At the start: what the last visit ended too early to delete. */
   async dropAll(): Promise<void> { for (const cid of this.list()) await this.drop(cid).catch(e => console.warn(`[StorageManager] ${cid.slice(0, 16)}… is refused, but still here:`, e)); }
 
-  /** Whoever it was held for. What is on today's shelf stays on the disk until the day is over, and is served to nobody (SmokeStore.dropBytes); what another file here lists, too. */
+  /**
+   * The root whoever it is held for, its parts only for those who had the file kept here: who asked for it says what its parts are, and may have named another's file
+   * among them. What is on today's shelf stays on the disk until the day is over, and is served to nobody (SmokeStore.dropBytes).
+   */
   private async drop(cid: string): Promise<void> {
     const { store, isOwnUpload } = this.deps;
     if (!store.isStarted() || isOwnUpload(cid)) return;
-    for (const c of await store.cascadeOf(cid)) if (!isOwnUpload(c)) await store.deleteHeld(c);
+    const parts = await store.partsOf(cid), taking = await store.takings(cid), opened = await store.namedBy(cid);
+    const lists = [...((await store.getClaims(cid))?.claims ?? []).map(({ uploaderPub }) => ({ owner: uploaderPub, cids: parts })), ...taking];
+    for (const { owner, cids } of lists) for (const c of cids) {
+      if (c === cid || isOwnUpload(c) || !claimOf(await store.getClaims(c), owner) || await store.listedByAnotherRoot(c, cid, owner)) continue;
+      if (await store.releaseClaim(c, owner)) await store.deleteHeld(c);
+    }
+    // Opened here and held for nobody.
+    for (const c of opened) if (c !== cid && !isOwnUpload(c) && !heldForSomeone(await store.getClaims(c)) && !await store.listedByAnotherRoot(c, cid)) await store.deleteHeld(c);
     await store.deleteHeld(cid);
+    for (const t of taking) await store.tookIn(cid, t.owner, t.cids, false);
     this.deps.dropped(cid);
   }
 }

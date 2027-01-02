@@ -3523,12 +3523,15 @@ a publisher says of itself is blurred from the start.
 - **Refusing a file on one's own disk** (`network/storage/refused.ts`; in the app, or
   `refuse` in a server's settings): what is here of it is served to nobody from then
   on and is off the disk within a day, for blocks on a shelf signed today wait for
-  the day's end, as with a file its owner deletes. It is not taken in again by a
-  request, a push, a replacement or a stand-in's call. Nobody is told: to its owner
-  this is a holder that does not have it, and a repair follows. By address only: the
-  same content published anew is another file, since what a request lists under a
-  root may be anybody's, and refusing by parts would let one person have another's
-  files dropped. The price: the owner's line there no longer fits what is here, so
+  the day's end, as with a file its owner deletes. Its address is not taken in again
+  by a request, a push, a replacement or a stand-in's call, nor as a part of another
+  file. Nobody is told: to its owner this is a holder that does not have it, and a
+  repair follows. What a request lists under a root may be anybody's, so its parts go
+  only for those who had that file kept here; somebody else's claim on them stays.
+  What is being taken in is written down first (`SmokeStore.taking`), or the parts of
+  a file that never came whole would stay. By address only: the same content
+  published anew is another file, and a small part its owner pushes without a request
+  that awaits it can lie here for ten minutes. The price: the owner's line there no longer fits what is here, so
   until their app asks again the holder is not paid for their other files.
 - **Not built**: lists by people one trusts; a relay operator refusing a file's record.
 

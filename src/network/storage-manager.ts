@@ -462,6 +462,7 @@ export class StorageManager extends EventEmitter {
       forgetOwned: cid => this.forgetOwnedCid(cid),
       isOwnUpload: cid => this.ownCids.has(cid),
       refuses: cid => this.refused.has(cid),
+      dropRefused: () => this.refused.dropAll(),
       broadcastLocalProviders: () => this.broadcastStorageStatsForLocalProviders(),
     };
     const asHolder = {
@@ -1162,8 +1163,7 @@ export class StorageManager extends EventEmitter {
     }
     this.domains.invalidate();
     // After the own CIDs are known: held bytes no request claimed expire too.
-    void this.intake.adoptUnclaimed().catch(() => {});
-    void this.refused.dropAll();
+    void this.intake.adoptUnclaimed().catch(() => {}).then(() => this.refused.dropAll());
 
     // Every storage message arrives point to point on the smoke channel: none rides a topic (DECISIONS.md D8).
     this.store.onProviderProof = async (nonce) => answerProviderProof(

@@ -182,7 +182,7 @@ describe('delete/replace handlers', () => {
           if (owner && !(cid in uploader)) uploader[cid] = owner.uploaderPub;   // one claimant per CID in this fake
         },
         getClaims: async (cid: string) => (uploader[cid] ? { claims: [{ uploaderPub: uploader[cid], publishedAt: 0 }] } : null),
-        saveCacheGroup: async () => {},
+        saveCacheGroup: async () => {}, taking: async () => {}, tookIn: async () => {},
         storageUsedBytes: async () => 0,
         getSmokeHostname: async () => 'smoke://holder',
       } as unknown as WithdrawalDeps['store'],
