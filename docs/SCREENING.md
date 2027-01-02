@@ -91,7 +91,7 @@ what a lie does to others, not only to its teller.
 Same family, 2026-10-17: the relay's smoke hub let any client register any
 address, taking another peer's messages (first live holder wins since then, and
 since 2026-12-19 a register must be signed by the address's own key over the
-socket's nonce — `relay/smoke-hub.ts`), and `handleReplaceRequest` read a provider
+socket's nonce — `relay/smoke-hub.ts`), and the handler of replace requests (gone since 2027-01-02) read a provider
 with **no** `deviceId` as "this device" and could publish a custody
 self-receipt it had no right to. An absent identifier must fail closed —
 `servesFromThisDevice` (`network/storage/ownership.ts`).
@@ -1006,6 +1006,16 @@ were lost (S90). Whatever passes messages on is measured with more receivers tha
 what did NOT arrive, not only how fast the rest did.
 
 A setting kept by a comment ("without it nothing flows") is measured again once what it worked around is fixed.
+
+### 46. Dropped from one list while another loop still acts on it (2027-01-02)
+
+A device took a file's deletion into its index, and its repair loop, which walks another list, went on placing the file with ever newer
+requests, until the deletion itself was refused as old (S92).
+
+**Screen for:** a fact kept in two places, where the event updates one. List every loop that acts on the thing, and let the cure look at
+the state ("sent out here, and withdrawn") at each round: a hook on the event misses its moment when the app stops in between, and fires too
+early when a newer record is still to be read. And a message that does two things at once (take this, drop that) needs every rule of both;
+two messages that exist already need none.
 
 ## Stress-test for these
 

@@ -1,6 +1,6 @@
 /**
  * A person with two devices: one placed the file, the other deletes it. The one that placed it goes on repairing it with requests newer than
- * the deletion, and would bring it back for good (ARCHITECTURE.md §13). Here the second device is its signature on the relays' records.
+ * the deletion, and would bring it back for good (ARCHITECTURE.md §13 S92). Here the second device is its signature on the relays' records.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { world, HOUR, type World } from './test-world';

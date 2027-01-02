@@ -93,8 +93,7 @@ previous code. Defect classes: SCREENING.md §1, §13, §17, §18.
   2026-09-21. An owner's confirmation now reads its own newest verified record,
   tombstones included (`newestVerifiedFor`), and no archive answering is a
   failure rather than an empty result.
-- **Replace requests fail closed on "was I a holder"** (`servesFromThisDevice`),
-  and a stranger's signed delete no longer touches the owner's bookkeeping.
+- **A stranger's signed delete no longer touches the owner's bookkeeping.**
 
 ## Reframe (Lucian, 2026-09-21) — read this before the option table
 
