@@ -18,7 +18,7 @@ import { bindSlot, dropBinding, euclideanDistance, faceDB, FACE_MATCH_THRESHOLD,
 import { pendingFaceUses } from './face-slots.js';
 import { nameKey, usernameRegistry, markUsernamesDirty, saveUsernames } from './usernames.js';
 import { isValidRootName } from '../src/engine/core/sub-accounts.js';
-import { recordOperator } from './generation.js';
+import { getGeneration, recordOperator, wipeUnfinished } from './generation.js';
 import { checkIpLimit, recordIpVerification, IP_MAX_PER_DAY } from './rate-limit.js';
 import type { AttesterKey } from './identity-keys.js';
 
@@ -47,6 +47,9 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
   if (!checkIpLimit(req.ip, network)) {
     return { ok: false, status: 429, error: `Rate limit: max ${IP_MAX_PER_DAY[network]} verifications per IP per 24h`, refusal: 'rate' };
   }
+  const wiping = () => network === 'testnet' && wipeUnfinished(), generation = getGeneration();
+  const reset: AttestOutcome = { ok: false, status: 503, error: 'The check could not be completed - try again later', refusal: 'storage' };
+  if (wiping()) return reset;
   const faceMax = FACE_MAX[network];
   // Distance match, never hash (bins flip between sessions).
   const matchedFace = findMatchingFace(descriptor, network);
@@ -101,6 +104,8 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
     if (username && usernameRegistry.get(name) === claim) { if (existing) usernameRegistry.set(name, existing); else usernameRegistry.delete(name); markUsernamesDirty(); }
     return { ok: false, status: 503, error: 'The check could not be completed - try again later', refusal: 'storage' };
   }
+  // A reset came during the wait: this face is gone again, and an attestation for it would be a free one.
+  if (wiping() || (network === 'testnet' && getGeneration() !== generation)) return reset;
 
   const nullifier = req.anchor ?? `${nid}#${slot}`;
   const attestation = createAttestation({ network, accountId }, {

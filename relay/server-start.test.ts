@@ -46,8 +46,16 @@ it('a second relay beside a running one ends before it opens a store, and the fi
 }, 150_000);
 
 it('a relay told to stop keeps the port until its stores are written: one started meanwhile must not read them', async () => {
-  const r = relay(dirOf('stopping'));
-  await until(() => fetch('http://127.0.0.1:39392/relay-info').then(async a => (await a.json() as { ready?: boolean }).ready === true, () => false));
+  const dir = dirOf('stopping'), names = join(dir, '.relay-usernames.json'), generation = join(dir, '.relay-generation.json');
+  // A wipe of the testnet was cut off: it is finished before anybody is answered, and no other relay is there to ask.
+  writeFileSync(generation, '{"generation":3,"wipingTo":4}');
+  writeFileSync(names, JSON.stringify(['testnet', 'mainnet'].map(n => [`${n}:alice`, { accountId: `key-${n}`, nid: 'n' }])));
+  const r = relay(dir);
+  await until(() => fetch('http://127.0.0.1:39392/relay-info').then(async a => {
+    const info = await a.json() as { ready?: boolean; generation: number };
+    expect([info.generation, readFileSync(generation, 'utf8'), /key-testnet/.test(readFileSync(names, 'utf8')), /key-mainnet/.test(readFileSync(names, 'utf8'))]).toEqual([4, '4', false, true]);
+    return info.ready === true;
+  }, () => false));
   r.stop();
   await until(() => r.said.includes('STORES WRITTEN'));
   const taken = await new Promise(ok => {

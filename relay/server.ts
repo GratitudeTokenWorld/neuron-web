@@ -55,7 +55,7 @@ import { pickSet } from './judge/tickets.js';
 import { peerAbleAsker } from './judge/absence.js';
 import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { loadUsernames, saveUsernames } from './usernames.js';
-import { loadGeneration, loadOperators } from './generation.js';
+import { continueWipe, loadGeneration, loadOperators, saveOperators, wipeUnfinished } from './generation.js';
 import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
 import { admissionPolicyFor, engineBlockStore, loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy, judgedBy } from './engine-blocks.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
@@ -116,6 +116,8 @@ function startTimers() {
   setInterval(retireExpiredTombstones, TOMBSTONE_SWEEP_MS).unref?.();
   every(TOMBSTONE_SWEEP_MS, () => { sweepHolderLists(); return saveHolderLists(); }, 'holder lists');
   every(5_000, saveUsernames, 'usernames');
+  every(5_000, saveOperators, 'operators');
+  every(5_000, continueWipe, 'the testnet wipe');
   every(5_000, async () => { await Promise.all([saveSendOutcomes(), saveSubCuts(), saveUnseen(), saveUbiPot()]); }, 'referee state');
 }
 
@@ -162,6 +164,8 @@ async function main() {
   // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
   if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUnseen(); await loadUbiPot(); await loadAttendance(); await loadPresenceHistory(); await loadGives(); setLogKey(attester); await loadOpenLog(); await loadVotes(); await loadLabels(); await loadDayChecks(); await loadDayPay(); await loadOwnChecks(); }
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); await loadHolderLists(); }
+  // Cut off by a crash or a stop: done from this disk, with no other relay asked, and before anybody is answered.
+  await continueWipe();
   startTimers();
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
@@ -173,6 +177,7 @@ async function main() {
     onHeard((network, pub, ts, checkMe, kind) => noteHeard(network, pub, ts, checkMe, Date.now(), kind));
     setInterval(() => {
       for (const network of ['testnet', 'mainnet']) {
+        if (network === 'testnet' && wipeUnfinished()) continue;
         attendanceTick(network, { me: attester, referees: refereesOf(network), persons: pub => personsOf(network, pub), revoked: pub => isRevoked(network, pub),
           missing: pub => requestArchiveBackfill(pub, network, -1), ask: askPeers })
           .catch(e => console.error(`[Day] ${network}: this step failed, tried again in a minute:`, e));

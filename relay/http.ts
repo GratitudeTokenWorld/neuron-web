@@ -13,7 +13,7 @@ import type { Socket } from 'net';
 import { promises as fs } from 'fs';
 import { LISTEN, PORT, PUBLIC_HOST, RELOAD_LOG_FILE, RELOAD_LOG_MAX_BYTES, RELOAD_LOG_MAX_LINE, TLS_HOST } from './config.js';
 import { tlsRelayAddr } from '../src/network/account-resolver.js';
-import { getGeneration, getOperators } from './generation.js';
+import { getGeneration, getOperators, wipeUnfinished } from './generation.js';
 import { mintTurnCredentials, readTurnSecret } from './turn.js';
 import {
   handleProviders, handleFiles, handleResolve, handleBlock, handleHeadProof, handleToken, handlePendingSends, handleClaims, handleCheckpointStart,
@@ -129,6 +129,13 @@ export function createRelayHttpServer(ctx: RelayHttpContext, server: Server = cr
       // fails and only one custodian answers (B4).
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-network');
       if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+    }
+
+    // Seconds, unless the disk fails (generation.ts). Of both networks: where a body names it, a caller could name the other one and have a referee sign.
+    if (wipeUnfinished() && (req.method === 'POST' || req.url?.startsWith('/outcome?'))) {
+      res.writeHead(503, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Retry-After': '10' });
+      res.end(JSON.stringify({ error: 'the test network is being reset here - try again shortly' }));
+      return;
     }
 
     try {

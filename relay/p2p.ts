@@ -231,7 +231,7 @@ async function wireRelayNode(node: RelayNode) {
       try {
         const network = networkFromTopic(topic);
         if (network !== 'testnet') return; // reset is testnet-only
-        handleResetMessage(network, JSON.parse(new TextDecoder().decode(msg.data)));
+        void handleResetMessage(network, JSON.parse(new TextDecoder().decode(msg.data)));
       } catch { /* malformed */ }
       return;
     }

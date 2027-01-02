@@ -1,8 +1,10 @@
 import './test-data-dir.js';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { existsSync, readFileSync } from 'fs';
+import type { AddressInfo } from 'net';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import {
-  getGeneration, getOperators, handleResetMessage, performTestnetWipe, recordOperator,
+  getGeneration, getOperators, handleResetMessage, loadGeneration, performTestnetWipe, recordOperator,
 } from './generation.js';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -33,6 +35,8 @@ import { holderListStore } from './holder-lists.js';
 import { keyBlobStore } from './keyblobs.js';
 import { recoveryShareStore } from './recovery.js';
 import { engineBlockStore } from './engine-blocks.js';
+import { PERSONHOOD_JUDGED } from '../src/engine/core/attestation.js';
+import { syntheticDescriptor } from '../src/core/test-face.js';
 import { FACE_MODEL } from '../src/core/face/sface.js';
 
 function seedEverything() {
@@ -48,10 +52,10 @@ function seedEverything() {
 }
 
 describe('performTestnetWipe', () => {
-  it('clears every account-derived store, testnet faces included', () => {
+  it('clears every account-derived store, testnet faces included', async () => {
     seedEverything();
     recordOperator('testnet', 'op-1');
-    performTestnetWipe(getGeneration() + 5, 'test');
+    await performTestnetWipe(getGeneration() + 5, 'test');
     for (const store of [accountStore, fileStore, holderListStore, keyBlobStore, recoveryShareStore, engineBlockStore, usernameRegistry, pendingFaceUses]) {
       expect(store.size).toBe(0);
     }
@@ -59,9 +63,9 @@ describe('performTestnetWipe', () => {
     expect(getOperators()).toEqual([]);
   });
 
-  it('adopts the new generation', () => {
+  it('adopts the new generation', async () => {
     const g = getGeneration() + 3;
-    performTestnetWipe(g, 'test');
+    await performTestnetWipe(g, 'test');
     expect(getGeneration()).toBe(g);
   });
 });
@@ -69,8 +73,8 @@ describe('performTestnetWipe', () => {
 describe('a testnet reset leaves the other network whole (S62)', () => {
   const NETS = ['testnet', 'mainnet'];
 
-  it('every store in memory keeps exactly its mainnet entries', () => {
-    performTestnetWipe(getGeneration() + 1, 'test');
+  it('every store in memory keeps exactly its mainnet entries', async () => {
+    await performTestnetWipe(getGeneration() + 1, 'test');
     const stores: Array<Map<string, unknown>> = [accountStore, fileStore, holderListStore, keyBlobStore, recoveryShareStore, engineBlockStore, usernameRegistry, pendingFaceUses, presenceStore, probeResultStore];
     for (const network of NETS) {
       for (const s of stores) {
@@ -79,7 +83,7 @@ describe('a testnet reset leaves the other network whole (S62)', () => {
       }
       tickets.set(`self:${network}:a`, { ticket: { network } } as never);
     }
-    performTestnetWipe(getGeneration() + 1, 'test');
+    await performTestnetWipe(getGeneration() + 1, 'test');
     for (const s of stores) { expect([...s.keys()]).toEqual(['mainnet:a:b']); s.clear(); }
     expect([...tickets.keys()]).toEqual(['self:mainnet:a']);
     tickets.clear();
@@ -109,7 +113,7 @@ describe('a testnet reset leaves the other network whole (S62)', () => {
     before.close();
     await loadDayPay();
 
-    performTestnetWipe(getGeneration() + 1, 'test');
+    await performTestnetWipe(getGeneration() + 1, 'test');
     for (const [file, , , save] of files) {
       await save();
       const kept = JSON.parse(await fs.readFile(file, 'utf8')) as Array<[string]>;
@@ -139,15 +143,139 @@ describe('a testnet reset leaves the other network whole (S62)', () => {
     expect(found).toBeGreaterThan(17);
   });
 
-  it('nobody becomes an operator of the testnet by an account on the other network', () => {
-    performTestnetWipe(getGeneration() + 1, 'test');
+  it('every store that is saved is written by a wipe and a stop', async () => {
+    const own = await fs.readFile('relay/generation.ts', 'utf8'), at = own.indexOf('const SAVES'), list = own.slice(at, own.indexOf('];', at));
+    let found = 0;
+    for (const f of await fs.readdir('relay')) {
+      if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue;
+      for (const [, name] of (await fs.readFile(`relay/${f}`, 'utf8')).matchAll(/export (?:async )?(?:function|const) (save\w+)/g)) {
+        if (name === 'saveStores') continue;
+        found++;
+        expect(list, `${f}: ${name}`).toMatch(new RegExp(`\\b${name}\\b`));
+      }
+    }
+    expect(found).toBeGreaterThan(19);
+  });
+
+  it('nobody becomes an operator of the testnet by an account on the other network', async () => {
+    await performTestnetWipe(getGeneration() + 1, 'test');
     recordOperator('mainnet', 'm');
     expect(getOperators()).toEqual([]);
   });
 });
 
+describe('a wipe that is cut off', () => {
+  const NETS = ['testnet', 'mainnet'], BEFORE = 4, TO = 7;
+  const face = (network: string) => ({ model: FACE_MODEL, descriptor: new Array(128).fill(0.1), count: 1, network, nid: `nid-${network}`, bound: { [`key-${network}`]: 0 } });
+  const files: Array<[string, (n: string) => unknown]> = [
+    [config.FACE_DB_FILE, face], [config.USERNAMES_FILE, n => [`${n}:alice`, { accountId: `key-${n}`, nid: 'n' }]],
+    [config.RECOVERY_SHARES_FILE, n => ({ accountId: `key-${n}`, nid: 'n', network: n, shareHex: '00', ts: 1, fails: 0, lockedUntil: 0 })],
+    [config.SUB_CUTS_FILE, n => [`${n}:key-${n}`, { covered: 1 }]],
+  ];
+  /** A new process on the same disk, as server.ts starts it. */
+  async function start() {
+    vi.resetModules();
+    const g = await import('./generation.js'), stores = [await import('./face.js').then(m => m.loadFaceDB), await import('./usernames.js').then(m => m.loadUsernames), await import('./recovery.js').then(m => m.loadRecoveryShares), await import('./sub-cuts.js').then(m => m.loadSubCuts)];
+    await g.loadOperators(); await g.loadGeneration();
+    for (const load of stores) await load();
+    const pay = await import('./day-pay.js');
+    return { ...g, die: () => pay.closeDayPay() };
+  }
+  const nets = (file: string) => NETS.filter(n => readFileSync(file, 'utf8').includes(`key-${n}`));
+  async function seed() {
+    closeDayPay();
+    for (const [file, row] of files) { await fs.writeFile(file, JSON.stringify(NETS.map(row))); await fs.rm(`${file}.bak`, { force: true }); }
+    await fs.writeFile(config.OPERATORS_FILE, '["op"]');
+    await fs.writeFile(config.GENERATION_FILE, String(BEFORE));
+  }
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('at any write, is finished by the next start from its own disk, and the other network keeps all', async () => {
+    for (const m of ['log', 'error', 'warn'] as const) vi.spyOn(console, m).mockImplementation(() => {});
+    const real = fs.rename.bind(fs);
+    let cut = 0, done = false;
+    for (; !done; cut++) {
+      await seed();
+      const first = await start();
+      let writes = 0;
+      // The power goes before the write number `cut`: nothing after it reaches the disk.
+      const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => { if (writes++ >= cut) throw new Error('gone'); await real(from, to); });
+      await first.performTestnetWipe(TO, 'test');
+      rename.mockRestore();
+      done = !first.wipeUnfinished();
+      first.die();
+
+      const second = await start();
+      // Nothing was touched before it was written down that the wipe began.
+      const begun = cut > 0;
+      expect([cut, second.wipeUnfinished(), second.getGeneration()]).toEqual([cut, begun && !done, done ? TO : BEFORE]);
+      if (!begun) for (const [file] of files) expect(nets(file)).toEqual(NETS);
+      await second.continueWipe();
+      second.die();
+      if (begun) {
+        for (const [file] of files) expect([cut, file, nets(file)]).toEqual([cut, file, ['mainnet']]);
+        expect([readFileSync(config.GENERATION_FILE, 'utf8'), readFileSync(config.OPERATORS_FILE, 'utf8'), existsSync(`${config.FACE_DB_FILE}.bak`)]).toEqual([String(TO), '[]', false]);
+      }
+    }
+    expect(cut).toBeGreaterThan(5);   // the beginning, four stores, the operators, the end
+  });
+
+  it('by a full disk, is tried again by the timer and goes on where it stopped; a higher reset meanwhile is followed', async () => {
+    for (const m of ['log', 'error'] as const) vi.spyOn(console, m).mockImplementation(() => {});
+    await seed();
+    const g = await start(), real = fs.rename.bind(fs);
+    const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => { if (to === config.SUB_CUTS_FILE) throw new Error('ENOSPC'); await real(from, to); });
+    await g.performTestnetWipe(TO, 'test');
+    expect([g.wipeUnfinished(), g.getGeneration(), JSON.parse(readFileSync(config.GENERATION_FILE, 'utf8'))]).toEqual([true, TO, { generation: BEFORE, wipingTo: TO }]);
+    await expect(g.continueWipe()).rejects.toThrow();
+    await g.performTestnetWipe(TO - 1, 'an older one');
+    await g.performTestnetWipe(TO + 1, 'another');
+    expect(JSON.parse(readFileSync(config.GENERATION_FILE, 'utf8'))).toEqual({ generation: TO, wipingTo: TO + 1 });
+    rename.mockRestore();
+    await g.continueWipe();
+    expect([g.wipeUnfinished(), g.getGeneration(), readFileSync(config.GENERATION_FILE, 'utf8')]).toEqual([false, TO + 1, String(TO + 1)]);
+    g.die();
+  });
+
+  it('takes no sign-up, share or blob and signs nothing until it is finished; the other network may still sign up', async () => {
+    for (const m of ['log', 'error'] as const) vi.spyOn(console, m).mockImplementation(() => {});
+    await seed();
+    const g = await start(), { attestFace } = await import('./attest.js'), { createRelayHttpServer } = await import('./http.js'), real = fs.rename.bind(fs);
+    const key = generateKeyPair(), judged = (network: 'testnet' | 'mainnet', who: string) => attestFace({ descriptor: syntheticDescriptor(who), accountId: generateKeyPair().pub, username: '', network, ip: '198.51.100.4', type: PERSONHOOD_JUDGED, typeVersion: 1 }, key);
+    // One that was under way when the reset came: its face is gone, so it gets no attestation.
+    const under = judged('testnet', 'a');
+    const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => { if (to === config.SUB_CUTS_FILE) throw new Error('ENOSPC'); await real(from, to); });
+    await g.performTestnetWipe(TO, 'test');
+    expect(await under).toMatchObject({ ok: false, status: 503 });
+    expect(await judged('testnet', 'b')).toMatchObject({ ok: false, status: 503 });
+    expect((await judged('mainnet', 'c')).ok).toBe(true);
+    expect((await import('./face.js')).faceDB().map(f => f.network)).toEqual(['mainnet', 'mainnet']);
+    const server = createRelayHttpServer({ peerId: '', signingPubKeyStr: '', attester: key, relayAddrs: () => [] } as never);
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`, post = (path: string, network = 'testnet') => fetch(base + path, { method: 'POST', headers: { 'x-network': network }, body: '{}' }).then(r => r.status);
+    try {
+      // A caller that names the other network in the header could still name this one in the body.
+      expect([await post('/recovery-share'), await post('/keyblob'), await post('/checkpoint', 'mainnet'), await post('/recall'), (await fetch(`${base}/outcome?network=testnet&send=${'ab'.repeat(32)}`)).status]).toEqual([503, 503, 503, 503, 503]);
+      expect((await (await fetch(`${base}/relay-info`)).json() as { generation: number }).generation).toBe(TO);
+      rename.mockRestore();
+      await g.continueWipe();
+      expect([await post('/recovery-share'), await post('/keyblob')]).toEqual([400, 400]);
+      expect((await judged('testnet', 'b')).ok).toBe(true);
+    } finally { await new Promise(r => { server.close(r); server.closeAllConnections(); }); g.die(); }
+  });
+
+  it('a generation file that says neither stops the relay', async () => {
+    for (const bad of ['{"generation":4}', '{"wipingTo":5}', '{"generation":4,"wipingTo":"5"}', '[4]']) {
+      await fs.writeFile(config.GENERATION_FILE, bad);
+      await expect(loadGeneration(), bad).rejects.toThrow('not a generation');
+      expect(readFileSync(config.GENERATION_FILE, 'utf8')).toBe(bad);
+    }
+    await fs.rm(config.GENERATION_FILE);
+  });
+});
+
 describe('recordOperator', () => {
-  beforeEach(() => { performTestnetWipe(getGeneration() + 1, 'test'); });
+  beforeEach(async () => { await performTestnetWipe(getGeneration() + 1, 'test'); });
 
   it('elects the first OPERATOR_COUNT distinct accounts, in order, and no more', () => {
     for (let i = 0; i < OPERATOR_COUNT + 2; i++) { recordOperator('testnet', `acct-${i}`); recordOperator('testnet', `acct-${i}`); }
@@ -157,37 +285,37 @@ describe('recordOperator', () => {
 
 describe('handleResetMessage — wipe ONLY on an operator-signed testnet reset', () => {
   const op = generateKeyPair();
-  beforeEach(() => {
-    performTestnetWipe(getGeneration() + 1, 'test');
+  beforeEach(async () => {
+    await performTestnetWipe(getGeneration() + 1, 'test');
     recordOperator('testnet', op.pub);
   });
   const reset = (signer: { priv: string }, operatorPub: string, generation: number, resetAt = 42) =>
     ({ operatorPub, generation, resetAt, signature: sign(`reset:${generation}:${resetAt}`, signer.priv) });
 
-  it('wipes on a valid operator signature', () => {
+  it('wipes on a valid operator signature', async () => {
     seedEverything();
     const g = getGeneration() + 1;
-    handleResetMessage('testnet', reset(op, op.pub, g));
+    await handleResetMessage('testnet', reset(op, op.pub, g));
     expect(getGeneration()).toBe(g);
     expect(accountStore.size).toBe(0);
   });
 
-  it('ignores a non-operator, a forged signature, a tampered generation, mainnet, and a missing resetAt', () => {
+  it('ignores a non-operator, a forged signature, a tampered generation, mainnet, and a missing resetAt', async () => {
     seedEverything();
     const g0 = getGeneration();
     const stranger = generateKeyPair();
-    handleResetMessage('testnet', reset(stranger, stranger.pub, g0 + 1));          // signs as itself
-    handleResetMessage('testnet', reset(stranger, op.pub, g0 + 1));                // claims to be the operator
-    handleResetMessage('testnet', { ...reset(op, op.pub, g0 + 1), generation: g0 + 9 }); // replayed with a new generation
-    handleResetMessage('mainnet', reset(op, op.pub, g0 + 1));                      // reset is testnet-only
-    handleResetMessage('testnet', { ...reset(op, op.pub, g0 + 1), resetAt: '42' });
+    await handleResetMessage('testnet', reset(stranger, stranger.pub, g0 + 1));          // signs as itself
+    await handleResetMessage('testnet', reset(stranger, op.pub, g0 + 1));                // claims to be the operator
+    await handleResetMessage('testnet', { ...reset(op, op.pub, g0 + 1), generation: g0 + 9 }); // replayed with a new generation
+    await handleResetMessage('mainnet', reset(op, op.pub, g0 + 1));                      // reset is testnet-only
+    await handleResetMessage('testnet', { ...reset(op, op.pub, g0 + 1), resetAt: '42' });
     expect(getGeneration()).toBe(g0);
     expect(accountStore.size).toBe(1);
   });
 });
 
 describe('releaseStaleFaceUses — an abandoned attempt gives back its name, never its slot (F1, D0)', () => {
-  beforeEach(() => { performTestnetWipe(getGeneration() + 1, 'test'); });
+  beforeEach(async () => { await performTestnetWipe(getGeneration() + 1, 'test'); });
 
   it('after the TTL, gives back the name — but only a name THIS attempt still holds — and keeps every slot', () => {
     setFaceDB([
@@ -208,10 +336,10 @@ describe('releaseStaleFaceUses — an abandoned attempt gives back its name, nev
     expect(usernameRegistry.get('testnet:bob')).toEqual({ accountId: 'acct-other', nid: 'n2' });
   });
 
-  it('a testnet wipe leaves the humans of another network as they were', () => {
+  it('a testnet wipe leaves the humans of another network as they were', async () => {
     const face = { model: FACE_MODEL, descriptor: new Array(128).fill(0), count: 1, nid: 'n1', bound: { k: 0 } };
     setFaceDB([{ ...face, network: 'testnet' }, { ...face, network: 'mainnet' }]);
-    performTestnetWipe(getGeneration() + 1, 'test');
+    await performTestnetWipe(getGeneration() + 1, 'test');
     expect(faceDB()).toHaveLength(1);
     expect(faceDB()[0]).toEqual({ ...face, network: 'mainnet' });
   });
