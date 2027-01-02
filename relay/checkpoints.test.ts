@@ -100,9 +100,10 @@ describe('checkpoint cosigning on the relay — its own replay, never the client
 
 describe('nothing is signed out over what this relay could forget', () => {
   /** Once without a disk that takes `file`, once with it. */
-  async function refusedUntil(file: string, ask: () => Promise<{ status: number; body: Record<string, unknown> }>) {
+  async function refusedUntil(file: string, ask: () => Promise<{ status: number; body: Record<string, unknown> }>, reopen = async () => {}) {
     rmSync(file, { force: true });
     mkdirSync(file);                       // a directory in its place: every write fails
+    await reopen();
     let without;
     try { without = await ask(); } finally { rmSync(file, { recursive: true }); }
     expect(without.status).toBe(503);
@@ -138,7 +139,8 @@ describe('nothing is signed out over what this relay could forget', () => {
     eve.append('receive', { sourceHash: sent.hash, amount: 500n, balance: eve.blocks[0]!.balance + 500n });
     archive(carol, eve);
     const ask = () => answerOf(res => handleOutcome({ url: `/outcome?network=testnet&send=${sent.hash}`, headers: {}, socket } as never, res, R1));
-    expect(await refusedUntil(SEND_OUTCOMES_FILE, ask)).toMatchObject({ kind: 'claim' });
+    const log = SEND_OUTCOMES_FILE.replace(/\.json$/, '.log');
+    expect(await refusedUntil(log, ask, () => expect(loadSendOutcomes()).rejects.toThrow())).toMatchObject({ kind: 'claim' });
     clearSendOutcomes();
     await loadSendOutcomes();
     expect(outcomeOf('testnet', sent.hash)?.kind).toBe('claim');

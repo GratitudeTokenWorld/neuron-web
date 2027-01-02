@@ -1,5 +1,6 @@
 import './test-data-dir.js';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { readFileSync } from 'fs';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { encodeBlock } from '../src/engine/core/block.js';
 import { checkpointPolicyFrom, checkpointToHex, decodeStatement, type CheckpointPolicy } from '../src/engine/core/checkpoint.js';
 import { outcomeAnswerPayload, outcomeToHex, recallRequestPayload, OUTCOME_RECALL } from '../src/engine/core/send-outcome.js';
@@ -8,8 +9,10 @@ import { TEST_ATTESTERS, testIdentityPolicy } from '../src/engine/core/test-iden
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { clearCosignerLedgers, cosignCheckpoint, cosignerView, setD21Overrides } from './checkpoints.js';
 import {
-  clearSendOutcomes, commitPool, decideRecall, isVoidedHere, outcomeOf, reconcileTentative, signedAnswer,
+  clearSendOutcomes, commitPool, decideRecall, isVoidedHere, loadSendOutcomes, outcomeOf, reconcileTentative, saveSendOutcomes, signedAnswer,
 } from './send-outcomes.js';
+import { SEND_OUTCOMES_FILE } from './config.js';
+import { Journal } from '../src/storage-node/journal.js';
 import { TestChain } from './test-chains.js';
 import { EngineLedger } from '../src/ledger/engine-ledger.js';
 
@@ -165,5 +168,73 @@ describe('the pool — committed before the checkpoint statement that lists it i
     expect(l.sendResolution(s1.hash)).toBe('pool');
     archive(now, cp);
     expect(outcomeOf('testnet', s1.hash)).toMatchObject({ kind: 'pool', onChain: true });
+  });
+});
+
+describe('what was committed, on disk', () => {
+  const LOG = SEND_OUTCOMES_FILE.replace(/\.json$/, '.log');
+  const send = (i: number) => ({ hash: i.toString(16).padStart(64, '0'), accountId: 'a', index: i });
+  /** The process gone and started again. */
+  const restart = async () => { clearSendOutcomes(); await loadSendOutcomes(); };
+  beforeEach(async () => { clearSendOutcomes(); await saveSendOutcomes(); await loadSendOutcomes(); });
+
+  it('a new send writes one entry, not the table, and nothing new writes nothing', async () => {
+    commitPool('testnet', Array.from({ length: 200 }, (_, i) => send(i)), 1);
+    await saveSendOutcomes();
+    const before = readFileSync(LOG);
+    await saveSendOutcomes();
+    expect(readFileSync(LOG).equals(before)).toBe(true);
+    commitPool('testnet', [send(999)], 2);
+    await saveSendOutcomes();
+    const after = readFileSync(LOG);
+    expect(after.subarray(0, before.length).equals(before)).toBe(true);
+    expect(after.length - before.length).toBeLessThan(300);
+    await restart();
+    expect([0, 199, 999, 500].map(i => outcomeOf('testnet', send(i).hash))).toEqual([{ kind: 'pool', at: 1 }, { kind: 'pool', at: 1 }, { kind: 'pool', at: 2 }, undefined]);
+  });
+
+  it('a failed write is refused to all who wait for it, and written by the next save with nothing new in between', async () => {
+    commitPool('testnet', [send(1)], 1);
+    await saveSendOutcomes();
+    const put = vi.spyOn(Journal.prototype, 'put').mockImplementation(() => Promise.reject(new Error('disk full')));
+    commitPool('testnet', [send(2)], 2);
+    const both = await Promise.allSettled([saveSendOutcomes(), saveSendOutcomes()]);
+    expect(both.map(r => r.status)).toEqual(['rejected', 'rejected']);
+    put.mockRestore();
+    await saveSendOutcomes();
+    await restart();
+    expect([1, 2].map(i => outcomeOf('testnet', send(i).hash)?.kind)).toEqual(['pool', 'pool']);
+  });
+
+  it('a disk that failed once is opened again by the next save', async () => {
+    const open = vi.spyOn(Journal, 'open');
+    await loadSendOutcomes();
+    (open.mock.results[0]!.value as { fd: number }).fd = 999_999;   // no such file: this journal is broken for good
+    open.mockRestore();
+    commitPool('testnet', [send(1)], 1);
+    await expect(saveSendOutcomes()).rejects.toThrow(/could not be written/);
+    await saveSendOutcomes();
+    await restart();
+    expect(outcomeOf('testnet', send(1).hash)?.kind).toBe('pool');
+  });
+
+  it('a save resolves only once what was committed during the one before it is on disk too', async () => {
+    commitPool('testnet', [send(1)], 1);
+    const first = saveSendOutcomes();
+    await Promise.resolve(); await Promise.resolve();
+    commitPool('testnet', [send(2)], 2);
+    await saveSendOutcomes();
+    expect(readFileSync(LOG, 'utf8')).toContain(send(2).hash);
+    await first;
+  });
+
+  it('a wiped entry stays gone after a restart, the other network\'s stays', async () => {
+    commitPool('testnet', [send(1)], 1); commitPool('mainnet', [send(1)], 1);
+    await saveSendOutcomes();
+    clearSendOutcomes('testnet');
+    await saveSendOutcomes();
+    await restart();
+    expect(outcomeOf('testnet', send(1).hash)).toBeUndefined();
+    expect(outcomeOf('mainnet', send(1).hash)?.kind).toBe('pool');
   });
 });

@@ -242,11 +242,9 @@ describe('NFTs on the device: one token is never both collected by the main and 
       nftReceive(shop, token, passed.hash);
       archive(...(order ? all(shop, luci, home) : all(luci, home, shop)));
       expect(ask(luci, home, before)).toMatchObject({ ok: false, status: 409, floor: passed.index });
-      const file = path.join(os.tmpdir(), `nft-claims-${process.pid}-${order}.json`);
-      await saveSendOutcomes(file);
+      await saveSendOutcomes();
       clearSendOutcomes();
-      await loadSendOutcomes(file);
-      await fs.rm(file);
+      await loadSendOutcomes();
       expect(ask(luci, home, before)).toMatchObject({ ok: false, floor: passed.index });
       expect(ask(luci, home, passed).ok).toBe(true);
     }

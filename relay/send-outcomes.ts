@@ -32,8 +32,10 @@
  * whose entry was dropped is a NEW send when gossiped again, and a recall of it
  * could be signed 360 days after a claim was. Nothing calls it yet: it belongs
  * to the step that prunes the sends.
+ *
+ * On disk is what changed (storage-node/journal.ts), not the whole table at every new send.
  */
-import { promises as fs } from 'fs';
+import path from 'path';
 import { checkpointFromHex, cosignaturesError, refereeQuorumError, type CheckpointPolicy } from '../src/engine/core/checkpoint.js';
 import { decodeBlock, type Block } from '../src/engine/core/block.js';
 import {
@@ -45,8 +47,9 @@ import type { EngineLedger } from '../src/ledger/engine-ledger.js';
 import type { EngineRow, EngineRowStore } from './engine-row-store.js';
 import type { AttesterKey } from './identity-keys.js';
 import { SEND_OUTCOMES_FILE } from './config.js';
-import { durableSaver } from './persist.js';
-import { forgetNetwork } from './network-keys.js';
+import { Journal } from '../src/storage-node/journal.js';
+import { oneAtATime } from './persist.js';
+import { forgetNetwork, ofNetwork } from './network-keys.js';
 
 export type OutcomeKind = 'claim' | 'recall' | 'pool';
 export interface OutcomeRec {
@@ -69,8 +72,9 @@ const table = new Map<string, OutcomeRec>();
 /** `${network}:${accountId}` → every send of the account up to this index is settled, its entry dropped or still here. */
 const forgotten = new Map<string, number>();
 let version = 0;
-// One file, one write: an entry must never be gone from disk before the number that replaces it is there.
-const saver = durableSaver(SEND_OUTCOMES_FILE, () => JSON.stringify([...table, ...[...forgotten].map(([k, through]) => [k, { through }])]));
+/** Keys whose value here the disk may not have; emptied by every save. */
+const unsaved = { sends: new Set<string>(), settled: new Set<string>() };
+let disk: Journal | undefined;
 const key = (network: string, hash: string) => `${network}:${hash}`;
 
 /** Bumped on every commitment: the cosigner ledger's void overlay changed (checkpoints.ts rebuilds). */
@@ -103,7 +107,7 @@ function commit(network: string, hash: string, kind: OutcomeKind, now: number, o
   const r = table.get(key(network, hash)) ?? {};
   if (r.kind === kind && (r.onChain || !onChain)) return;
   table.set(key(network, hash), { ...r, kind, at: r.kind === kind ? r.at : now, ...(onChain ? { onChain: true } : {}) });
-  version++; saver.mark();
+  version++; unsaved.sends.add(key(network, hash));
 }
 
 /**
@@ -119,7 +123,7 @@ export function noteArchivedBlock(network: string, block: Block, store: EngineRo
     if (isForgotten(network, block)) return;   // seen again, not first seen
     const k = key(network, block.hash);
     const r = table.get(k);
-    if (r?.seenAt === undefined) { table.set(k, { ...r, seenAt: now }); saver.mark(); }
+    if (r?.seenAt === undefined) { table.set(k, { ...r, seenAt: now }); unsaved.sends.add(k); }
     if (!r?.kind && store.claimedBy(network, block.hash, block.recipient)) commit(network, block.hash, 'claim', now);
   } else if (block.type === 'receive' && block.sourceHash) {
     const send = store.byHash(network, block.sourceHash);
@@ -252,7 +256,7 @@ export async function reconcileTentative(
     if (!r || r.onChain || (r.kind !== 'recall' && r.kind !== 'pool')) continue;
     if (claims.size > policy.cosigners.size - policy.k) {
       table.set(k, { ...r, kind: 'claim', at: now });
-      version++; saver.mark(); converted++;
+      version++; unsaved.sends.add(k); converted++;
       console.log(`[Outcome] ${sendHash.slice(0, 12)}… ${r.kind} → claim (${claims.size} referee(s) committed to claim)`);
     }
   }
@@ -275,44 +279,59 @@ export function forgetFinalSends(network: string, accountId: string, ledger: Eng
     const r = outcomeOf(network, b.hash);
     const final = r?.kind === 'claim' ? ledger.isClaimFinal(b.hash) : !!r?.onChain && ledger.sendResolution(b.hash) === r.kind;
     if (!final) break;
-    table.delete(key(network, b.hash));
-    for (const h of nfts) table.delete(key(network, h));
+    for (const h of [b.hash, ...nfts]) { table.delete(key(network, h)); unsaved.sends.add(key(network, h)); }
     nfts = [];
     through = b.index;
     dropped++;
   }
-  if (dropped) { forgotten.set(key(network, accountId), through); version++; saver.mark(); }
+  if (dropped) { forgotten.set(key(network, accountId), through); version++; unsaved.settled.add(key(network, accountId)); }
   return dropped;
 }
 
-export async function loadSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void> {
-  let raw: string;
-  try { raw = await fs.readFile(file, 'utf8'); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw e;
-  }
-  // Unreadable = refuse to start: starting empty forgets every recall and pool signed, and a claim could then be signed too.
-  const bad = (what: string) => { throw new Error(`send outcomes file: ${what}`); };
-  const time = (t: unknown) => (t === undefined || Number.isSafeInteger(t) ? t as number | undefined : bad('not a time'));
-  const outcomes = new Map<string, OutcomeRec>(), settled = new Map<string, number>();
-  for (const [k, r] of JSON.parse(raw) as [string, OutcomeRec & { through?: number }][]) {
-    if (typeof k !== 'string' || !r || typeof r !== 'object') bad('not an entry');
-    if (r.through !== undefined) { settled.set(k, Number.isSafeInteger(r.through) ? r.through : bad('not an index') as never); continue; }
-    if (r.kind !== undefined && r.kind !== 'claim' && r.kind !== 'recall' && r.kind !== 'pool') bad('unknown outcome');
-    const seenAt = time(r.seenAt), at = time(r.at);
-    outcomes.set(k, {
-      ...(r.kind ? { kind: r.kind } : {}), ...(seenAt !== undefined ? { seenAt } : {}), ...(at !== undefined ? { at } : {}),
-      ...(r.onChain === true ? { onChain: true } : {}),
-    });
-  }
-  for (const [k, r] of outcomes) table.set(k, r);
-  for (const [k, n] of settled) forgotten.set(k, n);
+/** May this stand in the file? A kind or time that means nothing here stops the load: read as less, a claim could be signed beside a recall. */
+function validOnDisk(tableName: string, _key: string, v: unknown): boolean {
+  if (tableName === 'settled') return Number.isSafeInteger(v);
+  if (tableName !== 'sends' || !v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const r = v as Record<keyof OutcomeRec, unknown>, time = (t: unknown) => t === undefined || Number.isSafeInteger(t);
+  return [undefined, 'claim', 'recall', 'pool'].includes(r.kind as OutcomeKind | undefined) && time(r.seenAt) && time(r.at)
+    && (r.onChain === undefined || r.onChain === true);
+}
+const openDisk = (): Journal => (disk ??= Journal.open(path.dirname(SEND_OUTCOMES_FILE), path.basename(SEND_OUTCOMES_FILE, '.json'), validOnDisk, { log: m => console.error(`[Outcome] ${m}`) }));
+function closeDisk(): void { try { disk?.close(); } catch { /* already given up */ } finally { disk = undefined; } }
+
+/** Unreadable = refuse to start: starting empty forgets every recall and pool signed, and a claim could then be signed too. */
+export async function loadSendOutcomes(): Promise<void> {
+  closeDisk();
+  const from = openDisk();   // wholly valid, or it threw
+  for (const [k, r] of from.entries('sends')) table.set(k, r as OutcomeRec);
+  for (const [k, n] of from.entries('settled')) forgotten.set(k, n as number);
+  unsaved.sends.clear(); unsaved.settled.clear();
   version++;
   console.log(`[Outcome] Loaded ${table.size} send outcome(s)`);
 }
 
 /** Persist what changed. A referee awaits this BEFORE returning a cosignature: it rejects if the commitment is not on disk. */
-export function saveSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void> { return saver.save(file); }
+export const saveSendOutcomes = oneAtATime(async () => {
+  const sends = [...unsaved.sends], settled = [...unsaved.settled];
+  if (!sends.length && !settled.length) return;
+  unsaved.sends.clear(); unsaved.settled.clear();
+  try {
+    const to = openDisk();
+    // In one turn, so one flush: an entry is never gone from disk without the number that replaces it.
+    await Promise.all([...sends.map(k => to.put('sends', k, table.get(k))), ...settled.map(k => to.put('settled', k, forgotten.get(k)))]);
+  } catch (e) {
+    for (const k of sends) unsaved.sends.add(k);
+    for (const k of settled) unsaved.settled.add(k);
+    closeDisk();   // a journal is done after one failed write: the next save opens it again
+    throw e;
+  }
+});
 
 /** Wipe (generation bump), and tests. */
-export function clearSendOutcomes(network?: string): void { forgetNetwork(network, table, forgotten); version++; saver.mark(); }
+export function clearSendOutcomes(network?: string): void {
+  for (const [m, gone] of [[table, unsaved.sends], [forgotten, unsaved.settled]] as const) {
+    for (const k of m.keys()) if (network === undefined || ofNetwork(k, network)) gone.add(k);
+  }
+  forgetNetwork(network, table, forgotten);
+  version++;
+}

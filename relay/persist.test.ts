@@ -90,7 +90,7 @@ describe('every store stops the relay on a file it cannot read, and leaves the f
     ['holder lists', config.HOLDER_LISTS_FILE, loadHolderLists],
     ['generation', config.GENERATION_FILE, loadGeneration],
     ['operators', config.OPERATORS_FILE, loadOperators],
-    ['send outcomes', config.SEND_OUTCOMES_FILE, loadSendOutcomes],
+    ['send outcomes', config.SEND_OUTCOMES_FILE.replace(/\.json$/, '.log'), loadSendOutcomes],
     ['sub cuts', config.SUB_CUTS_FILE, loadSubCuts],
     ['unseen locks', config.UNSEEN_LOCKS_FILE, loadUnseen],
     ['ubi pot', config.UBI_POT_FILE, loadUbiPot],

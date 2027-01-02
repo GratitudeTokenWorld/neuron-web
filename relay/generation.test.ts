@@ -88,7 +88,6 @@ describe('a testnet reset leaves the other network whole (S62)', () => {
   it('every store on disk keeps exactly its mainnet entries', async () => {
     const hash = 'ab'.repeat(32), rows = (row: (n: string) => unknown) => JSON.stringify(NETS.map(row));
     const files: Array<[string, (n: string) => unknown, () => Promise<unknown>, () => Promise<unknown>]> = [
-      [config.SEND_OUTCOMES_FILE, n => [`${n}:${hash}`, { kind: 'recall', at: 1 }], loadSendOutcomes, saveSendOutcomes],
       [config.SUB_CUTS_FILE, n => [`${n}:${hash}`, { covered: 1 }], loadSubCuts, saveSubCuts],
       [config.UNSEEN_LOCKS_FILE, n => [`${n}:${hash}`, 1, [['5', 5, 5]]], loadUnseen, saveUnseen],
       [config.UBI_POT_FILE, n => [n, new PotTable(D21_DEFAULTS).toJSON()], loadUbiPot, saveUbiPot],
@@ -98,6 +97,11 @@ describe('a testnet reset leaves the other network whole (S62)', () => {
       [config.OWN_CHECKS_FILE, n => [`${n} 1 ${hash}`, { due: 1 }], loadOwnChecks, saveOwnChecks],
     ];
     for (const [file, row, load] of files) { await fs.writeFile(file, rows(row)); await load(); }
+    const outcomes = () => Journal.open(path.dirname(config.SEND_OUTCOMES_FILE), path.basename(config.SEND_OUTCOMES_FILE, '.json'), () => true);
+    const signed = outcomes();
+    for (const n of NETS) { signed.putNow('sends', `${n}:${hash}`, { kind: 'recall', at: 1 }); signed.putNow('settled', `${n}:${hash}`, 4); }
+    signed.close();
+    await loadSendOutcomes();
     closeDayPay();
     const open = () => Journal.open(path.dirname(config.DAY_PAY_FILE), path.basename(config.DAY_PAY_FILE, '.json'), () => true);
     const before = open();
@@ -111,6 +115,10 @@ describe('a testnet reset leaves the other network whole (S62)', () => {
       const kept = JSON.parse(await fs.readFile(file, 'utf8')) as Array<[string]>;
       expect(kept.map(r => NETS.filter(n => ofNetwork(r[0], n))), file).toEqual([['mainnet']]);
     }
+    await saveSendOutcomes();
+    const left = outcomes();
+    expect([...left.entries('sends'), ...left.entries('settled')]).toEqual([[`mainnet:${hash}`, { kind: 'recall', at: 1 }], [`mainnet:${hash}`, 4]]);
+    left.close();
     closeDayPay();
     const after = open();
     expect([...after.entries('since'), ...after.entries('first')]).toEqual([['mainnet -', 7], ['mainnet -', 3]]);

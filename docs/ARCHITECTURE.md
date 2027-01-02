@@ -3376,7 +3376,8 @@ Not security findings, recorded so they are not lost:
 - **The relay archive is held whole** (`relay/engine-blocks.ts`). Since 2027-01-02 a save appends what is
   new (`relay/append-log.ts`) and no longer rewrites the file, but three things stay `O(archive)`: memory
   (about 2 KB a block, MEASURED once on a laptop with synthetic blocks), the start, which verifies every
-  signature again (about 4 ms each there), and the cosigner's replay. The next ceilings are in the hundreds
+  signature again (about 4 ms each there), and the cosigner's replay. The send outcomes, one entry per send,
+  are written as changes too (`relay/send-outcomes.ts`); accounts and files are still rewritten whole. The next ceilings are in the hundreds
   of thousands of blocks (SUPERNODE.md → per-shard LSM store).
 - **Block validation is `O(segment)`**: the reference accumulator recomputes from
   every hash since the chain's latest permanent checkpoint per block (64 ms at 16k

@@ -17,6 +17,8 @@ import {
   clearSendOutcomes, commitPool, decideRecall, forgetFinalSends, isForgotten, loadSendOutcomes, outcomeOf, saveSendOutcomes, sendOutcomeCount, settledThrough, signedAnswer,
 } from './send-outcomes.js';
 import { clearSubCuts, decideSubCut, loadSubCuts } from './sub-cuts.js';
+import { frameBatch } from '../src/storage-node/journal.js';
+import { SEND_OUTCOMES_FILE } from './config.js';
 
 /**
  * The referee's table bounded (§4.6 prerequisite 3), attacked: once an entry is
@@ -151,13 +153,17 @@ describe('the attack: a forgotten claim, recalled', () => {
   });
 
   it('nor after a restart: the number is in the same file as the entries it replaced', async () => {
-    const file = join(await fs.mkdtemp(join(tmpdir(), 'settled-')), 'outcomes.json');
     const { alice, claimed, waiting } = scene();
+    await saveSendOutcomes();                               // the entry is on disk before it is dropped
+    const log = SEND_OUTCOMES_FILE.replace(/\.json$/, '.log'), before = (await fs.readFile(log)).length;
     forget(alice);
-    await saveSendOutcomes(file);
+    await saveSendOutcomes();
+    const wrote = (await fs.readFile(log)).subarray(before).toString();
+    expect(wrote).toContain(`"sends","testnet:${claimed.hash}",null]`);
+    expect(wrote.match(/^\{"c":/gm)).toHaveLength(1);          // one flush: no crash leaves the entry gone and the number missing
     clearSendOutcomes();
     expect(isForgotten('testnet', claimed)).toBe(false);
-    await loadSendOutcomes(file);
+    await loadSendOutcomes();
     attack(alice, claimed);
     expect(outcomeOf('testnet', waiting.hash)?.seenAt).toBeDefined();
   });
@@ -179,13 +185,27 @@ describe('the attack: a forgotten claim, recalled', () => {
 describe('a referee that cannot read what it signed does not start', () => {
   it('send outcomes and sub cuts: absent is empty, anything else unreadable throws', async () => {
     const dir = await fs.mkdtemp(join(tmpdir(), 'settled-')), file = join(dir, 'x.json');
-    await loadSendOutcomes(file); await loadSubCuts(file);
-    for (const text of ['[["testnet:ab",{"kind":"rec', '[["testnet:ab",{"kind":"void"}]]', '[["testnet:ab",{"through":"9"}]]', '[["testnet:ab",{"seenAt":"9"}]]', '[7]']) {
-      await fs.writeFile(file, text);
-      await expect(loadSendOutcomes(file), text).rejects.toThrow();
+    await loadSubCuts(file);
+    await expect(loadSubCuts(dir)).rejects.toThrow();       // there, but not readable as a file
+    clearSendOutcomes(); await saveSendOutcomes(); await loadSendOutcomes();
+    const log = SEND_OUTCOMES_FILE.replace(/\.json$/, '.log'), fine = await fs.readFile(log);
+    const good: unknown[] = ['sends', 'testnet:aa', { kind: 'claim', seenAt: 1, at: 2, onChain: true }];
+    const from = (rows: unknown[][]) => fs.writeFile(log, Buffer.concat([Buffer.from('{"v":1,"from":0}\n'), frameBatch(rows.map((r, i) => `${JSON.stringify([i + 1, ...r])}\n`).join(''))]));
+    for (const bad of [
+      ['sends', 'testnet:ab', { kind: 'void' }], ['sends', 'testnet:ab', { seenAt: '9' }], ['sends', 'testnet:ab', { at: 1.5 }], ['sends', 'testnet:ab', { kind: 'recall', onChain: 'no' }],
+      ['sends', 'testnet:ab', 7], ['sends', 'testnet:ab', []], ['settled', 'testnet:ab', '9'], ['settled', 'testnet:ab', { through: 9 }], ['other', 'testnet:ab', 9],
+    ]) {
+      await from([good, bad]);
+      const before = await fs.readFile(log);
+      await expect(loadSendOutcomes(), JSON.stringify(bad)).rejects.toThrow(/unreadable/);
+      await expect(loadSendOutcomes()).rejects.toThrow();
+      expect(sendOutcomeCount()).toBe(0);                    // nothing half-loaded
+      expect((await fs.readFile(log)).equals(before)).toBe(true);
     }
-    expect(sendOutcomeCount()).toBe(0);                    // nothing half-loaded
-    await expect(loadSendOutcomes(dir)).rejects.toThrow();  // there, but not readable as a file
-    await expect(loadSubCuts(dir)).rejects.toThrow();
+    await from([good]);
+    await loadSendOutcomes();                                // what makes each of them fail is the record after it
+    expect(outcomeOf('testnet', 'aa')).toEqual({ kind: 'claim', seenAt: 1, at: 2, onChain: true });
+    clearSendOutcomes();
+    await fs.writeFile(log, fine); await loadSendOutcomes();
   });
 });
