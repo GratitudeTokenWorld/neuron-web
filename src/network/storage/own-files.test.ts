@@ -223,6 +223,17 @@ describe('a disk that does not take a record', () => {
     expect(saved.get('mine')).toMatchObject({ removed: true, timestamp: 2_000 });
     warn.mockRestore();
   });
+
+  it('a file is announced all the same, here, from another device or kept in another way', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}), saved = new Map<string, unknown>(), { files, published } = ownFiles({ saved });
+    saved.set = () => { throw new Error('ENOSPC'); };
+    await files.announce('mine', 1, undefined, alicePub, alice);
+    expect(files.adopt(announce(alice, 'theirs', 1, 1_000))).toBe(true);
+    expect(await files.keptIn('mine', alicePub, true, alice)).toBe(true);
+    await new Promise(r => setTimeout(r));                             // a rejection nobody caught fails the run
+    expect([published.map(p => [p.cid, p.slices]), [...files.index.keys()], warn.mock.calls.length]).toEqual([[['mine', undefined], ['mine', true]], ['mine', 'theirs'], 3]);
+    warn.mockRestore();
+  });
 });
 
 describe('a device opened for a few minutes at a time', () => {

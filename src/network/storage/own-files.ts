@@ -113,6 +113,11 @@ export class OwnFiles {
     if (this.unwritten.get(rec.cid) === rec) this.unwritten.delete(rec.cid);
   }
 
+  /** The record of a file that is there. One the disk does not take stops nothing: it counts here, and after a restart the archives show it (`syncFromArchives`). */
+  private async keep(rec: FileIndexRecord): Promise<void> {
+    try { await this.deps.net.saveFileIndexRecord(rec); } catch (e) { console.warn(`[StorageManager] The record of ${rec.cid.slice(0, 16)}… is not written down:`, e); }
+  }
+
   /** The withdrawal of this file is on the disk once this resolves; rejects if the disk still does not take it. */
   async writeDown(cid: string): Promise<void> {
     const rec = this.unwritten.get(cid);
@@ -160,7 +165,7 @@ export class OwnFiles {
       this.withdrawn.delete(record.cid);
       this.unwritten.delete(record.cid);
       this.index.set(record.cid, record);
-      this.deps.net.saveFileIndexRecord(record);
+      void this.keep(record);
     }
     this.deps.emit('file:index-updated');
     return true;
@@ -299,7 +304,7 @@ export class OwnFiles {
     if (!had || had.uploaderPub !== uploaderPub || !!had.slices === slices) return false;
     const { formAdopted: _, ...rest } = had, record: FileIndexRecord = { ...rest, slices, formAt: Math.max(Date.now(), (had.formAt ?? 0) + 1) };
     this.index.set(cid, record);
-    await this.deps.net.saveFileIndexRecord(record);
+    await this.keep(record);
     this.deps.net.publishFileAnnouncement({ ...announced(record), signature: signStorageMsg(fileAnnouncePayload(record), keys) });
     this.deps.emit('file:index-updated');
     return true;
@@ -316,7 +321,7 @@ export class OwnFiles {
     this.withdrawn.delete(cid);
     this.unwritten.delete(cid);
     this.index.set(cid, record);
-    await net.saveFileIndexRecord(record);
+    await this.keep(record);
     const message = { ...announced(record), signature };
     net.publishFileAnnouncement(message);
     this.deps.emit('file:index-updated');

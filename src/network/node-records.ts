@@ -84,6 +84,7 @@ export interface NodeRecords {
   loadTrackedCids(): Promise<TrackedCidRecord[]>;
   deleteTrackedCid(cid: string): Promise<void>;
 
+  /** Rejects if the record is not written. */
   saveFileIndexRecord(record: FileIndexRecord): Promise<void>;
   loadFileIndex(): Promise<FileIndexRecord[]>;
   deleteFileIndexRecord(cid: string): Promise<void>;

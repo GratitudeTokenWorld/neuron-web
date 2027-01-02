@@ -267,8 +267,9 @@ export class NeuronStore implements NodeRecords {
   }
 
   // ── File index ──
+  /** Rejects if it is not written: a deletion that is not must be tried again (OwnFiles.write). */
   async saveFileIndexRecord(record: FileIndexRecord): Promise<void> {
-    try { await (this.db as AnyDB).put('fileIndex', record); } catch { /* ignore */ }
+    await (this.db as AnyDB).put('fileIndex', record);
   }
   async loadFileIndex(): Promise<FileIndexRecord[]> {
     try { return await (this.db as AnyDB).getAll('fileIndex'); } catch { return []; }

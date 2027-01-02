@@ -1152,6 +1152,7 @@ export class NeuronNode extends EventEmitter {
    * request to its holders (StorageManager.publishDelete). Done once it is written down and told: bytes the disk does not let go now go at the next sync.
    * Rejects if it cannot be written down: holders and relays are told and the bytes are gone all the same, and it is tried again
    * while the node runs. If it never succeeds, the file is listed again after a restart, until a relay's answer or a second deletion takes it off.
+   * That is the browser. On a server the first write that fails ends the program (storage-node/data-dir.ts), here before any byte has gone.
    */
   async deleteContent(cids: string[], ownerPub: string, keys: KeyPair): Promise<void> {
     if (!cids[0]) return;

@@ -37,6 +37,7 @@ import { signStorageMsg } from '../storage-signing';
 import { fileAnnouncePayload, fileRemovePayload, selectFileRecords, type FileQuery, type FileRecord } from '../../engine/content/file-index';
 import { holderListPayload } from '../../engine/content/holder-list';
 import { presencePayload } from '../../engine/content/presence';
+import { NeuronStore } from '../p2p/store';
 import { NeuronNode } from '../node';
 import { Files } from '../../app/files';
 
@@ -112,7 +113,7 @@ describe('owner\'s node: what a deletion leaves written down', () => {
     expect([here(), n.storage.partsOf('m1')]).toEqual([[], undefined]);
   });
 
-  /** A disk that takes the record of a deletion only while `takes()`. */
+  /** The browser's own store over a database that takes a record only while `takes()`. */
   function fullDisk(takes: (here: number) => boolean) {
     const { n, files } = node(['m1', 'c']), disk = new Map<string, Record<string, unknown>>(), posted: Array<Record<string, unknown>> = [];
     n.localKeys.set(alicePub, alice);
@@ -121,10 +122,15 @@ describe('owner\'s node: what a deletion leaves written down', () => {
     n.storage.getFileIndex().set('m1', live);
     const inner = n.storage as unknown as { track(cid: string, e: unknown): void; net: Record<string, unknown>; files: { reannounce(): Promise<void> }; commits: { schedule(p: string): void } };
     inner.track('m1', { ownerPub: alicePub, confirmedProviders: new Set(), additionalCids: ['c'], lastDistributed: 0 });
+    const store = new NeuronStore('testnet');
+    store.db = {
+      getAll: async () => [...disk.values()],
+      put: async (_table: string, r: { cid: string }) => { if (!takes(files.size)) throw new Error('QuotaExceededError'); disk.set(r.cid, r); },
+    } as never;
     Object.assign(inner.net, {
-      isRunning: () => true, loadFileIndex: async () => [...disk.values()],
+      isRunning: () => true, loadFileIndex: () => store.loadFileIndex(),
       publishFileAnnouncement: (r: Record<string, unknown>) => { posted.push(r); },
-      saveFileIndexRecord: async (r: { cid: string }) => { if (!takes(files.size)) throw new Error('QuotaExceededError'); disk.set(r.cid, r); },
+      saveFileIndexRecord: (r: never) => store.saveFileIndexRecord(r),
     });
     const schedule = vi.spyOn(inner.commits, 'schedule').mockImplementation(() => {});
     return { n, files, disk, posted, schedule, api: new Files(n), reannounce: () => inner.files.reannounce(), at: () => n.storage.getFileIndex().has('m1') };
