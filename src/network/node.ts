@@ -36,7 +36,7 @@ import { gated, type OwnWriteGate } from './node/own-writes';
 import { ClaimEvidence } from './node/claim-evidence';
 import { ChainStarts } from './node/chain-starts';
 import { FOREIGN_SHARD_MS, Interest, deviceFits, humanShown } from './node/interest';
-import { checkpointBeforeSend, checkpointForStorage } from './node/checkpoints';
+import { checkpointBeforeSend, checkpointForStorage, COSIGNER_CATCH_UP_MS, untilSeen } from './node/checkpoints';
 import { revokeSub, type RevokeAttempt } from './node/sub-cut';
 import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './node/recall';
 import type { SignerKeys } from '../ledger/engine/types';
@@ -766,10 +766,10 @@ export class NeuronNode extends EventEmitter {
     const milli = milliUnits(amount);
     if (milli === undefined) return;   // the send itself refuses it
     try {
-      const written = await gated(this.ownWriteGate, pub, async () => {
+      const written = await untilSeen(() => gated(this.ownWriteGate, pub, async () => {
         const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, milli, undefined, undefined, undefined, () => this.storage.readyPay(pub));
         return { r, sub: r.block ? await this.submitBlock(r.block) : undefined };
-      });
+      }));
       if (!written) { console.log(`[Checkpoint] not checked: ${WAIT_FOR_RELAYS}`); return; }
       const { r, sub } = written;
       if (r.block && sub) {
@@ -830,7 +830,7 @@ export class NeuronNode extends EventEmitter {
       }
       if (!r.error || r.reason !== 'custody') return undefined;
       if (attempt >= 2) return `This NFT cannot be sent on yet: ${r.error}`;
-      await new Promise(done => setTimeout(done, 5_500));
+      await new Promise(done => setTimeout(done, COSIGNER_CATCH_UP_MS));
     }
   }
 

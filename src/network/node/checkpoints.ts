@@ -93,13 +93,13 @@ export function custodyIsShown(chain: readonly Block[], tokenId: string): boolea
  */
 export async function fetchCosignatures(
   bases: readonly string[], keys: SignerKeys, through: number, hash: string, network: string,
-  fetchFn: typeof fetch = (...args) => fetch(...args), timeoutMs = 8_000, wish?: LockWish,
+  fetchFn: typeof fetch = (...args) => fetch(...args), timeoutMs = 8_000, wish?: LockWish, onRefused?: (status: number) => void,
 ): Promise<{ statement: CheckpointStatement; cosigs: Cosignature[] } | null> {
   const ask = { network, pub: keys.pub, through, hash, ...wish, from: thisDevice(), ts: Date.now() };
   const body = JSON.stringify({ ...ask, ...(wish ? { locked: String(wish.locked) } : {}), sig: sign(checkpointAskPayload(ask), keys.priv) });
   const answers = await Promise.allSettled(bases.map(async (base) => {
     const res = await fetchFn(`${base}/checkpoint`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) throw new Error(`checkpoint ${res.status}`);
+    if (!res.ok) { onRefused?.(res.status); throw new Error(`checkpoint ${res.status}`); }
     return (await res.json()) as { statement?: unknown; cosig?: Cosignature };
   }));
   const groups = new Map<string, { statement: CheckpointStatement; cosigs: Map<string, Cosignature> }>();
@@ -123,6 +123,21 @@ export async function fetchCosignatures(
   return best;
 }
 
+/** Longer than a relay keeps its last view of the chains (relay/checkpoints.ts → REBUILD_MIN_MS). */
+export const COSIGNER_CATCH_UP_MS = 5_500;
+
+/**
+ * Money spent the moment it came: the relays have not read our receive yet, and without the checkpoint the recipient would hold
+ * the payment as pending. So it is tried again, twice at most; for any other reason the payment goes without one at once.
+ */
+export async function untilSeen<T extends { r: { behind?: boolean; reason?: string } }>(
+  write: () => Promise<T | undefined>, wait: () => Promise<unknown> = () => new Promise(done => setTimeout(done, COSIGNER_CATCH_UP_MS)),
+): Promise<T | undefined> {
+  let written = await write();
+  for (let again = 0; again < 2 && written?.r.behind && written.r.reason === 'backing'; again++) { await wait(); written = await write(); }
+  return written;
+}
+
 type CheckpointLedger = Pick<EngineLedger, 'getAccountChain' | 'getAccountBalance' | 'network' | 'createCheckpoint' | 'checkpointCosignaturesError' | 'freeBytesOf'>;
 
 /**
@@ -135,7 +150,7 @@ type CheckpointLedger = Pick<EngineLedger, 'getAccountChain' | 'getAccountBalanc
 export async function checkpointBeforeSend(
   ledger: CheckpointLedger, bases: readonly string[], pub: string, keys: SignerKeys, amount: bigint, now = Date.now(),
   fetchFn?: typeof fetch, tokenId?: string, pay?: () => Promise<ReadyPay | undefined>,
-): Promise<{ block?: Block; reason?: string; error?: string }> {
+): Promise<{ block?: Block; reason?: string; error?: string; behind?: boolean }> {
   const chain = ledger.getAccountChain(pub);
   const custody = tokenId !== undefined && chain.length > 0 && !custodyIsShown(chain, tokenId);
   // Pay comes in with a checkpoint: asked for only when the send needs it.
@@ -172,10 +187,12 @@ export async function checkpointForStorage(
 
 async function write(
   ledger: CheckpointLedger, bases: readonly string[], keys: SignerKeys, wish: LockWish | undefined, now: number, fetchFn?: typeof fetch, tokenId?: string,
-): Promise<{ block?: Block; error?: string }> {
+): Promise<{ block?: Block; error?: string; behind?: boolean }> {
   const chain = ledger.getAccountChain(keys.pub), head = chain[chain.length - 1]!;
-  const got = await fetchCosignatures(bases, keys, head.index, head.hash, ledger.network, fetchFn, undefined, wish);
-  if (!got) return { error: 'no cosigner answered' };
+  // 404: that relay has not read our last block yet, which a few seconds mend (relay/checkpoints.ts → REBUILD_MIN_MS).
+  let behind = false;
+  const got = await fetchCosignatures(bases, keys, head.index, head.hash, ledger.network, fetchFn, undefined, wish, s => { behind ||= s === 404; });
+  if (!got) return { error: 'no cosigner answered', behind };
   const s = got.statement;
   if (s.balance !== head.balance) return { error: 'cosigners state another balance' };
   // What it moves is ours to say: no relay may lock, or take out of the lock, what was not asked for.
@@ -185,5 +202,5 @@ async function write(
     return { error: 'the cosigners have not seen this token\'s transfer to us yet' };
   }
   const r = ledger.createCheckpoint(keys.pub, keys, s, got.cosigs, now);
-  return r.error ? { error: r.error } : { block: r.block };
+  return r.error ? { error: r.error, behind } : { block: r.block };
 }

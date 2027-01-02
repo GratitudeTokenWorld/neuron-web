@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { all, mint, nftReceive, nftSend, open, pub } from '../../ledger/test-chains';
-import { checkpointDue, checkpointBeforeSend, checkpointForStorage, MIN_COLLECT_MILLI, custodyIsShown, fetchCosignatures, CHECKPOINT_SOFT_BLOCKS } from './checkpoints';
+import { checkpointDue, checkpointBeforeSend, checkpointForStorage, MIN_COLLECT_MILLI, custodyIsShown, fetchCosignatures, CHECKPOINT_SOFT_BLOCKS, untilSeen } from './checkpoints';
 import { testLedger } from '../../ledger/test-ledger';
 import { generateKeyPair } from '../../engine/core/keys';
 import { deriveCommitment } from '../../engine/core/identity';
@@ -87,6 +87,31 @@ describe('gathering cosignatures', () => {
     expect(both.reason).toBe('period');
     expect(both.block?.type).toBe('checkpoint');
     expect(st.seq).toBe(1);
+  });
+});
+
+describe('money spent the moment it came', () => {
+  it('a relay that has not read our last block yet is told from one that refuses or is away', async () => {
+    const { l, pub, keys } = await account(), later = Date.now() + 2 * 366 * 24 * 3600_000;
+    await l.createUpdate(pub, { bio: 'x' }, keys);
+    const st = l.checkpointStatement(pub)!, ask = (f: typeof fetch) => checkpointBeforeSend(l, ['http://r1', 'http://r2'], pub, keys, 1n, later, f);
+    expect(await ask(relays({ 'http://r1': null, 'http://r2': null }))).toMatchObject({ error: 'no cosigner answered', behind: true });
+    expect(await ask(relays({ 'http://r1': { statement: st, signer: TEST_ATTESTERS[0]! }, 'http://r2': null }))).toMatchObject({ error: expect.stringMatching(/1\/2/), behind: true });
+    expect(await ask((async () => new Response('{}', { status: 409 })) as unknown as typeof fetch)).toMatchObject({ behind: false });
+    expect(await ask((async () => { throw new Error('away'); }) as unknown as typeof fetch)).toMatchObject({ behind: false });
+  });
+
+  it('waits for the relays and asks again, twice at most, and only for the checkpoint its payment needs', async () => {
+    const run = async (answers: { behind?: boolean; reason?: string }[]) => {
+      let waits = 0, asked = 0;
+      const last = await untilSeen(async () => ({ r: answers[Math.min(asked++, answers.length - 1)]! }), async () => { waits++; });
+      return [asked, waits, last!.r] as const;
+    };
+    const behind = { behind: true, reason: 'backing' }, done = { reason: 'backing' };
+    expect(await run([behind, done])).toEqual([2, 1, done]);
+    expect(await run([behind])).toEqual([3, 2, behind]);
+    for (const other of [done, {}, { behind: false, reason: 'backing' }, { behind: true, reason: 'period' }]) expect(await run([other])).toEqual([1, 0, other]);
+    expect(await untilSeen(async () => undefined)).toBeUndefined();   // our own gate is shut: nothing to wait for
   });
 });
 
