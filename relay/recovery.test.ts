@@ -1,7 +1,9 @@
 import './test-data-dir.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
-import { releaseBackoffMs, recoverySharePayload, nidForAccount, recoveryShareStore, releaseOnJudgement, wrapShareForClient } from './recovery.js';
+import { bytesToHex } from '../src/engine/core/hash.js';
+import { newSealKeys } from '../src/core/sealed-box.js';
+import { unwrapShare } from '../src/network/recovery-share.js';
+import { releaseBackoffMs, nidForAccount, recoveryShareStore, releaseOnJudgement } from './recovery.js';
 import { euclideanDistance, findMatchingFace, setFaceDB } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry } from './usernames.js';
@@ -38,15 +40,6 @@ describe('releaseBackoffMs — the server-side lockout no client wipe can reset'
   });
 });
 
-describe('recoverySharePayload', () => {
-  it('signs x when present, so renumbering a share breaks the signature', () => {
-    expect(recoverySharePayload('02aa', 'testnet', 3, 'ff', 7)).toBe('recovery-share:02aa:testnet:3:ff:7');
-    expect(recoverySharePayload('02aa', 'testnet', undefined, 'ff', 7)).toBe('recovery-share:02aa:testnet:ff:7');
-    expect(recoverySharePayload('02aa', 'testnet', 3, 'ff', 7))
-      .not.toBe(recoverySharePayload('02aa', 'testnet', 4, 'ff', 7));
-  });
-});
-
 describe('nidForAccount — the human a share is bound to', () => {
   beforeEach(() => { pendingFaceUses.clear(); usernameRegistry.clear(); });
 
@@ -64,51 +57,16 @@ describe('nidForAccount — the human a share is bound to', () => {
   });
 });
 
-describe('wrapShareForClient — ECDH wrap to the client\'s ephemeral key', () => {
-  it('round-trips: only the holder of the client ephemeral private key recovers the share', async () => {
-    const subtle = globalThis.crypto.subtle;
-    const client = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-    const clientPubHex = bytesToHex(new Uint8Array(await subtle.exportKey('raw', client.publicKey)));
-    const share = 'a1'.repeat(32);
-    const wrapped = await wrapShareForClient(share, clientPubHex);
-    expect(wrapped.ct).not.toContain(share);
-
-    const unwrap = async (priv: typeof client.privateKey) => {
-      const relayPub = await subtle.importKey('raw', hexToBytes(wrapped.ephPub), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
-      const bits = await subtle.deriveBits({ name: 'ECDH', public: relayPub }, priv, 256);
-      const aes = await subtle.importKey('raw', await subtle.digest('SHA-256', bits), { name: 'AES-GCM' }, false, ['decrypt']);
-      return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: hexToBytes(wrapped.iv) }, aes, hexToBytes(wrapped.ct)));
-    };
-    expect(bytesToHex(await unwrap(client.privateKey))).toBe(share);
-
-    const eve = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-    await expect(unwrap(eve.privateKey)).rejects.toThrow();
-  });
-
-  it('uses a fresh relay ephemeral and IV per response', async () => {
-    const subtle = globalThis.crypto.subtle;
-    const client = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-    const pub = bytesToHex(new Uint8Array(await subtle.exportKey('raw', client.publicKey)));
-    const a = await wrapShareForClient('b2'.repeat(32), pub);
-    const b = await wrapShareForClient('b2'.repeat(32), pub);
-    expect(a.ephPub).not.toBe(b.ephPub);
-    expect(a.iv).not.toBe(b.iv);
-    expect(a.ct).not.toBe(b.ct);
-  });
-});
-
 describe('releaseOnJudgement — is this the ONE human the share is bound to (S56)', () => {
   // Points on a line: distances between them are exactly the differences.
   const at = (d: number) => [d, ...new Array<number>(127).fill(0)];
   const ACCOUNT = '02' + 'c4'.repeat(32);
-  let ephPub = '';
+  const eph = newSealKeys(), ephPub = eph.pub;
   let ip = 0;
   const release = (descriptor: number[]) =>
     releaseOnJudgement({ accountId: ACCOUNT, network: 'testnet', descriptor, ephPub, ip: `198.51.100.${++ip}`, role: 'judge' });
 
-  beforeEach(async () => {
-    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']) as CryptoKeyPair;
-    ephPub = bytesToHex(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+  beforeEach(() => {
     recoveryShareStore.clear();
     recoveryShareStore.set(`testnet:${ACCOUNT}`, { accountId: ACCOUNT, nid: 'owner', network: 'testnet', shareHex: 'ab'.repeat(32), ts: 1, x: 1, fails: 0, lockedUntil: 0 });
     setFaceDB([
@@ -120,7 +78,10 @@ describe('releaseOnJudgement — is this the ONE human the share is bound to (S5
   it('the owner gets their share although a stranger\'s stored face is nearer', async () => {
     const owner = at(0.84);
     expect(findMatchingFace(owner, 'testnet')?.nid).toBe('lookalike');
-    expect((await release(owner)).ok).toBe(true);
+    const got = await release(owner);
+    if (!got.ok) throw new Error(got.error);
+    expect(JSON.stringify(got.share)).not.toContain('ab'.repeat(32));
+    expect(bytesToHex((await unwrapShare(got.share, { accountId: ACCOUNT, network: 'testnet' }, eph))!)).toBe('ab'.repeat(32));
     expect(recoveryShareStore.get(`testnet:${ACCOUNT}`)!.fails).toBe(0);
   });
 

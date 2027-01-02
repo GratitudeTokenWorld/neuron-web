@@ -1,7 +1,8 @@
 import { sign as engineSign } from '../engine/core/keys';
 import { keyBlobTs, verifyKeyBlobSig } from '../engine/core/key-blob-sig';
 import { shamirSplit, shamirCombine } from '../core/shamir';
-import type { WrappedShare } from './judge-client';
+import { recoverySharePayload, sealPubOf, shareContext, type WrappedShare } from '../core/judge-protocol';
+import { open, seal, type SealKeys } from '../core/sealed-box';
 
 /**
  * Client side of the pinVersion=3 custody split (ARCHITECTURE.md §10.3,
@@ -9,15 +10,13 @@ import type { WrappedShare } from './judge-client';
  * single relay holds the third key factor; with one (LOCAL_ONLY) it falls back
  * to a legacy full-secret record. Release (D14): each custodian releases its
  * share only on its own judgement of a live session (relay/judge/, purpose
- * 'recovery'), wrapped to the attempt's ephemeral key; this module unwraps
+ * 'recovery'), sealed to the attempt's one-time key; this module opens
  * and combines (combineReleasedShares).
  *
  * The share/secret is radioactive: never logged, never persisted outside
- * pin-crypto's device cache, ECDH-wrapped on the wire.
+ * pin-crypto's device cache, and sealed on the wire both ways (sealed-box.ts): a recorded
+ * line may be read years later, and the account's keys hang on it for good.
  */
-
-const hex = (b: Uint8Array): string => Array.from(b).map(x => x.toString(16).padStart(2, '0')).join('');
-const unhex = (s: string): Uint8Array => Uint8Array.from(s.match(/.{2}/g)!.map(x => parseInt(x, 16)));
 
 async function postJson(base: string, path: string, network: string, body: unknown, timeoutMs: number): Promise<Response> {
   return fetch(`${base}${path}`, {
@@ -28,32 +27,27 @@ async function postJson(base: string, path: string, network: string, body: unkno
   });
 }
 
-/** Store one share (or the full secret, x undefined) on one relay, signed. */
-async function storeOnRelay(
-  base: string,
-  accountId: string,
-  network: string,
-  shareHex: string,
-  x: number | undefined,
-  enginePriv: string,
-  ts: number,
-  timeoutMs: number,
-): Promise<boolean> {
+const statusUrl = (base: string, accountId: string, network: string): string =>
+  `${base}/recovery-share/status?accountId=${encodeURIComponent(accountId)}&network=${encodeURIComponent(network)}`;
+
+/** Who stores: the account's key, and the attesters whose word about their sealing key it takes. */
+export interface ShareOwner { accountId: string; network: string; priv: string; trusted: ReadonlySet<string> }
+
+/** Store one share (or the full secret, x undefined) on one relay, sealed to the key it offers now and signed. */
+async function storeOnRelay(base: string, o: ShareOwner, share: Uint8Array, x: number | undefined, ts: number, timeoutMs: number): Promise<boolean> {
   try {
-    // x rides inside the signed payload — a MITM must not be able to strip or
-    // renumber a share coordinate (silent reconstruction corruption).
-    const payload = x !== undefined
-      ? `recovery-share:${accountId}:${network}:${x}:${shareHex}:${ts}`
-      : `recovery-share:${accountId}:${network}:${shareHex}:${ts}`;
-    const sig = engineSign(payload, enginePriv);
-    const res = await postJson(base, '/recovery-share', network, {
-      accountId, share: shareHex, ts, sig,
-      ...(x !== undefined ? { x } : {}),
-    }, timeoutMs);
-    return res.ok;
-  } catch {
-    return false;
-  }
+    for (let again = 0; again < 2; again++) {
+      const said = await fetch(statusUrl(base, o.accountId, o.network), { signal: AbortSignal.timeout(timeoutMs) });
+      const to = said.ok ? sealPubOf((await said.json() as { seal?: unknown }).seal, o.trusted) : undefined;
+      if (!to) return false;   // never in the clear
+      // x and ts are signed and in the seal: renumbered by anyone on the way, a share would rebuild silent garbage.
+      const sealed = await seal(to, shareContext('store', o.network, o.accountId, x, ts), share);
+      const sig = engineSign(recoverySharePayload(o.accountId, o.network, x, sealed, ts), o.priv);
+      const res = await postJson(base, '/recovery-share', o.network, { accountId: o.accountId, sealed, ts, sig, ...(x !== undefined ? { x } : {}) }, timeoutMs);
+      if (res.status !== 410) return res.ok;   // 410: it started again in between and has another key
+    }
+  } catch { /* not stored */ }
+  return false;
 }
 
 export interface StoreShareResult {
@@ -70,22 +64,17 @@ export interface StoreShareResult {
  * The CALLER judges `stored` sufficiency (creation demands ≥2 in shamir mode).
  */
 export async function storeRecoveryShare(
-  bases: readonly string[],
-  accountId: string,
-  network: string,
-  secret: Uint8Array,
-  enginePriv: string,
-  timeoutMs = 6_000,
+  bases: readonly string[], owner: ShareOwner, secret: Uint8Array, timeoutMs = 6_000,
 ): Promise<StoreShareResult> {
   const ts = Date.now();
   if (bases.length < 2) {
     const ok = bases.length === 1
-      && await storeOnRelay(bases[0], accountId, network, hex(secret), undefined, enginePriv, ts, timeoutMs);
+      && await storeOnRelay(bases[0]!, owner, secret, undefined, ts, timeoutMs);
     return { stored: ok ? 1 : 0, mode: 'full' };
   }
   const shares = shamirSplit(secret, bases.length);
   const results = await Promise.all(
-    bases.map((base, i) => storeOnRelay(base, accountId, network, hex(shares[i].data), shares[i].x, enginePriv, ts, timeoutMs)),
+    bases.map((base, i) => storeOnRelay(base, owner, shares[i]!.data, shares[i]!.x, ts, timeoutMs)),
   );
   return { stored: results.filter(Boolean).length, mode: 'shamir' };
 }
@@ -144,10 +133,7 @@ async function fetchShareStatuses(
 ): Promise<ShareStatus[]> {
   const results = await Promise.allSettled(
     bases.map(async (base) => {
-      const res = await fetch(
-        `${base}/recovery-share/status?accountId=${encodeURIComponent(accountId)}&network=${encodeURIComponent(network)}`,
-        { signal: AbortSignal.timeout(timeoutMs) },
-      );
+      const res = await fetch(statusUrl(base, accountId, network), { signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) throw new Error(`status ${res.status}`);
       const body = await res.json() as { has?: boolean; x?: number | null; ts?: number };
       return { base, has: !!body.has, x: body.x ?? null, ts: Number(body.ts ?? 0) };
@@ -195,14 +181,9 @@ export function orderRefreshTargets(
  * onto relays that judged or checked its open (no client descriptor binds one).
  */
 export async function refreshShareRedundancy(
-  bases: readonly string[],
-  accountId: string,
-  network: string,
-  secret: Uint8Array,
-  enginePriv: string,
-  timeoutMs = 6_000,
+  bases: readonly string[], owner: ShareOwner, secret: Uint8Array, timeoutMs = 6_000,
 ): Promise<RefreshResult> {
-  const statuses = await fetchShareStatuses(bases, accountId, network, timeoutMs);
+  const statuses = await fetchShareStatuses(bases, owner.accountId, owner.network, timeoutMs);
   const plan = planShareRefresh(statuses);
   if (!plan.shouldRefresh) {
     return { refreshed: false, custodians: plan.holders.length, reason: plan.reason };
@@ -214,7 +195,7 @@ export async function refreshShareRedundancy(
   const shareFor = new Map(targets.map((b, i) => [b, shares[i]]));
   const write = (base: string) => {
     const s = shareFor.get(base)!;
-    return storeOnRelay(base, accountId, network, hex(s.data), s.x, enginePriv, ts, timeoutMs);
+    return storeOnRelay(base, owner, s.data, s.x, ts, timeoutMs);
   };
 
   // ── phase 1: relays with nothing to lose ──
@@ -249,20 +230,10 @@ export type ReleaseResult =
   | { ok: true; secret: Uint8Array }
   | ({ ok: false } & ReleaseFailure);
 
-/** Open one released share with the attempt's ephemeral key — mirrors relay/recovery.ts wrapShareForClient. */
-export async function unwrapShare(w: WrappedShare, eph: { privateKey: CryptoKey }): Promise<Uint8Array | null> {
-  try {
-    const relayPub = await crypto.subtle.importKey(
-      'raw', unhex(w.ephPub) as unknown as BufferSource, { name: 'ECDH', namedCurve: 'P-256' }, false, [],
-    );
-    const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: relayPub }, eph.privateKey, 256);
-    // SHA-256 of the ECDH x-coordinate.
-    const aes = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', bits), { name: 'AES-GCM' }, false, ['decrypt']);
-    const plain = new Uint8Array(await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: unhex(w.iv) as unknown as BufferSource }, aes, unhex(w.ct) as unknown as BufferSource,
-    ));
-    return plain.length === 32 ? plain : null;
-  } catch { return null; }
+/** Open one released share with the attempt's one-time key; null if it is not for it. */
+export async function unwrapShare(w: WrappedShare, who: { accountId: string; network: string }, eph: SealKeys): Promise<Uint8Array | null> {
+  const plain = await open(eph, shareContext('release', who.network, who.accountId, w.x, w.ts), w.sealed);
+  return plain?.length === 32 ? plain : null;
 }
 
 /**
@@ -271,12 +242,12 @@ export async function unwrapShare(w: WrappedShare, eph: { privateKey: CryptoKey 
  * shares need two of one split — same `ts`, distinct x — because shares from
  * different splits combine into silent garbage, worse than failing.
  */
-export async function combineReleasedShares(released: readonly WrappedShare[], eph: { privateKey: CryptoKey }): Promise<ReleaseResult> {
+export async function combineReleasedShares(released: readonly WrappedShare[], who: { accountId: string; network: string }, eph: SealKeys): Promise<ReleaseResult> {
   const shares: { x: number; data: Uint8Array; ts: number }[] = [];
   let reason = released.length ? 'one share obtained — need a second custodian' : 'no custodian released a share';
   for (const w of released) {
-    if (!w?.ephPub || !w.iv || !w.ct) { reason = 'malformed release'; continue; }
-    const data = await unwrapShare(w, eph);
+    if (!w?.sealed) { reason = 'malformed release'; continue; }
+    const data = await unwrapShare(w, who, eph);
     if (!data) { reason = 'a released share did not open with this attempt\'s key'; continue; }
     if (!w.x) return { ok: true, secret: data };
     const partner = shares.find(s => s.x !== w.x && s.ts === w.ts);

@@ -3,12 +3,13 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vites
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { generateKeyPair } from '../../src/engine/core/keys.js';
-import { newRequestId, requestCommitOf, signReceipt, signTicketRequest, type JudgeReceipt } from '../../src/core/judge-protocol.js';
+import { newRequestId, requestCommitOf, shareContext, signReceipt, signTicketRequest, type JudgeReceipt } from '../../src/core/judge-protocol.js';
 import { setFaceDB, faceDB } from '../face.js';
 import { pendingFaceUses } from '../face-slots.js';
 import { ipJudgeTicketLog, ipReleaseLog, ipVerifyLog } from '../rate-limit.js';
 import { usernameRegistry } from '../usernames.js';
-import { recoveryShareStore, wrapShareForClient } from '../recovery.js';
+import { recoveryShareStore } from '../recovery.js';
+import { newSealKeys, seal } from '../../src/core/sealed-box.js';
 import { createJudgeService, type JudgeService } from './service.js';
 import {
   requestRecoveryTickets, requestTickets, judgeSession, spotCheck, devSyntheticJudgement,
@@ -82,7 +83,7 @@ async function recoveryTickets(accountId: string): Promise<JudgeTickets> {
   return t;
 }
 
-const opened = async (s: WrappedShare | undefined, t: JudgeTickets) => (s ? unwrapShare(s, t.eph!) : null);
+const opened = async (s: WrappedShare | undefined, t: JudgeTickets) => (s ? unwrapShare(s, t, t.eph!) : null);
 const hex = (b: Uint8Array | null) => (b ? Array.from(b).map(x => x.toString(16).padStart(2, '0')).join('') : null);
 const fails = (acct: string) => recoveryShareStore.get(`${NET}:${acct}`)!.fails;
 
@@ -128,18 +129,20 @@ describe('the honest owner', () => {
 
 describe('two custodians, two shares: the combine', () => {
   it('opens only same-split shares with distinct x, and only with the attempt\'s own key', async () => {
-    const mine = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']) as CryptoKeyPair;
-    const pub = Buffer.from(await crypto.subtle.exportKey('raw', mine.publicKey)).toString('hex');
+    const mine = newSealKeys(), who = { accountId: A, network: NET };
     const { shamirSplit } = await import('../../src/core/shamir.js');
     const secret = crypto.getRandomValues(new Uint8Array(32));
     const [s1, s2] = shamirSplit(secret, 2);
-    const w = async (s: { x: number; data: Uint8Array }, ts: number) => ({ ...await wrapShareForClient(Buffer.from(s.data).toString('hex'), pub), x: s.x, ts });
-    const both = await combineReleasedShares([await w(s1!, 5), await w(s2!, 5)], mine);
+    const w = async (s: { x: number; data: Uint8Array }, ts: number) => ({ sealed: await seal(mine.pub, shareContext('release', NET, A, s.x, ts), s.data), x: s.x, ts });
+    const both = await combineReleasedShares([await w(s1!, 5), await w(s2!, 5)], who, mine);
     expect(both.ok && hex(both.secret)).toBe(hex(secret));
-    expect(await combineReleasedShares([await w(s1!, 5)], mine)).toMatchObject({ ok: false });
-    expect(await combineReleasedShares([await w(s1!, 5), await w(s2!, 6)], mine)).toMatchObject({ ok: false });
-    const other = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']) as CryptoKeyPair;
-    expect(await combineReleasedShares([await w(s1!, 5), await w(s2!, 5)], other)).toMatchObject({ ok: false });
+    expect(await combineReleasedShares([await w(s1!, 5)], who, mine)).toMatchObject({ ok: false });
+    expect(await combineReleasedShares([await w(s1!, 5), await w(s2!, 6)], who, mine)).toMatchObject({ ok: false });
+    // Renumbered, redated or another account's on the way: it does not open, where it once rebuilt garbage in silence.
+    expect(await combineReleasedShares([await w(s1!, 5), { ...await w(s2!, 6), ts: 5 }], who, mine)).toMatchObject({ ok: false });
+    expect(await combineReleasedShares([await w(s1!, 5), { ...await w(s2!, 5), x: 9 }], who, mine)).toMatchObject({ ok: false });
+    expect(await combineReleasedShares([await w(s1!, 5), await w(s2!, 5)], { ...who, accountId: B }, mine)).toMatchObject({ ok: false });
+    expect(await combineReleasedShares([await w(s1!, 5), await w(s2!, 5)], who, newSealKeys())).toMatchObject({ ok: false });
   });
 });
 
@@ -193,11 +196,11 @@ describe('attacks on the release', () => {
     const judged = await judgeSession(t, '', ui(new ScriptedPerson({ who: 1 })));
     if (!judged.ok) throw new Error(judged.error);
     // The stranger races the victim to the checker with everything the victim holds — except the ephemeral private key.
-    const theirs = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']) as CryptoKeyPair;
+    const theirs = newSealKeys();
     const out = await spotCheck({ ...t, eph: theirs }, '', judged.receipt, judged.frames, () => {});
     if (!out.ok) throw new Error(out.error);
-    expect(await unwrapShare(out.share!, theirs)).toBeNull();
-    expect(hex(await unwrapShare(out.share!, t.eph!))).toBe(SHARE);
+    expect(await unwrapShare(out.share!, t, theirs)).toBeNull();
+    expect(hex(await unwrapShare(out.share!, t, t.eph!))).toBe(SHARE);
   }, 90_000);
 
   it('one custodian\'s judgement alone cannot obtain the other\'s share: the checker re-judges, and refuses to be both', async () => {
@@ -270,7 +273,7 @@ describe('the gate before the session', () => {
     const open = await (await post(signTicketRequest(NET, owner, requestCommitOf(newRequestId())))).json() as { nonce: string };
     recoveryShareStore.set(`${NET}:${owner.pub}`, { accountId: owner.pub, nid: 'nid-a', network: NET, shareHex: SHARE, ts: 7, x: 1, fails: 0, lockedUntil: 0 });
     const victim = await recoveryTickets(owner.pub);
-    const eph = '04' + 'cd'.repeat(64);
+    const eph = newSealKeys().pub;
     expect((await post({ purpose: 'recovery', accountId: owner.pub, requestCommit: requestCommitOf(newRequestId()), ephPub: eph })).status).toBe(200);
     // Replaying the victim's commit with the attacker's key returns the victim's ticket unchanged.
     const replay = await (await post({ purpose: 'recovery', accountId: owner.pub, requestCommit: requestCommitOf(victim.requestId), ephPub: eph })).json() as { ephPub: string };

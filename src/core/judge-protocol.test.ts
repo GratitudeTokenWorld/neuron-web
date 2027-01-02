@@ -5,6 +5,7 @@ import {
   receiptProblem, drawSpotCheck, MAX_SEGMENT_FRAMES, SPOT_REST_FRAMES, TICKET_TTL_MS,
   type JudgeTicket, type JudgeSegments, type TranscriptRules,
 } from './judge-protocol';
+import { newSealKeys } from './sealed-box';
 
 const NET = 'testnet';
 const ACCT = '02' + '1'.repeat(64);
@@ -38,7 +39,7 @@ describe('tickets', () => {
     const c = requestCommitOf(rid);
     const k = relays[0]!;
     const now = Date.now();
-    const eph = '04' + 'ab'.repeat(64);
+    const eph = newSealKeys().pub;
     const rec = signTicket({ attesterPub: k.pub, purpose: 'recovery', ephPub: eph, network: NET, accountId: ACCT, requestCommit: c,
       nonce: nonceHex(), issuedAt: now, expiresAt: now + TICKET_TTL_MS }, k.priv);
     expect(verifyTicket(rec, NET, ACCT, c, 'recovery')).toBe(true);
@@ -48,13 +49,13 @@ describe('tickets', () => {
     const [open] = ticketsFor(rid);
     expect(verifyTicket(open, NET, ACCT, c, 'recovery')).toBe(false);
     // Swapping in another ephemeral key (to have the share wrapped to oneself) breaks it.
-    expect(verifyTicket({ ...rec, ephPub: '04' + 'cd'.repeat(64) }, NET, ACCT, c, 'recovery')).toBe(false);
+    expect(verifyTicket({ ...rec, ephPub: newSealKeys().pub }, NET, ACCT, c, 'recovery')).toBe(false);
   });
 
   it('a recovery ticket request needs an account, a commit and an uncompressed P-256 key', () => {
-    const ok = { purpose: 'recovery', accountId: ACCT, requestCommit: 'a'.repeat(64), ephPub: '04' + 'ab'.repeat(64) };
+    const ok = { purpose: 'recovery', accountId: ACCT, requestCommit: 'a'.repeat(64), ephPub: newSealKeys().pub };
     expect(checkRecoveryTicketRequest(ok).ok).toBe(true);
-    for (const bad of [{ ...ok, purpose: 'open' }, { ...ok, ephPub: '02' + 'ab'.repeat(32) }, { ...ok, accountId: 'x' }, { ...ok, requestCommit: 'z' }]) {
+    for (const bad of [{ ...ok, purpose: 'open' }, { ...ok, ephPub: '02' + 'ab'.repeat(32) }, { ...ok, ephPub: '02' + 'ff'.repeat(1216) }, { ...ok, accountId: 'x' }, { ...ok, requestCommit: 'z' }]) {
       expect(checkRecoveryTicketRequest(bad).ok).toBe(false);
     }
   });

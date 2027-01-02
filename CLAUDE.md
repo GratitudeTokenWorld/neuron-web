@@ -250,8 +250,8 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
 - **Key custody v3:** keys under `XOR(face, PIN, relay-held share)`; the share is
   Shamir 2-of-n across attesters; each custodian releases its share only on
   its OWN judgement of a live session (judge or checker, `purpose` 'recovery'
-  signed into tickets and receipts), wrapped to the ephemeral key in its own
-  ticket, under server-side backoff. N factors sealed in one public object are worth the
+  signed into tickets and receipts), sealed to the one-time key in its own
+  ticket (stored shares are sealed on their way too, both with ML-KEM and P-256 together: `core/sealed-box.ts`), under server-side backoff. N factors sealed in one public object are worth the
   weakest one — never put the biometric in a public record under one factor,
   never create v2 blobs. Shares from different splits combine into silent
   garbage (same-`ts` guard).

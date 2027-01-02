@@ -47,6 +47,7 @@ import { applyGossipsubCompat } from '../src/network/gossipsub-compat.js';
 import { ARCHIVE_ENABLED, DATA_DIR, JUDGE_ENABLED, JUDGE_QUEUE_MAX, JUDGE_WORKERS, PEER_RELAYS, PORT } from './config.js';
 import { JudgePool } from './judge/pool.js';
 import { createJudgeService } from './judge/service.js';
+import { sealKeyTick } from './seal-key.js';
 import { loadOrCreateAttesterKey, loadOrCreatePrivKey, loadOrCreateSigningKey } from './identity-keys.js';
 import { loadFaceDB, saveFaceDB } from './face.js';
 import { peerHeldAsker, releaseStaleFaceUses, releaseUnopenedSlots } from './face-slots.js';
@@ -102,6 +103,7 @@ function startTimers() {
   every(5_000, saveEngineBlocks, 'blocks');
   setInterval(() => { releaseDeferredEngineBlocks(); }, 20_000).unref?.();
   setInterval(releaseStaleFaceUses, 60_000);
+  setInterval(() => { sealKeyTick(); }, 600_000).unref?.();
   every(5_000, saveFaceDB, 'faces');
   every(5_000, saveKeyBlobs, 'key blobs');
   every(5_000, saveRecoveryShares, 'recovery shares');

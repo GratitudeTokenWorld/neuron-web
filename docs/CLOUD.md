@@ -244,7 +244,7 @@ IPs/peerIds you get.
      `/turn-credentials` → 200;
    - one after the other, a minute apart (together they run into the relays' limit per address and fail):
    - `npx tsx scripts/g1-resolve-smoke.mts` → ALL CHECKS PASSED (the count is in
-     the script's header: 47 per relay + 19 network-wide, 160 with three relays). Since D14 its probe identity is
+     the script's header: 48 per relay + 19 network-wide, 163 with three relays). Since D14 its probe identity is
      signed on each box over ssh (`scripts/probe-identity.mts`), so it needs the
      ops key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`), and it checks
      `/judge/status` reports a judge and `/judge/dev-synthetic` is 404. Its cross-relay checks are

@@ -26,7 +26,7 @@
  * wrong-CID records its client-side fold must reject — /calibration (D11), /label,
  * /labels, /my-labels and /votes.
  *
- * 47 checks per relay in RELAYS + 19 network-wide (160 with three relays)
+ * 48 checks per relay in RELAYS + 19 network-wide (163 with three relays)
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` account (open, sends, directory record) in
@@ -53,7 +53,8 @@ import { attestedOpenText } from '../src/engine/core/open-identity.js';
 import { blockToBase64 } from '../src/engine/core/block-codec.js';
 import { checkSignedProbeResult, probeResultPayload, calibrationWindowMs, type ProbeResult } from '../src/engine/content/probe-result.js';
 import { liveIdentity } from './probe-identity.mjs';
-import { signTicketRequest } from '../src/core/judge-protocol.js';
+import { recoverySharePayload, sealPubOf, shareContext, signTicketRequest } from '../src/core/judge-protocol.js';
+import { newSealKeys, seal } from '../src/core/sealed-box.js';
 import { fetchCosignatures } from '../src/network/node/checkpoints.js';
 import { checkpointPolicyFrom, cosignaturesError } from '../src/engine/core/checkpoint.js';
 import { outcomeAnswerValid, recallRequestPayload } from '../src/engine/core/send-outcome.js';
@@ -346,16 +347,19 @@ check(
     // Share store without an attested identity must be refused (this throwaway
     // account never went through face attestation on the relays).
     const ts = Date.now();
-    const payload = `recovery-share:${bare.pub}:testnet:${'ab'.repeat(32)}:${ts}`;
+    const offer = ((await (await fetch(`${r.http}/recovery-share/status?accountId=${bare.pub}&network=testnet`)).json()) as { seal?: unknown }).seal;
+    const sealTo = sealPubOf(offer, POLICY.trustedAttesters);
+    check(!!sealTo, `${r.name} offers a key to seal shares to, signed by a baked attester`);
+    const sealed = sealTo ? await seal(sealTo, shareContext('store', 'testnet', bare.pub, undefined, ts), new Uint8Array(32)) : '';
     const res = await fetch(`${r.http}/recovery-share`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
-      body: JSON.stringify({ accountId: bare.pub, share: 'ab'.repeat(32), ts, sig: sign(payload, bare.priv) }),
+      body: JSON.stringify({ accountId: bare.pub, sealed, ts, sig: sign(recoverySharePayload(bare.pub, 'testnet', undefined, sealed, ts), bare.priv) }),
     });
     check(res.status === 409, `${r.name} refuses a share for an un-attested account (409, got ${res.status})`);
     // A forged store signature must be refused outright.
     const badSig = await fetch(`${r.http}/recovery-share`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
-      body: JSON.stringify({ accountId: bare.pub, share: 'ab'.repeat(32), ts: ts + 1, sig: 'cd'.repeat(32) }),
+      body: JSON.stringify({ accountId: bare.pub, sealed, ts: ts + 1, sig: 'cd'.repeat(32) }),
     });
     check(badSig.status === 403, `${r.name} refuses a forged share-store signature (403, got ${badSig.status})`);
     // D14 recovery step: no endpoint releases a share on client-supplied evidence — the trajectory release is gone.
@@ -400,7 +404,7 @@ check(
     const js = await fetch(`${r.http}/judge/status`).then(x => x.json()).catch(() => ({})) as { judging?: boolean; slots?: number };
     check(js.judging === true && (js.slots ?? 0) >= 1, `${r.name} judges (slots=${js.slots ?? 'none'})`);
     // A recovery ticket (the only way to a judged release) is issued only for an account whose share is held here.
-    const recTicket = await ticketReq({ purpose: 'recovery', accountId: bare.pub, requestCommit: commit, ephPub: '04' + 'ab'.repeat(64) });
+    const recTicket = await ticketReq({ purpose: 'recovery', accountId: bare.pub, requestCommit: commit, ephPub: newSealKeys().pub });
     check(recTicket.status === 404, `${r.name} issues no recovery ticket for an account it holds no share for (404, got ${recTicket.status})`);
   }
 }

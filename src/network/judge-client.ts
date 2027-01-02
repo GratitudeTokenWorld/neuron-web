@@ -9,15 +9,16 @@
  * holds afterwards are two attestations, the judge-minted nullifier, and the
  * frames the judge acknowledged as analysed (only those can be asked for) —
  * or, for a RECOVERY session, the share each custodian released on its own
- * judgement, wrapped to this attempt's ephemeral key.
+ * judgement, sealed to this attempt's one-time key.
  */
 import type { TypedAttestation } from '../engine/core/attestation';
 import { CAMERA_STATUS } from '../core/camera-status-text';
 import type { Hex } from '../engine/core/hash';
 import {
   newRequestId, pickRoles, requestCommitOf, signTicketRequest, verifyTicket,
-  type JudgePick, type JudgePurpose, type JudgeReceipt, type JudgeTicket, type SignedPurpose,
+  type JudgePick, type JudgePurpose, type JudgeReceipt, type JudgeTicket, type SignedPurpose, type WrappedShare,
 } from '../core/judge-protocol';
+import { newSealKeys, type SealKeys } from '../core/sealed-box';
 import type { CaptureCue } from '../core/face/cues';
 
 declare const __TEST_FACE__: boolean | undefined;
@@ -31,15 +32,11 @@ export interface JudgeTickets {
   pick: JudgePick;
   /** attesterPub → the HTTP base its ticket came from ('' = same origin). */
   baseOf: Map<Hex, string>;
-  /** Recovery: the ECDH key every released share is wrapped to (private half non-extractable). */
-  eph?: EphKeys;
+  /** Recovery: this attempt's keys, in memory only; every released share is sealed to them. */
+  eph?: SealKeys;
 }
 
-/** An ECDH key pair, typed without the DOM lib (the relay's tsconfig has none). */
-export type EphKeys = Extract<Awaited<ReturnType<typeof crypto.subtle.generateKey>>, { privateKey: unknown }>;
-
-/** A share as a custodian released it (relay/recovery.ts → releaseOnJudgement). */
-export interface WrappedShare { ephPub: string; iv: string; ct: string; x?: number; ts: number }
+export type { WrappedShare };
 
 /**
  * One ticket from each relay in `bases` whose key is in `trusted`, each request
@@ -58,22 +55,19 @@ export async function requestTickets(
 
 /**
  * RECOVERY tickets for `accountId`, whose key the caller does not hold: the
- * request is unsigned and carries a fresh ephemeral ECDH key, signed into each
- * ticket — every custodian wraps its share to it and to nothing else.
+ * request is unsigned and carries a fresh one-time key, signed into each
+ * ticket — every custodian seals its share to it and to nothing else.
  */
 export async function requestRecoveryTickets(
   bases: readonly string[], network: string, accountId: Hex, trusted: ReadonlySet<Hex>, required: number,
   fetchFn: typeof fetch = fetch,
 ): Promise<JudgeTickets | { error: string }> {
-  const eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']) as EphKeys;
-  const ephPub = toHex(new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey)));
+  const eph = newSealKeys();
   const requestId = newRequestId();
-  const request = { purpose: 'recovery', accountId, requestCommit: requestCommitOf(requestId), ephPub };
+  const request = { purpose: 'recovery', accountId, requestCommit: requestCommitOf(requestId), ephPub: eph.pub };
   const got = await collectTickets(bases, network, accountId, requestId, 'recovery', request, trusted, required, fetchFn);
   return 'error' in got ? got : { ...got, eph };
 }
-
-const toHex = (b: Uint8Array): string => Array.from(b).map(x => x.toString(16).padStart(2, '0')).join('');
 
 async function collectTickets(
   bases: readonly string[], network: string, accountId: Hex, requestId: Hex, purpose: JudgePurpose, request: object,

@@ -13,7 +13,11 @@ import {
   type ShareStoreRequest, type KeyBlobPostRequest,
 } from './http-util.js';
 import { getClientIp, checkAndRecordIp, ipBlobLog, BLOB_IP_MAX_PER_DAY } from './rate-limit.js';
-import { recoveryShareStore, markRecoverySharesDirty, nidForAccount, recoverySharePayload, saveRecoveryShares } from './recovery.js';
+import { bytesToHex } from '../src/engine/core/hash.js';
+import { recoverySharePayload, shareContext } from '../src/core/judge-protocol.js';
+import { recoveryShareStore, markRecoverySharesDirty, nidForAccount, saveRecoveryShares } from './recovery.js';
+import { openSealed, sealOffer } from './seal-key.js';
+import type { AttesterKey } from './identity-keys.js';
 import { archiveKeyBlob, findKeyBlob, saveKeyBlobs, type ArchiveBlobResult } from './keyblobs.js';
 
 const notWritten = (res: ServerResponse): void => {
@@ -24,24 +28,25 @@ const notWritten = (res: ServerResponse): void => {
 export async function handleRecoveryShareStore(req: IncomingMessage, res: ServerResponse) {
   // Store a recovery share. Signed by the accountId's engine key (an
   // unsigned overwrite would be account-loss DoS); newest ts wins, so a
-  // replay cannot undo a rotation. `x` (1..255): this relay's Shamir
+  // replay cannot undo a rotation. Sealed to this relay's key of the day, for the
+  // line may be recorded. `x` (1..255): this relay's Shamir
   // x-coordinate; absent = legacy full-secret record.
   let body: ShareStoreRequest;
   try { body = await readJsonBody(req) as ShareStoreRequest; } catch (e) {
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: (e as Error).message })); return;
   }
-  const { accountId, share, ts, sig, x } = body;
+  const { accountId, sealed, ts, sig, x } = body;
   const network = networkHeader(req);
   if (typeof accountId !== 'string' || !/^0[23][0-9a-f]{64}$/i.test(accountId)
-    || typeof share !== 'string' || !/^[0-9a-f]{64}$/i.test(share)
+    || typeof sealed !== 'string'
     || typeof ts !== 'number' || typeof sig !== 'string'
     || (x !== undefined && (!Number.isInteger(x) || x < 1 || x > 255))) {
     res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'accountId, share (32-byte hex), ts, sig (and optional x 1..255) required' })); return;
+    res.end(JSON.stringify({ error: 'accountId, sealed, ts, sig (and optional x 1..255) required' })); return;
   }
   // x is signed: renumbering it would corrupt reconstruction silently.
-  const payload = recoverySharePayload(accountId, network, x, share, ts);
+  const payload = recoverySharePayload(accountId, network, x, sealed, ts);
   let sigOk = false;
   try { sigOk = engineVerify(sig, payload, accountId); } catch { /* bad sig */ }
   if (!sigOk) {
@@ -64,9 +69,18 @@ export async function handleRecoveryShareStore(req: IncomingMessage, res: Server
     res.writeHead(409, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'no attested identity for this accountId on this relay' })); return;
   }
+  const share = await openSealed(shareContext('store', network, accountId, x, ts), sealed);
+  if (share?.length !== 32) {
+    res.writeHead(410, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not sealed to the key this relay has now - ask for it again' })); return;
+  }
+  const now = recoveryShareStore.get(key);   // another one may have come while this was opened
+  if (now && now.ts >= ts) {
+    res.writeHead(409, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'stale ts (replay?)' })); return;
+  }
   const record = {
-    // Lowercased: @noble hexToBytes throws on uppercase; an unreleasable share is account loss.
-    accountId, nid, network, shareHex: share.toLowerCase(), ts,
+    accountId, nid, network, shareHex: bytesToHex(share), ts,
     ...(x !== undefined ? { x } : {}),
     fails: existing?.fails ?? 0, lockedUntil: existing?.lockedUntil ?? 0,
   };
@@ -86,17 +100,17 @@ export async function handleRecoveryShareStore(req: IncomingMessage, res: Server
   res.end(JSON.stringify({ ok: true }));
 }
 
-export async function handleRecoveryShareStatus(req: IncomingMessage, res: ServerResponse) {
+export async function handleRecoveryShareStatus(req: IncomingMessage, res: ServerResponse, attester: AttesterKey) {
   // Which split's share do we hold? No secret: only x and the split's ts, so
   // a client can detect degraded redundancy. Not rate-limited: it leaks
-  // less than /keyblob's 404/200 already does.
+  // less than /keyblob's 404/200 already does. `seal`: the key a share for us is sealed to.
   const q = new URL(req.url!, 'http://localhost').searchParams;
   const network = networkParam(q);
   // The owner counts on what this says when it decides which relays to write to (recovery-share.ts).
   try { await saveRecoveryShares(); } catch { notWritten(res); return; }
   const rec = recoveryShareStore.get(`${network}:${String(q.get('accountId') || '')}`);
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-  res.end(JSON.stringify(rec ? { has: true, x: rec.x ?? null, ts: rec.ts } : { has: false }));
+  res.end(JSON.stringify({ ...(rec ? { has: true, x: rec.x ?? null, ts: rec.ts } : { has: false }), seal: sealOffer(attester) }));
 }
 
 export async function handleKeyBlobPost(req: IncomingMessage, res: ServerResponse) {

@@ -24,6 +24,7 @@
 import { lengthPrefixed } from '../engine/core/attestation';
 import { hash, hashHex, hashJson, hexToBytes, bytesToHex, type Hex } from '../engine/core/hash';
 import { sign, verify } from '../engine/core/keys';
+import { isSealPub, SEAL_PUB_CHARS } from './sealed-box';
 
 const TICKET_DOMAIN = 'neuron-judge-ticket-v1';
 const TICKET_REQUEST_DOMAIN = 'neuron-judge-ticket-request-v2';
@@ -40,8 +41,8 @@ export const TICKET_TTL_MS = 30 * 60 * 1000;
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 const PUB = /^0[23][0-9a-f]{64}$/;
-/** An uncompressed P-256 point: the client's ECDH key a released share is wrapped to. */
-const EPH = /^04[0-9a-f]{128}$/;
+/** The shape of a sealed box's key (sealed-box.ts): what a released share is sealed to. Read in full once, by the relay that is asked for a ticket. */
+const looksSealPub = (x: unknown): boolean => typeof x === 'string' && x.length === SEAL_PUB_CHARS && /^0[23][0-9a-f]+$/.test(x);
 
 /**
  * What a judged session is FOR — signed into every ticket and receipt, so a
@@ -67,8 +68,8 @@ export interface JudgeTicket {
   issuedAt: number;
   expiresAt: number;
   /**
-   * Recovery only ('' otherwise): the client's ephemeral P-256 key, fixed
-   * before the session. This relay wraps its share to THIS key, read from its
+   * Recovery only ('' otherwise): the client's one-time key (sealed-box.ts), fixed
+   * before the session. This relay seals its share to THIS key, read from its
    * own stored ticket — so whoever replays the session's receipt and frames
    * cannot have the share wrapped to themselves.
    */
@@ -91,7 +92,7 @@ export function signTicket(t: TicketFields, priv: Hex): JudgeTicket {
 export function verifyTicket(t: unknown, network: string, accountId: Hex, requestCommit: Hex, purpose: JudgePurpose = 'open'): t is JudgeTicket {
   if (!t || typeof t !== 'object') return false;
   const x = t as Record<string, unknown>;
-  if (x.purpose !== purpose || typeof x.ephPub !== 'string' || (purpose === 'recovery' ? !EPH.test(x.ephPub) : x.ephPub !== '')) return false;
+  if (x.purpose !== purpose || typeof x.ephPub !== 'string' || (purpose === 'recovery' ? !looksSealPub(x.ephPub) : x.ephPub !== '')) return false;
   if (typeof x.attesterPub !== 'string' || !PUB.test(x.attesterPub) || x.network !== network
     || x.accountId !== accountId || x.requestCommit !== requestCommit
     || typeof x.nonce !== 'string' || !HEX32.test(x.nonce) || typeof x.sig !== 'string'
@@ -166,10 +167,35 @@ export type RecoveryTicketRequestCheck = { ok: true; request: RecoveryTicketRequ
 export function checkRecoveryTicketRequest(x: unknown): RecoveryTicketRequestCheck {
   const b = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
   if (b.purpose !== 'recovery' || typeof b.accountId !== 'string' || !PUB.test(b.accountId)
-    || typeof b.requestCommit !== 'string' || !HEX64.test(b.requestCommit) || typeof b.ephPub !== 'string' || !EPH.test(b.ephPub)) {
-    return { ok: false, status: 400, error: 'purpose \'recovery\', accountId (engine key), requestCommit (sha256 hex) and ephPub (uncompressed P-256 hex) required' };
+    || typeof b.requestCommit !== 'string' || !HEX64.test(b.requestCommit) || !isSealPub(b.ephPub)) {
+    return { ok: false, status: 400, error: 'purpose \'recovery\', accountId (engine key), requestCommit (sha256 hex) and ephPub (sealed-box key, hex) required' };
   }
   return { ok: true, request: { purpose: 'recovery', accountId: b.accountId, requestCommit: b.requestCommit, ephPub: b.ephPub } };
+}
+
+// ── A recovery share on its way, to a relay and back ─────────────────────────
+
+/** A share as a custodian releases it: sealed to the key in its own ticket, under `shareContext('release', …)`. */
+export interface WrappedShare { sealed: Hex; x?: number; ts: number }
+
+/** What a sealed share is, whose, and of which split: one of another opens as nothing. */
+export const shareContext = (way: 'store' | 'release', network: string, accountId: string, x: number | undefined, ts: number): string =>
+  `recovery-share:${way}:${network}:${accountId}:${x ?? 'whole'}:${ts}`;
+
+/** What the owner signs to store one: the sealed bytes, so nobody can put another share in their place. */
+export const recoverySharePayload = (accountId: string, network: string, x: number | undefined, sealed: string, ts: number): string =>
+  `${shareContext('store', network, accountId, x, ts)}:${sealed}`;
+
+/** The key a relay takes shares under, in its attester's name. */
+export interface SealOffer { attesterPub: Hex; sealPub: Hex; sig: Hex }
+const sealOfferMessage = (attesterPub: Hex, sealPub: Hex): Uint8Array => lengthPrefixed(['neuron-seal-offer-v1', attesterPub, sealPub]);
+export const signSealOffer = (sealPub: Hex, by: { pub: Hex; priv: Hex }): SealOffer =>
+  ({ attesterPub: by.pub, sealPub, sig: sign(sealOfferMessage(by.pub, sealPub), by.priv) });
+/** The key to seal to, if one of `trusted` offers it. */
+export function sealPubOf(x: unknown, trusted: ReadonlySet<Hex>): Hex | undefined {
+  const o = (x && typeof x === 'object' ? x : {}) as Partial<SealOffer>;
+  if (typeof o.attesterPub !== 'string' || !trusted.has(o.attesterPub) || typeof o.sig !== 'string' || !isSealPub(o.sealPub)) return undefined;
+  return verify(o.sig, sealOfferMessage(o.attesterPub, o.sealPub), o.attesterPub) ? o.sealPub : undefined;
 }
 
 export function requestCommitOf(requestId: Hex): Hex {

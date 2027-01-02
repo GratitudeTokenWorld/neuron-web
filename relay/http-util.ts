@@ -45,7 +45,7 @@ export function networkHeader(req: Pick<IncomingMessage, 'headers'>) {
 }
 
 export interface ShareStoreRequest {
-  accountId?: unknown; share?: unknown; ts?: unknown; sig?: unknown;
+  accountId?: unknown; sealed?: unknown; ts?: unknown; sig?: unknown;
   x?: number;   // integer-checked before it is compared
 }
 export interface KeyBlobPostRequest { blob?: Record<string, unknown> | null }

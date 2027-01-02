@@ -12,7 +12,9 @@
  * Owns the share store and its dirty bit.
  */
 
-import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
+import { hexToBytes } from '../src/engine/core/hash.js';
+import { shareContext, type WrappedShare } from '../src/core/judge-protocol.js';
+import { seal } from '../src/core/sealed-box.js';
 import { RECOVERY_SHARES_FILE } from './config.js';
 import { durableSaver, readStoredList } from './persist.js';
 import { pendingFaceUses } from './face-slots.js';
@@ -56,16 +58,6 @@ export function releaseBackoffMs(fails: number) {
   return Math.min(86_400_000, Math.round(30_000 * Math.pow(4, fails - 4)));
 }
 
-/**
- * The signed payload of a share store. `x` is signed: renumbering it would
- * corrupt reconstruction silently.
- */
-export function recoverySharePayload(accountId: string, network: string, x: number | undefined, share: string, ts: number) {
-  return x !== undefined
-    ? `recovery-share:${accountId}:${network}:${x}:${share}:${ts}`
-    : `recovery-share:${accountId}:${network}:${share}:${ts}`;
-}
-
 /** The nid this relay bound to `accountId` at attestation time, if any. */
 export function nidForAccount(network: string, accountId: string) {
   const pending = pendingFaceUses.get(`${network}:${accountId}`);
@@ -77,28 +69,6 @@ export function nidForAccount(network: string, accountId: string) {
   }
   return null;
 }
-
-/**
- * ECDH-wrap the share to the client's ephemeral P-256 key: the relays speak
- * plain HTTP, and a share sniffed once is lost forever. Fresh relay ephemeral
- * per response; AES key = SHA-256(ECDH x-coordinate).
- */
-export async function wrapShareForClient(shareHex: string, clientEphPubHex: string) {
-  const subtle = globalThis.crypto.subtle;
-  const clientPub = await subtle.importKey(
-    'raw', hexToBytes(clientEphPubHex), { name: 'ECDH', namedCurve: 'P-256' }, false, [],
-  );
-  const eph = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-  const bits = await subtle.deriveBits({ name: 'ECDH', public: clientPub }, eph.privateKey, 256);
-  const aesRaw = await subtle.digest('SHA-256', bits);
-  const aes = await subtle.importKey('raw', aesRaw, { name: 'AES-GCM' }, false, ['encrypt']);
-  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, aes, hexToBytes(shareHex));
-  const ephRaw = new Uint8Array(await subtle.exportKey('raw', eph.publicKey));
-  return { ephPub: bytesToHex(ephRaw), iv: bytesToHex(iv), ct: bytesToHex(new Uint8Array(ct)) };
-}
-
-export interface WrappedShare { ephPub: string; iv: string; ct: string; x?: number; ts: number }
 
 export type ReleaseGate = { ok: true } | { ok: false; error: string; retryAfterS?: number };
 
@@ -154,9 +124,8 @@ export async function releaseOnJudgement(o: {
   record.fails = 0;
   record.lockedUntil = 0;
   markRecoverySharesDirty();
-  // toLowerCase: @noble hexToBytes rejects uppercase hex.
-  const wrapped = await wrapShareForClient(record.shareHex, o.ephPub.toLowerCase());
+  const sealed = await seal(o.ephPub, shareContext('release', o.network, o.accountId, record.x, record.ts), hexToBytes(record.shareHex));
   console.log(`[Recovery] share released by ${o.role} acct=${o.accountId.slice(0, 12)}… matchDist=${matchDist} ip=${o.ip}${record.x ? ` x=${record.x}` : ' (legacy full share)'}`);
   // x + ts: the client combines only same-split shares (mixing yields garbage).
-  return { ok: true, share: { ...wrapped, ...(record.x ? { x: record.x } : {}), ts: record.ts } };
+  return { ok: true, share: { sealed, ...(record.x ? { x: record.x } : {}), ts: record.ts } };
 }

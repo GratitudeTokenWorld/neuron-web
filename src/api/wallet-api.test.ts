@@ -15,7 +15,7 @@ vi.mock('../core/pin-crypto', async original => ({
 }));
 vi.mock('../network/judge-client', () => ({ requestTickets: async () => fake.tickets, requestRecoveryTickets: async () => fake.tickets }));
 vi.mock('../network/recovery-share', () => ({
-  storeRecoveryShare: async (_b: unknown, _p: string, _n: string, secret: Uint8Array) => { fake.secret = secret; return { stored: fake.stored, mode: 'shamir' }; },
+  storeRecoveryShare: async (_b: unknown, _o: unknown, secret: Uint8Array) => { fake.secret = secret; return { stored: fake.stored, mode: 'shamir' }; },
   refreshShareRedundancy: async () => ({ refreshed: false, custodians: 2, reason: '' }),
   combineReleasedShares: async () => fake.combined ? { ok: true, secret: fake.secret } : { ok: false, reason: 'one missing' },
 }));

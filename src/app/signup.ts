@@ -50,7 +50,7 @@ export async function signUp(s: Session, person: Person, name: string): Promise<
   person.progress('saving');
   const share = generateRecoveryShare();
   // A retry's new split overwrites the last one on each relay (newest ts wins, routes-identity.ts).
-  const kept = await storeRecoveryShare(shareBases, pub, network, share, engineKeys.priv);
+  const kept = await storeRecoveryShare(shareBases, { accountId: pub, network, priv: engineKeys.priv, trusted: ledger.identityPolicy.trustedAttesters }, share);
   if (kept.stored < REQUIRED_ATTESTERS) {
     log(`Recovery: share stored on ${kept.stored}/${REQUIRED_ATTESTERS} relays (${kept.mode}) — aborting creation`, 'error');
     throw new NeuronError('NOT_ENOUGH_RELAYS', 'Your account was not created, because you could not have recovered it on another device. Try again in a few minutes.');

@@ -48,7 +48,7 @@ export async function recover(s: Session, person: Person, name: string): Promise
         throw new FaceCheckError(r.failure, r.refusal, r.retryAfterS);
       }
       person.progress('checking');
-      const whole = await combineReleasedShares(r.shares, tickets.eph!);
+      const whole = await combineReleasedShares(r.shares, tickets, tickets.eph!);
       if (!whole.ok) {
         s.log(`Recovery: share release incomplete — ${whole.reason}`, 'error');
         throw new NeuronError('NOT_ENOUGH_RELAYS', 'Your account could not be opened. Try again in a few minutes.');

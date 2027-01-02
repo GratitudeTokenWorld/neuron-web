@@ -17,7 +17,8 @@ export class ShareRepair {
   repair(accountId: string, secret: Uint8Array, enginePriv: string): void {
     if (this.checked.has(accountId)) return;
     this.checked.add(accountId);
-    void refreshShareRedundancy(attesterHttpBases(this.node), accountId, this.node.ledger.network, secret, enginePriv)
+    const { network, identityPolicy } = this.node.ledger;
+    void refreshShareRedundancy(attesterHttpBases(this.node), { accountId, network, priv: enginePriv, trusted: identityPolicy.trustedAttesters }, secret)
       .then(r => {
         if (r.refreshed) this.log(`Recovery: share redundancy repaired — ${r.reason}`, 'success');
         else if (r.custodians === 0) this.log(`Recovery: share redundancy NOT repaired — ${r.reason}`, 'error');

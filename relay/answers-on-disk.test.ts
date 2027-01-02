@@ -16,7 +16,11 @@ import { pendingFaceUses } from './face-slots.js';
 import { archiveFileRecord, saveFiles } from './files.js';
 import { clearKeyBlobs } from './keyblobs.js';
 import { ipBlobLog, ipVerifyLog } from './rate-limit.js';
-import { recoverySharePayload, recoveryShareStore } from './recovery.js';
+import { recoverySharePayload, shareContext } from '../src/core/judge-protocol.js';
+import { seal } from '../src/core/sealed-box.js';
+import { hexToBytes } from '../src/engine/core/hash.js';
+import { recoveryShareStore } from './recovery.js';
+import { sealOffer } from './seal-key.js';
 import { handleKeyBlobPost, handleRecoveryShareStatus, handleRecoveryShareStore } from './routes-identity.js';
 import { usernameRegistry } from './usernames.js';
 
@@ -122,8 +126,11 @@ it('a face added later is refused when it cannot be written, and is then not the
 
 describe('a recovery share', () => {
   const k = generateKeyPair();
-  const post = (ts: number, share = 'ab'.repeat(32)) => call(handleRecoveryShareStore, { accountId: k.pub, share, ts, x: 2, sig: sign(recoverySharePayload(k.pub, 'testnet', 2, share, ts), k.priv) });
-  const status = async () => (await call(handleRecoveryShareStatus, undefined, `/recovery-share/status?accountId=${k.pub}&network=testnet`));
+  const post = async (ts: number, share = 'ab'.repeat(32)) => {
+    const sealed = await seal(sealOffer(attester).sealPub, shareContext('store', 'testnet', k.pub, 2, ts), hexToBytes(share));
+    return call(handleRecoveryShareStore, { accountId: k.pub, sealed, ts, x: 2, sig: sign(recoverySharePayload(k.pub, 'testnet', 2, sealed, ts), k.priv) });
+  };
+  const status = async () => (await call((req, res) => handleRecoveryShareStatus(req, res, attester), undefined, `/recovery-share/status?accountId=${k.pub}&network=testnet`));
   beforeEach(() => { pendingFaceUses.set(`testnet:${k.pub}`, { nid: 'n1', username: '', at: Date.now(), network: 'testnet' }); });
 
   it('is on disk before the owner is told so', async () => {
@@ -138,14 +145,14 @@ describe('a recovery share', () => {
     expect((await post(6, 'cd'.repeat(32))).status).toBe(503);
     expect((await status()).status).toBe(503);          // it cannot vouch for what it holds
     again();
-    expect((await status()).body).toEqual({ has: true, x: 2, ts: 5 });
+    expect((await status()).body).toMatchObject({ has: true, x: 2, ts: 5 });
     expect(recoveryShareStore.get(`testnet:${k.pub}`)).toMatchObject({ shareHex: 'ab'.repeat(32), fails: 4 });
     expect(onDisk(RECOVERY_SHARES_FILE)).not.toContain('cd'.repeat(32));
     recoveryShareStore.clear();
     again = full(RECOVERY_SHARES_FILE);
     expect((await post(7)).status).toBe(503);
     again();
-    expect((await status()).body).toEqual({ has: false });
+    expect((await status()).body).toMatchObject({ has: false });
     expect((await post(7)).status).toBe(200);           // the same share again is no replay: it was never taken
   });
 });

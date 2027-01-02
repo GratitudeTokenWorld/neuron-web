@@ -4,6 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { generateKeyPair } from '../../src/engine/core/keys.js';
 import { newRequestId, requestCommitOf, signTicketRequest } from '../../src/core/judge-protocol.js';
+import { newSealKeys } from '../../src/core/sealed-box.js';
 import { euclideanDistance, faceDB, findMatchingFace, setFaceDB, FACE_MATCH_THRESHOLD } from '../face.js';
 import { rebindFace, rebindGate, REBIND_RETRY_MS, REBIND_SPACING_MS } from '../face-rebind.js';
 import { attestFace } from '../attest.js';
@@ -52,8 +53,7 @@ describe('the rule', () => {
     const release = (who: number) => releaseOnJudgement({
       accountId: owner.pub, network: NET, descriptor: face(who), ephPub: ephPub, ip: '9.9.9.9', role: 'test',
     });
-    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']) as CryptoKeyPair;
-    const ephPub = Array.from(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))).map(b => b.toString(16).padStart(2, '0')).join('');
+    const ephPub = newSealKeys().pub;
     recoveryShareStore.set(`${NET}:${owner.pub}`, { accountId: owner.pub, nid: 'nid-a', network: NET, shareHex: 'ab'.repeat(32), ts: 1, x: 1, fails: 0, lockedUntil: 0 });
     expect(await release(1.2)).toMatchObject({ ok: false, refusal: 'face' });
     expect(await rebind(1.1, T0)).toEqual({ ok: true });
