@@ -8,7 +8,8 @@ import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { testLedger } from './test-ledger.js';
 import { attestAt, keyOf } from '../engine/core/test-identity.js';
 import { buildPacketFromChain } from '../engine/core/counterparty-proof.js';
-import { mint, nftSend, open as openChain, pub, send } from './test-chains.js';
+import { all, copy, head, mint, nftSend, open as openChain, pub, send, type Chain } from './test-chains.js';
+import { checkpointAt, worldLedger, DAY } from './test-world.js';
 
 /**
  * Phase 2 (fraud-proof safety): a block-lattice "conflict" is an account
@@ -123,5 +124,105 @@ describe('fraud-proof conflict safety', () => {
       vi.setSystemTime(t);                               // and a clock set back brings nothing back, nor holds `later`
       expect(open()).toEqual([false, false, false]);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('a proven send beside the chain held here', () => {
+  const packet = (c: Chain, hash = head(c).hash) => buildPacketFromChain(c.blocks, hash)!;
+  const holding = (c: Chain) => { const l = testLedger(); for (const b of c.blocks) expect(l.addBlock(b).success).toBe(true); return l; };
+  const offered = (l: EngineLedger, to: Chain) => [l.getUnclaimedForAccount(pub(to)).length, l.getUnclaimedNftsForAccount(pub(to)).length];
+
+  /** Each payer shows us one branch and has signed another, which its packet carries: where the fork lies. */
+  const forks: Record<string, (payer: Chain, me: Chain) => { held: Chain; shown: Chain; sibling: Block; pay: Block }> = {
+    'in the payment\'s own place': (payer, me) => {
+      const held = copy(payer); send(held, openChain(), 1n);
+      const pay = send(payer, me, 7n);
+      return { held, shown: payer, sibling: pay, pay };
+    },
+    'below the payment': (payer, me) => {
+      const held = copy(payer); send(held, openChain(), 1n);
+      const sibling = send(payer, openChain(), 2n);
+      return { held, shown: payer, sibling, pay: send(payer, me, 7n) };
+    },
+    'in the place of an NFT\'s transfer': (payer, me) => {
+      const token = mint(payer), held = copy(payer);
+      nftSend(held, openChain(), token.tokenId!);
+      const pay = nftSend(payer, me, token.tokenId!);
+      return { held, shown: payer, sibling: pay, pay };
+    },
+    'past the payment, at the end of the packet\'s chain': (payer, me) => {
+      const pay = send(payer, me, 7n), held = copy(payer);
+      send(held, openChain(), 1n);
+      return { held, shown: payer, sibling: send(payer, openChain(), 2n), pay };
+    },
+  };
+  it.each(Object.keys(forks))('two signed blocks in one place, %s: refused and frozen, and again after a restart', (where) => {
+    const payer = openChain(), me = openChain(), { held, shown, sibling, pay } = forks[where]!(payer, me);
+    const l = holding(held);
+    expect(l.registerVerifiedSend(packet(shown, pay.hash), pub(me))).toEqual({ ok: false, error: 'sender equivocated' });
+    expect([l.isEquivocated(pub(payer)), offered(l, me)]).toEqual([true, [0, 0]]);
+    expect(l.allBlocks.has(sibling.hash)).toBe(true);        // what the node writes down
+    const again = testLedger();
+    again.replayPersisted(l.allBlocks.values());
+    expect([again.isEquivocated(pub(payer)), offered(again, me)]).toEqual([true, [0, 0]]);
+  });
+
+  it('an honest payer is never refused: held whole, held behind, held through the payment, or not at all', () => {
+    const payer = openChain(), me = openChain();
+    send(payer, openChain(), 1n); send(payer, openChain(), 2n);
+    const pay = send(payer, me, 7n);
+    send(payer, openChain(), 3n);
+    for (let n = 0; n <= payer.blocks.length; n++) {
+      const l = holding({ ...payer, blocks: payer.blocks.slice(0, n) });
+      expect(l.registerVerifiedSend(packet(payer, pay.hash), pub(me))).toEqual({ ok: true });
+      expect([l.isEquivocated(pub(payer)), offered(l, me)]).toEqual([false, [1, 0]]);
+    }
+  });
+
+  it('a chain held from a checkpoint: what is not held below it says nothing, a second block past it does', () => {
+    const payer = openChain(), me = openChain(), v = worldLedger(), t = head(payer).timestamp;
+    const old = send(payer, me, 5n), before = packet(payer, old.hash);
+    send(payer, openChain(), 1n);
+    for (const b of all(payer)) v.addBlock(b);
+    expect(v.addBlock(checkpointAt(payer, v, t + DAY)).success).toBe(true);
+    const start = v.checkpointStart(pub(payer))!, held = copy(payer), next = send(held, openChain(), 1n);
+    const l = worldLedger();
+    expect(l.startFromCheckpoint(start)).toEqual({ success: true });
+    expect(l.addBlock(next).success).toBe(true);
+    expect(l.getAccountChain(pub(payer)).some(b => b.hash === old.hash)).toBe(false);
+    expect(l.registerVerifiedSend(before, pub(me))).toEqual({ ok: true });
+    expect(l.isEquivocated(pub(payer))).toBe(false);
+    send(payer, me, 7n);
+    expect(l.registerVerifiedSend(packet(payer), pub(me)).error).toBe('sender equivocated');
+    expect(l.isEquivocated(pub(payer))).toBe(true);
+  });
+
+  it('a stranger freezes nobody: a packet with blocks the payer did not sign is refused, and the honest one is then still taken', () => {
+    const payer = openChain(), me = openChain(), eve = openChain();
+    send(payer, openChain(), 1n);
+    const pay = send(payer, me, 7n), good = packet(payer), l = holding({ ...payer, blocks: payer.blocks.slice(0, 2) });
+    // Eve signs, in the payer's name, a block for a place we hold, and another payment.
+    const fork: Chain = { ...copy({ ...payer, blocks: payer.blocks.slice(0, 1) }), keys: { pub: pub(payer), priv: eve.keys.priv } };
+    const forged = send(fork, me, 9n), resealed = { ...forged, signature: pay.signature };
+    for (const p of [
+      { ...good, history: [payer.blocks[0]!, forged] }, { ...good, sendBlock: forged }, { ...good, headBlock: forged }, { ...good, openBlock: forged },
+      { ...good, openBlock: eve.blocks[0]! }, { ...good, sendBlock: resealed, headBlock: resealed }, packet(fork),
+    ]) {
+      expect(l.registerVerifiedSend(p, pub(me)).ok).toBe(false);
+      expect([l.isEquivocated(pub(payer)), l.allBlocks.has(forged.hash), offered(l, me)]).toEqual([false, false, [0, 0]]);
+    }
+    expect(l.registerVerifiedSend(good, pub(me))).toEqual({ ok: true });
+  });
+
+  it('a fork whose second signature was spoilt on the way is refused, but is no proof: nobody is frozen on it', () => {
+    const payer = openChain(), me = openChain(), held = copy(payer);
+    send(held, openChain(), 1n);
+    const sibling = send(payer, openChain(), 2n);
+    send(payer, me, 7n);
+    const p = packet(payer), l = holding(held);
+    const spoilt = { ...p, history: p.history.map(b => b.hash === sibling.hash ? { ...b, signature: '00'.repeat(64) } : b) };
+    expect(l.registerVerifiedSend(spoilt, pub(me))).toEqual({ ok: false, error: 'contradicts the chain held here' });
+    expect([l.isEquivocated(pub(payer)), l.allBlocks.has(sibling.hash), offered(l, me)]).toEqual([false, false, [0, 0]]);
+    expect(l.registerVerifiedSend(p, pub(me)).error).toBe('sender equivocated');
   });
 });

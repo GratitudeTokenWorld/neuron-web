@@ -1043,7 +1043,10 @@ payment to us or pull (`Libp2pNetwork.watchEngineShard`, ASSUMED), renewed
 wherever a challenge window starts (`Claims.autoReceiveEngine`). A held chain whose
 shard is no longer heard falls behind. It is pulled when a payment of its account
 is taken by proof past the end we hold, or a second block in that payment's place
-would never be compared with it; the claim does not wait for the pull. It is also
+would never be compared with it; the claim does not wait for the pull. Where we do
+hold blocks of the payer, the proof is compared with them, its payment, its history
+and its head (`registerVerifiedSend`): another block in a held place refuses the
+payment, and freezes the payer if the two are signed for the same place. It is also
 pulled when a relay lists a newer offer of space of
 its account, or that it was withdrawn (`refreshStorageProviders`). The 20 s pass sends only what this
 node made; a new peer is offered everything held. A send taken on a proof is left
@@ -3412,8 +3415,10 @@ Not security findings, recorded so they are not lost:
 - **A payer whose chain is not held is not compared here**: a light claim keeps
   the send alone, so a second block in its place freezes the payer only when
   somebody who has both (a relay, `announceFork`) publishes the pair. For a
-  returning payer the same holds until the pull of its chain (§6.1) is answered;
-  the claim is written after 5 s either way.
+  returning payer the same holds of the blocks past the end we hold, until the pull
+  of its chain (§6.1) is answered; the claim is written after 5 s either way. A proof
+  whose history begins at a checkpoint past the fork and past that end shows nothing
+  to compare either: the pulled blocks then do not link to ours, and nobody is frozen.
 - **A pulled chain has no remover** (every paying device's is pulled: a light
   proof refuses a `sub-open`): `EngineLedger.purgeAccount` would have to clear
   `allBlocks` and the store too. Bounded by the people dealt with and by the 16

@@ -1642,6 +1642,8 @@ export class EngineLedger extends EventEmitter {
     if (this.isSendVoided(send.hash)) return { ok: false, error: 'send recalled or pooled (D21)' };
     const v = verifyPacket(packet, recipientPub, this.identityPolicy);
     if (!v.ok) return { ok: false, error: v.reason };
+    const other = this.otherBranch([packet.openBlock, ...packet.history, send, packet.headBlock]);
+    if (other) return { ok: false, error: other };
 
     if (send.type === 'nft-send') {
       if (!send.tokenId) return { ok: false, error: 'nft-send missing token' };
@@ -1673,6 +1675,23 @@ export class EngineLedger extends EventEmitter {
     this.offerSend(send);
     this.credits.noteProven(send);
     return { ok: true };
+  }
+
+  /**
+   * Why a verified packet's blocks (lowest first) cannot stand beside the chain held here: another block where we have one. What we
+   * do not hold (past our head, or below a checkpoint start) says nothing against the sender. The packet ties its history to the
+   * sender by hash alone, so only a pair whose signatures both verify freezes it.
+   */
+  private otherBranch(blocks: readonly Block[]): string | undefined {
+    const h = this.held.get(blocks[0]!.accountId);
+    for (const b of blocks) {
+      const ours = blockAt(h, b.index);
+      if (!ours || ours.hash === b.hash) continue;
+      if (!this.applyEvidenceFromBlocks(ours, b)) return 'contradicts the chain held here';
+      this.allBlocks.set(b.hash, b);   // the pair is what freezes it again after a restart, as in addBlock
+      return 'sender equivocated';
+    }
+    return undefined;
   }
 
   private noteProvenAt(hash: string, now = Date.now()): void {
