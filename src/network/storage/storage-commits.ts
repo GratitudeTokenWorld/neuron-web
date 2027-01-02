@@ -6,7 +6,9 @@
  * A commit is written by the device that changed the record — a publish or a
  * delete here — as a send is: a second device writing the same change would
  * fork the chain, and a forked account is frozen. A record adopted from
- * another device's announcement is that device's to commit.
+ * another device's announcement is that device's to commit. What grows by
+ * itself (a file back from slices to copies) is written by the device that
+ * wrote the last one ({@link StorageCommits.settle}).
  */
 
 import type { KeyPair } from '../../core/crypto';
@@ -16,6 +18,10 @@ import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { publishCommitment, priorityOrder, type OwnedFile, type PublishCommitment } from '../../engine/content/publish-commitment';
 import { coveredFiles } from '../../engine/content/storage-charge';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
+import { dayOf } from '../../engine/content/checker-draw';
+import { dayFee } from '../../engine/content/escrow';
+import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
+import { lockLeft, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf } from '../../engine/core/storage-lock';
 import { gated, type OwnWriteGate } from '../node/own-writes';
 import { kv } from '../kv';
 
@@ -33,7 +39,11 @@ export const COMMIT_RETRY_MS = 20_000;
 /** How often a lock is looked at for running low; it is refilled with a month left. ASSUMED. */
 export const LOCK_LOOK_MS = () => STORAGE_EPOCH_MS / 4;
 
-const WROTE = 'neuronchain_wrote_commit:';
+const WROTE = 'neuronchain_wrote_commit:', CHANGED = 'neuronchain_commit_due:', WAITS = 'neuronchain_commit_wait:';
+/** A commit that was owed and could not be written is tried again. ASSUMED. */
+const SETTLE_AGAIN_MS = () => STORAGE_EPOCH_MS / 24;
+/** Besides {@link OTHERS_REFILL_DAYS}, drawn by each device that did not write the last commit: two that began together must not write together. ASSUMED. */
+const OTHERS_SPREAD_DAYS = 5;
 
 export interface CommitDeps {
   ledger: Pick<EngineLedger, 'getAccountHead' | 'getAccountChain' | 'createStorageCommit' | 'storageStatus'>;
@@ -43,9 +53,15 @@ export interface CommitDeps {
   ownWriteGate?: () => OwnWriteGate | undefined;
   /** Writes the checkpoint that locks the fee for what `pub` stores, if one is due (node/checkpoints.ts); `mine`: this device wrote its last commit. An error: not now. */
   lockFee?: (pub: string, mine: boolean) => Promise<string | undefined>;
+  /** Has this device all of `pub`'s own chain that the relays have? */
+  caughtUp?: (pub: string) => Promise<boolean>;
   /** A commit was written: what is stored for this account changed. */
   written?: (pub: string) => void;
 }
+
+const noted = (key: string): string | null => { try { return kv().get(key); } catch { return null; } };
+/** Without storage it is not remembered past this run, and the timer alone does it. */
+const note = (key: string, value: string): void => { try { kv().set(key, value); } catch { /* see above */ } };
 
 /** The latest commit on an account's chain (the record it declared), if any. */
 export function latestCommit(chain: readonly Block[]): Block | undefined {
@@ -67,6 +83,8 @@ export class StorageCommits {
   /** The last commit this device wrote for each account. */
   private readonly wrote = new Map<string, string>();
   private readonly locks = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Not looked at again before this ({@link settle}). */
+  private readonly settledUntil = new Map<string, number>();
 
   constructor(
     private readonly deps: CommitDeps, private readonly debounceMs = COMMIT_DEBOUNCE_MS, private readonly retryMs = COMMIT_RETRY_MS,
@@ -77,6 +95,7 @@ export class StorageCommits {
     const t = this.timers.get(pub);
     if (t) clearTimeout(t);
     const epoch = this.epoch;
+    note(CHANGED + pub, '1');
     this.timers.set(pub, setTimeout(() => {
       this.timers.delete(pub);
       void this.commitIfChanged(pub).then(r => {
@@ -86,6 +105,43 @@ export class StorageCommits {
       }, err =>
         console.warn(`[StorageManager] storage commit for ${pub.slice(0, 12)}… failed: ${err instanceof Error ? err.message : String(err)}`));
     }, delayMs));
+  }
+
+  /**
+   * Once a pass: does the chain still say what others keep for `pub`? A change made here whose commit failed, or was lost with the app, is written after all. What
+   * changed without anybody's doing, as a file that goes back to copies does on every device at once, is written by the device that wrote the last commit; another one
+   * waits two weeks for it and some days of its own, or both would write at the same place and the account be frozen. Less than stated goes at once only when it ends the fee, else with the next refill of the lock: no block of its own.
+   */
+  async settle(pub: string, now = Date.now()): Promise<void> {
+    if (this.timers.has(pub) || now < (this.settledUntil.get(pub) ?? 0) || !this.deps.localKeys.has(pub)) return;
+    const epoch = this.epoch, by = this.owes(pub, now);
+    if (!by) { if (noted(WAITS + pub)) note(WAITS + pub, ''); return; }
+    if (by === 'another') {
+      const until = Number(noted(WAITS + pub));
+      if (!until) note(WAITS + pub, String(now + (OTHERS_REFILL_DAYS + Math.random() * OTHERS_SPREAD_DAYS) * STORAGE_EPOCH_MS));
+      if (!until || now < until) return;
+    }
+    this.settledUntil.set(pub, now + SETTLE_AGAIN_MS());
+    if (this.deps.caughtUp && !await this.deps.caughtUp(pub).catch(() => false)) return;
+    // It may have come with the chain.
+    const still = this.owes(pub, now);
+    if (epoch === this.epoch && !this.timers.has(pub) && (still === 'this' || still === by)) this.schedule(pub);
+  }
+
+  /** Which device is to write a commit for `pub`, if one is due. */
+  private owes(pub: string, now: number): 'this' | 'another' | undefined {
+    const chain = this.deps.ledger.getAccountChain(pub), last = latestCommit(chain), stated = last?.storedBytes ?? 0, local = this.localStoredBytes(pub);
+    if (chain.length === 0) return undefined;
+    if (noted(CHANGED + pub)) {
+      if (!commitUpToDate(chain, publishCommitment(this.deps.filesOf(pub)))) return 'this';
+      note(CHANGED + pub, '');
+    }
+    const mine = this.wroteLast(pub);
+    if (local > stated) return mine ? 'this' : 'another';
+    // The same files, kept in less room. With fewer of them it is a deletion, and that device says so, or this one has not read its record yet.
+    if (!mine || local === stated || last!.storage?.fileCount !== this.deps.filesOf(pub).length) return undefined;
+    const lock = storageLockOf(chain)?.lock;
+    return (local <= FREE_TIER_BYTES && stated > FREE_TIER_BYTES) || (lock && lock.bytes > 0 && lockLeft(lock, dayOf(now)) < BigInt(REFILL_DAYS + 1) * dayFee(lock.bytes)) ? 'this' : undefined;
   }
 
   /**
@@ -135,6 +191,7 @@ export class StorageCommits {
       return { error: res.error };
     }
     console.log(`[StorageManager] Storage committed for ${pub.slice(0, 12)}…: ${c.fileCount} file(s), ${c.storedBytes} B`);
+    if (res.block) note(CHANGED + pub, '');
     if (res.block) { this.noteWrote(pub, res.block.hash); this.deps.written?.(pub); }
     return { block: res.block };
   }

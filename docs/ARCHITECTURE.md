@@ -2129,8 +2129,9 @@ What lapsing does, and does not do:
 
 **The price** (`content/storage-price.ts`): 1 UNIT for a GiB somebody keeps for 30 days. What counts is what others keep for the storer, all of them together: ten times the file in copies, a little over five times in
 slices (`network/storage/kept.ts`). `storedBytes` on the chain is that sum, not the size of the files. It follows from each file's size and from one signed word in its record, `slices`, so two devices of an account find the same. Ten GiB kept are
-free, which is 1 GiB of files in copies and nearly 2 in slices. While a file changes over the larger of the two counts, for so much is kept (`storage-manager.ts` → `restate`). When it becomes less no block is written: what no holder's line covers goes
-back at the close of the period, and the next commit states it. As built that is per chain, not per human: each account and each device gets its own (`chargeableBytes`). It was chosen by fleet
+free, which is 1 GiB of files in copies and nearly 2 in slices. While a file changes over the larger of the two counts, for so much is kept (`storage-manager.ts` → `restate`). When the sum changes by itself, as
+when people leave and files go back to copies, only the device that wrote the account's last commit writes the next; another one waits two weeks and some days of its own, for two
+blocks at one place freeze the account (`storage/storage-commits.ts` → `settle`). Less than stated is said at once where it ends the fee, else just before the lock is refilled. As built that is per chain, not per human: each account and each device gets its own (`chargeableBytes`). It was chosen by fleet
 footprint (1 GB of files is about 1.1 % of the world's storage at 10¹⁰ humans, against 11.4 % for 10 GB of files), and a floor can be raised later but not lowered
 without billing people for what they were told was free. Amounts are integers of milli-UNIT: the fee rounds up, pay rounds down.
 
@@ -2182,7 +2183,7 @@ times a file's room instead of ten, once some 80 people are steady. A slice list
 The storer keeps no slices: it makes them when a holder fetches one (`smoke/slice-source.ts`), at most eight groups of four at a time, and only for a number just given to somebody. The owner's request names the holder's number, and its list of holders everybody's, none twice.
 A reader puts a part together from any ten (`smoke/slice-reads.ts`) and holds it against the name in the manifest. The hourly question asks every holder for the same range of its own slice, and the answers must fit each other (`storage/slice-checks.ts`). With the owner away the holders ask each other the same, and with forty or fewer left a stand-in makes its own slice from ten others. The owner lets its copy go once 41 people have shown theirs, and puts a part together again only for somebody it has just given a number. An old file changes over when enough people are steady, and back when too few are (`storage/change-over.ts`); the old signed list stands until the new holders are complete.
 
-**Made-up files** stored within a group cost it no disk. The swap would pay for them, so it goes before the burn for the first 10 GB only (`SWAP_MILLI`); past that a tenth of what the group pays itself is burned.
+**Made-up files** stored within a group cost it no disk. The swap would pay for them, so it goes before the burn for the first 100 GB kept only (`SWAP_MILLI`); past that a tenth of what the group pays itself is burned.
 Its other use, thinning out the walk over the strangers' files, is bounded by the owners' own weekly look at each file (DERIVED, `sim/self-made.ts`).
 
 **A file on no line** is a spare (`network/storage/room.ts`, §13 S36): not counted, first to go, a tenth of the offer at most. The copies of a popular file past its ten live there too, those read last stay longest. A line that only some relays show makes a file age ten times slower, and not at all when many people's are missing.

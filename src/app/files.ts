@@ -106,10 +106,10 @@ export class Files {
   /** What publishing `size` more bytes costs this account, before anything is signed. */
   estimate(size: number, owner: string): PublishEstimate {
     if (!Number.isSafeInteger(size) || size < 0) throw new NeuronError('INVALID_INPUT', 'A size in whole bytes is needed');
-    const { ledger, storage } = this.node, now = storage.storageAccount(owner)?.localStoredBytes ?? 0, then = now + storage.keptOfNew(size), { feasible, warning } = ledger.checkPublishFeasibility(storage.shareOfNew(size)), why = storage.noRoomFor(owner, size);
+    const { ledger, storage } = this.node, account = storage.storageAccount(owner), now = account?.localStoredBytes ?? 0, then = now + storage.keptOfNew(size), { feasible, warning } = ledger.checkPublishFeasibility(storage.shareOfNew(size)), why = storage.noRoomFor(owner, size);
     return {
       ...(why ? { canPlace: false, refused: true as const, warning: why } : { canPlace: feasible, ...(warning ? { warning } : {}) }),
-      burnedNow: raiseFee(now, then), feePer30Days: BigInt(PERIOD_DAYS) * (dayFee(then) - dayFee(now)),
+      burnedNow: raiseFee(Math.max(now, account?.storedBytes ?? 0), then), feePer30Days: BigInt(PERIOD_DAYS) * (dayFee(then) - dayFee(now)),
     };
   }
 

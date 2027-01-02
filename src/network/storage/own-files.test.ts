@@ -188,6 +188,7 @@ describe('how others keep an own file, for the fee', () => {
     const second = a.published.at(-1)!;
     expect(second).toMatchObject({ cid: 'film', timestamp: at, slices: true });
     expect([b.files.adopt(second), b.files.adopt(second), b.files.adopt(first)]).toEqual([true, false, false]);
+    expect([a, b].map(x => x.files.index.get('film')!.formAdopted)).toEqual([undefined, true]);        // a device that also gives it out goes by this (storage-manager.ts → restate)
     for (const f of [a.files, b.files]) expect(f.filesOf(alicePub)).toEqual([{ cid: 'old', sizeBytes: 10_000, timestamp: expect.any(Number) }, { cid: 'film', sizeBytes: keptBytes(4_000_000, true), timestamp: at }]);
     expect(await a.files.keptIn('film', alicePub, false, alice)).toBe(true);
     expect((a.published.at(-1)!.formAt as number) > (second.formAt as number)).toBe(true);

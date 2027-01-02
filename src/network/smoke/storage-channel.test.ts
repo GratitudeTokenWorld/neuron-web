@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { withStorageChannel, storageSignal, parseStorageSignal, MAX_STORAGE_MSG_BYTES, STORAGE_SIGNAL, type SignalHub } from './storage-channel';
+import { MAX_REQUEST_CIDS } from '../storage/payloads';
+import { MAX_OPEN_TEXT_CHARS } from '../../engine/core/open-identity';
 
 /** A hub whose receive callback the test drives. */
 function fakeHub() {
@@ -45,6 +47,9 @@ describe('storage channel — storage messages on the signalling channel (D8)', 
   it('refuses to build a message past the cap', () => {
     expect(storageSignal('cache', { pad: 'x'.repeat(MAX_STORAGE_MSG_BYTES) })).toBeNull();
     expect(parseStorageSignal(storageSignal('receipt', { a: 1 }))).toEqual({ kind: 'receipt', msg: { a: 1 } });
+    // The largest file a request may name, with the longest open text and thirty holders' addresses.
+    const request = { additionalCids: Array.from({ length: MAX_REQUEST_CIDS }, (_, i) => `bafkrei${String(i).padStart(52, 'x')}`), ownerOpen: 'x'.repeat(MAX_OPEN_TEXT_CHARS), at: Array.from({ length: 60 }, () => 'a'.repeat(66)) };
+    expect(parseStorageSignal(storageSignal('cache', request))).not.toBeNull();
   });
 
   it('sends, addresses and disposes through the hub it wraps', async () => {

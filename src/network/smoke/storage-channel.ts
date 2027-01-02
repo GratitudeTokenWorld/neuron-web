@@ -16,11 +16,11 @@ export const STORAGE_SIGNAL = 'neuron-storage';
 
 /**
  * Largest storage message accepted. DERIVED: a cache request is at most
- * MAX_REQUEST_CIDS CIDs plus the owner's open block (a few KiB of
- * attestations) and its fallback addresses; 64 KiB leaves room and bounds what
- * a stranger can make this node parse.
+ * MAX_REQUEST_CIDS CIDs (2,049 of 59 characters, 124 KiB) plus the owner's open
+ * block and some addresses; the rest is room. It bounds what a stranger can make
+ * this node parse.
  */
-export const MAX_STORAGE_MSG_BYTES = 64 * 1024;
+export const MAX_STORAGE_MSG_BYTES = 160 * 1024;
 
 export type StorageMessageHandler = (kind: string, msg: unknown) => void;
 

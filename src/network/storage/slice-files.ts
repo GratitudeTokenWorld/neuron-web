@@ -9,6 +9,7 @@ import { countSlices, giveNumbers, planSlices, type SlicePlan } from '../../engi
 import { SLICES_AIM, SLICES_MAX, SLICES_REPAIR_AT } from '../../engine/content/slices';
 import type { TrackedCidRecord } from '../node-records';
 import type { StreamChunk } from '../smoke/manifest';
+import { piecesRootOf } from '../smoke/pieces';
 import { SLICE_LIST_PARTS, slicesOfNumber, tryDecodeSliceList, type SliceList } from '../smoke/slice-list';
 import type { SmokeStore } from '../smoke-store';
 import { partOfRow, type DrawnPart, type ListedPart } from './slice-checks';
@@ -35,6 +36,17 @@ export interface SliceFilesDeps {
   fetchList?: (cid: string) => Promise<Uint8Array | undefined>;
   on: () => boolean;
   steadyPeople: () => number;
+}
+
+/** What the holder with this number has besides the root, by lists that are not this device's own. Undefined: one cannot be read now. */
+export async function blocksByLists(lists: readonly string[], number: number, read: (cid: string) => Promise<Uint8Array | undefined>): Promise<PieceBlock[] | undefined> {
+  const out: PieceBlock[] = [];
+  for (const cid of lists) {
+    const bytes = await read(cid), list = bytes && tryDecodeSliceList(bytes);
+    if (!list) return undefined;
+    out.push({ cid, size: bytes.byteLength, pieces: await piecesRootOf(bytes) }, ...slicesOfNumber(list, number));
+  }
+  return out;
 }
 
 export class SliceFiles {

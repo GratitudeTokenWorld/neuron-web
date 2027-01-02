@@ -78,8 +78,8 @@ export function lockPlan(s: StorageLock, day: number, spendable: bigint, mine = 
   if (s.stored <= FREE_TIER_BYTES) return left > 0n || s.lock.bytes > 0 ? { wish: { reserved: 0, locked: 0n }, due: false } : undefined;
   const short = s.stored > s.lock.bytes;
   const roomy = Math.ceil((s.stored * ROOM) / ROOM_STEP) * ROOM_STEP;
-  // Keeps what is reserved while it fits and is not far too much; no room when there is not even a period to pay for it.
-  let reserved = short || s.lock.bytes > 2 * roomy ? roomy : s.lock.bytes;
+  // Keeps what is reserved while it fits and is not far too much, as it is once the files went over to slices; no room when there is not even a period to pay for it.
+  let reserved = short || s.lock.bytes > 1.5 * roomy ? roomy : s.lock.bytes;
   if (funds < BigInt(PERIOD_DAYS) * dayFee(reserved)) reserved = s.stored;
   const fee = dayFee(reserved), days = funds / fee;
   if (days < 1n) return undefined;

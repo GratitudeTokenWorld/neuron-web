@@ -248,6 +248,9 @@ describe('myStorageHtml — your storage (D2)', () => {
 
   it('a record not yet committed is shown as pending, never as the charged figure', () => {
     expect(myStorageHtml({ ...base, localStoredBytes: 12 * GiB })).toContain('commit pending: 12.00 GB');
+    const less = myStorageHtml({ ...base, localStoredBytes: 6 * GiB });
+    expect(less).toContain('now 6.00 GB: counted from the next refill on');
+    expect(less).not.toContain('commit pending');
   });
 
   it('escapes the username', () => {

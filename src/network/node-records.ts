@@ -44,6 +44,8 @@ export interface FileIndexRecord {
   /** engine/content/file-index.ts → FileRecord. */
   slices?: boolean;
   formAt?: number;
+  /** Another device of the account said so. Local only. */
+  formAdopted?: true;
 }
 
 export type EngineBlockMeta = { seenAt?: number; claimShown?: boolean };

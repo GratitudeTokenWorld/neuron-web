@@ -1,4 +1,9 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { useKeyValueStore } from '../kv';
+import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
+import { dayOf } from '../../engine/content/checker-draw';
+import { dayFee } from '../../engine/content/escrow';
+import { OTHERS_REFILL_DAYS, storageLockOf } from '../../engine/core/storage-lock';
 import { StorageCommits, commitUpToDate, latestCommit } from './storage-commits';
 import { testLedger } from '../../ledger/test-ledger';
 import { generateKeyPair as engineKeyPair } from '../../engine/core/keys';
@@ -16,7 +21,11 @@ import { storageChargePeriodMs } from '../../engine/content/storage-charge';
  * follows coverage — a lapsed account repairs only its free prefix.
  */
 
+vi.mock('../../engine/core/storage-lock', async real => { const m = await real<typeof import('../../engine/core/storage-lock')>(); return { ...m, storageLockOf: vi.fn(m.storageLockOf) }; });
+
 const P = storageChargePeriodMs();
+const memory = () => { const kept = new Map<string, string>(); return { get: (k: string) => kept.get(k) ?? null, set: (k: string, v: string) => { kept.set(k, v); } }; };
+beforeEach(() => useKeyValueStore(memory()));
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 type Gate = NonNullable<ConstructorParameters<typeof StorageCommits>[0]['ownWriteGate']>;
@@ -30,17 +39,17 @@ async function setup(files: Array<{ cid: string; sizeBytes: number; timestamp: n
   const commits = new StorageCommits({
     ledger, localKeys: new Map([[keys.pub, app]]), filesOf: () => record, ownWriteGate,
   }, 1_000, 20_000);
-  return { ledger, keys, record, commits };
+  return { ledger, keys, app, record, commits };
 }
 
 describe('StorageCommits', () => {
   it('commits the record once, then not again while it is unchanged', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { ledger, keys, commits } = await setup([{ cid: 'a', sizeBytes: 2 * GB_BYTES, timestamp: 1 }]);
+    const { ledger, keys, commits } = await setup([{ cid: 'a', sizeBytes: 20 * GB_BYTES, timestamp: 1 }]);
     const first = await commits.commitIfChanged(keys.pub);
     expect(first.block?.type).toBe('storage-commit');
-    expect(first.block?.storedBytes).toBe(2 * GB_BYTES);
-    expect(first.block?.storage?.publishRoot).toBe(publishCommitment([{ cid: 'a', sizeBytes: 2 * GB_BYTES, timestamp: 1 }]).publishRoot);
+    expect(first.block?.storedBytes).toBe(20 * GB_BYTES);
+    expect(first.block?.storage?.publishRoot).toBe(publishCommitment([{ cid: 'a', sizeBytes: 20 * GB_BYTES, timestamp: 1 }]).publishRoot);
     expect((await commits.commitIfChanged(keys.pub)).skipped).toBe('the chain already declares this record');
     expect(ledger.getAccountChain(keys.pub)).toHaveLength(2);
   });
@@ -159,5 +168,98 @@ describe('StorageCommits', () => {
     // An account not held here: unknown coverage, never a reason to stop repair.
     expect(commits.isCovered('someone-else', 'big', later)).toBe(true);
     expect(FREE_TIER_BYTES).toBe(10 * GB_BYTES);
+  });
+});
+
+describe('what others keep changes by itself: a file goes back to copies', () => {
+  const DAY = STORAGE_EPOCH_MS, file = (cid: string, gb: number) => ({ cid, sizeBytes: gb * GB_BYTES, timestamp: 1 });
+  /** One account on two devices, each with a memory of its own; the first wrote the last commit. */
+  async function two(start: number) {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { ledger, keys, app, record } = await setup([file('a', start)]), reach = { relays: true };
+    const device = () => {
+      const kept = memory(), commits = new StorageCommits({ ledger, localKeys: new Map([[keys.pub, app]]), filesOf: () => record, caughtUp: async () => reach.relays }, 1_000);
+      return { commits, pass: async (n = 1) => { useKeyValueStore(kept); for (let i = 0; i < n; i++) { await commits.settle(keys.pub); await vi.advanceTimersByTimeAsync(1_500); } } };
+    };
+    const a = device(), b = device(), stated = () => latestCommit(ledger.getAccountChain(keys.pub))!.storedBytes! / GB_BYTES;
+    await a.pass(0);
+    await a.commits.commitIfChanged(keys.pub);
+    return { ledger, keys, record, reach, a, b, stated, blocks: () => ledger.getAccountChain(keys.pub).length };
+  }
+
+  it('the device that wrote the last commit writes the next; the other only when that one has not for two weeks, each after days of its own', async () => {
+    const w = await two(20), from = Date.now(), n = w.blocks();
+    w.record[0] = file('a', 40);
+    await w.b.pass(3);
+    expect([w.blocks(), w.stated()]).toEqual([n, 20]);
+    await w.a.pass();
+    expect([w.blocks(), w.stated()]).toEqual([n + 1, 40]);
+    await w.a.pass(3); await w.b.pass(3);
+    expect(w.blocks()).toBe(n + 1);
+
+    w.record[0] = file('a', 60);                                            // the first is gone for good
+    const began = Date.now();
+    while (w.stated() === 40 && Date.now() - from < 60 * DAY) { await w.b.pass(); vi.setSystemTime(Date.now() + DAY / 4); }
+    expect(w.stated()).toBe(60);
+    expect((Date.now() - began) / DAY).toBeGreaterThan(OTHERS_REFILL_DAYS);
+    expect((Date.now() - began) / DAY).toBeLessThan(OTHERS_REFILL_DAYS + 6);
+  });
+
+  it('a commit that was refused, or lost with the app, is written later; without a relay nothing is', async () => {
+    const w = await two(20), n = w.blocks(), make = vi.spyOn(w.ledger, 'createStorageCommit').mockResolvedValue({ error: 'not enough UNIT' } as never);
+    w.record[0] = file('a', 40);
+    await w.a.pass(5);
+    expect(make).toHaveBeenCalledTimes(1);                                  // not every half minute
+    make.mockRestore();
+    w.reach.relays = false;
+    vi.setSystemTime(Date.now() + DAY / 24);
+    await w.a.pass(2);
+    expect(w.blocks()).toBe(n);
+    w.reach.relays = true;
+    vi.setSystemTime(Date.now() + DAY / 24);
+    await w.a.pass();
+    expect(w.stated()).toBe(40);
+
+    // A file published on the second device, which closes before its commit.
+    w.record.push(file('b', 5));
+    await w.b.pass(0);
+    w.b.commits.schedule(w.keys.pub);
+    w.b.commits.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(w.stated()).toBe(40);
+    await w.b.pass();
+    expect(w.stated()).toBe(45);
+  });
+
+  it('less is stated at once when it ends the fee, else when the lock is refilled; never with files missing, or by another device', async () => {
+    const w = await two(40), n = w.blocks();
+    w.record[0] = file('a', 20);
+    await w.a.pass(2); await w.b.pass(2);
+    expect(w.blocks()).toBe(n);
+    w.record[0] = file('a', 9);
+    await w.b.pass(2);
+    expect(w.blocks()).toBe(n);
+    const [only] = w.record.splice(0);
+    await w.a.pass(2);
+    expect(w.blocks()).toBe(n);                                             // a record that was not read is no deletion
+    w.record.push(only!);
+    await w.a.pass();
+    expect([w.blocks(), w.stated()]).toEqual([n + 1, 9]);
+  });
+
+  it('with the lock about to be refilled the smaller sum goes first', async () => {
+    const w = await two(40);
+    const n = w.blocks(), low = vi.mocked(storageLockOf);
+    w.record[0] = file('a', 20);
+    const lock = (days: number) => ({ lock: { day: dayOf(Date.now()), bytes: 50 * GB_BYTES, locked: BigInt(days) * dayFee(50 * GB_BYTES) }, stored: 40 * GB_BYTES });
+    low.mockImplementation(() => lock(60) as never);
+    await w.a.pass(2);
+    expect(w.blocks()).toBe(n);
+    low.mockImplementation(() => lock(30) as never);
+    await w.a.pass();
+    expect(w.stated()).toBe(20);
+    low.mockReset();
   });
 });

@@ -21,9 +21,9 @@ export type ArchiveProbe = (cid: string, uploaderPub: string) => Promise<{ prese
  */
 export const MAX_OWN_WITHDRAWALS = 10_000;
 
-/** A record as published: `public` stays on this device (D32 (a)). */
-function announced(rec: FileIndexRecord): Omit<FileIndexRecord, 'public'> {
-  const { public: _local, ...wire } = rec;
+/** A record as published: `public` stays on this device (D32 (a)), and where it heard the form. */
+function announced(rec: FileIndexRecord): Omit<FileIndexRecord, 'public' | 'formAdopted'> {
+  const { public: _local, formAdopted: _from, ...wire } = rec;
   return wire;
 }
 
@@ -106,7 +106,7 @@ export class OwnFiles {
       this.index.delete(a.cid);
       void this.noteWithdrawn(a.cid, a.uploaderPub, a.timestamp);
     } else {
-      const record: FileIndexRecord = { cid: a.cid, sizeBytes: a.sizeBytes, mimeType: a.mimeType, timestamp: a.timestamp, uploaderPub: a.uploaderPub, ...formOf(a) };
+      const record: FileIndexRecord = { cid: a.cid, sizeBytes: a.sizeBytes, mimeType: a.mimeType, timestamp: a.timestamp, uploaderPub: a.uploaderPub, ...formOf(a), ...(a.slices === undefined ? {} : { formAdopted: true as const }) };
       // The same CID is the same bytes, so what this device knows of its visibility still holds.
       if (known?.public) record.public = true;
       this.withdrawn.delete(record.cid);
@@ -155,6 +155,8 @@ export class OwnFiles {
   lastWithdrawal(): number { return Math.max(0, ...this.withdrawn.values()); }
   isOwn(cid: string, owner: string): boolean { return this.index.get(cid)?.uploaderPub === owner; }
 
+  inSlices(cid: string): boolean { return !!this.index.get(cid)?.slices; }
+
   /** This node's own published files, for the publish record. */
   ownRecords(): Array<{ cid: string; sizeBytes: number }> {
     const out: Array<{ cid: string; sizeBytes: number }> = [];
@@ -201,12 +203,12 @@ export class OwnFiles {
 
   /**
    * Others keep this file another way than its record says: said again, at its old place in the order. True if that was news.
-   * Only the device that gives it out calls this; the others adopt it.
+   * Only a device that gives it out calls this; the others adopt it.
    */
   async keptIn(cid: string, uploaderPub: string, slices: boolean, keys: KeyPair): Promise<boolean> {
     const had = this.index.get(cid);
     if (!had || had.uploaderPub !== uploaderPub || !!had.slices === slices) return false;
-    const record: FileIndexRecord = { ...had, slices, formAt: Math.max(Date.now(), (had.formAt ?? 0) + 1) };
+    const { formAdopted: _, ...rest } = had, record: FileIndexRecord = { ...rest, slices, formAt: Math.max(Date.now(), (had.formAt ?? 0) + 1) };
     this.index.set(cid, record);
     await this.deps.net.saveFileIndexRecord(record);
     this.deps.net.publishFileAnnouncement({ ...announced(record), signature: signStorageMsg(fileAnnouncePayload(record), keys) });

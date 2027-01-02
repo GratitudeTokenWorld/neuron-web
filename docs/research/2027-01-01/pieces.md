@@ -327,8 +327,8 @@ Tested between 56 whole devices and two relays' own code
 
 - Each stand-in reads a whole file for a tenth of it. One that made ten slices and passed nine on would cost the network a fifth (DERIVED). Only while an owner is away.
 - A holder asks 200 devices in an hour. With many files at many people it comes to each file about every ten days (DERIVED, 10 GB of files of 100 MB), and who only falls silent is noticed after three questions: a month. Who says "not here" counts at once.
-- A second device of the account cannot give lines for what the first one placed in slices: after a deletion it would take them off the line (`owner-lines.ts` → `afterDeletion`). The holder has the owner's signed list and could show it.
-- One message holds 64 KB, so a request for a file over some 8 GB would not be sent.
+- Going back to copies when the network is full: the relays then take no more lines than what was paid for when it filled up, which is the room of five copies. So half of the ten have no line and go first when room is needed. Nothing is lost by that alone, for five copies are made good again, but the file rests on fewer than ten.
+- Who stays within the free 10 GB with nearly 2 GB of files in slices is over it when they go back to copies. The file is finished (`isChanging`), and then only the oldest gigabyte is looked after unless the balance pays.
 
 **The slice list is open** because a stand-in must make slices of a private file while its owner is away, and cannot read the manifest. It says how large the file is and nothing else, which the holders know anyway.
 
@@ -352,6 +352,6 @@ Until step 8 is live the switch stays off, for a file in slices would be charged
 copies every amount stays what it was to the milli: all tests of the fee pass with their old amounts once the sizes in them are ten times as large. Each file's record says in which way it is kept, signed by the owner (`slices`, `formAt`); the
 bytes follow from its size alone (`network/storage/kept.ts`), so no number of anybody's choice is signed. A commit is written when that makes the sum larger than the chain says, and none when it makes it smaller.
 
-What that costs: after files went over to slices the storer's lock still drains for ten copies until its next commit, and half of it comes back at the close of each period. Who locks the last of its UNIT for storage runs out sooner by that much (DERIVED). Going back to copies, for want of people, states twice as much and so burns three days of the difference.
+What that costs: after files went over to slices the chain still says ten copies until the next commit, and the storer pays up to an eighth too much (DERIVED, 5 GB). So the smaller sum is stated just before the lock is refilled, a month before it runs out, and at once where it ends the fee. The device that wrote the account's last commit does that, as it states more when files go back; another device waits two weeks and some days of its own, or two would write at the same place and the account be frozen (`storage-commits.ts` → `settle`). Going back to copies, for want of people, states twice as much and so burns three days of the difference.
 
 **What step 1 gives away.** A relay says of a device whether it was on for 60 % of the last week, and no more than that. Who asks for its address learns today whether it is there now.

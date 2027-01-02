@@ -13,7 +13,8 @@ import {
   tombstoneExpired,
   tombstoneRetainMs,
   type FileRecord,
-} from './file-index.js';
+  isNewer,
+} from './file-index';
 import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS, applyStorageTiming } from './provider-ledger.js';
 
 /**
@@ -339,6 +340,7 @@ describe('foldFileRecords across uploaders', () => {
     const plain = rec(), sliced = rec({ slices: true, formAt: 2_000 }), back = rec({ slices: false, formAt: 3_000 });
     for (const order of [[plain, sliced, back], [back, sliced, plain]]) expect((await foldFileRecords(order, verify)).get('cid1')).toMatchObject({ slices: false, formAt: 3_000 });
     expect((await foldFileRecords([rec({ slices: true, formAt: 9_000 }), rec({ removed: true, timestamp: 1_001 })], verify)).size).toBe(0);
+    for (const [a, b, newer] of [[rec({ removed: true }), rec({ slices: true, formAt: 9_000 }), true], [rec({ slices: true, formAt: 9_000 }), rec({ removed: true }), false]] as const) expect(isNewer(a, b)).toBe(newer);
     expect((await foldFileRecords([rec({ slices: true, formAt: 9_000 }), rec({ timestamp: 1_001 })], verify)).get('cid1')!.slices).toBeUndefined();
   });
   it('another uploader’s withdrawal does not hide the owner’s file', async () => {

@@ -18,7 +18,8 @@ import { dayAskPayload } from '../src/network/storage/signed-shelf';
 import type { SignedPresence } from '../src/engine/content/presence';
 import type { HeldLine } from '../src/engine/content/day-pay';
 import { lineAskPayload, type LineAsk } from '../src/network/storage/line-book';
-import { OwnerLines, planLines, type OwnerLinesDeps } from '../src/network/storage/owner-lines';
+import { blocksByLists } from '../src/network/storage/slice-files';
+import { OwnerLines, OwnPieces, planLines, type OwnerLinesDeps } from '../src/network/storage/owner-lines';
 import type { Room, RoomDeps } from '../src/network/storage/room';
 import type { PayRelays } from '../src/network/storage/pay-relays';
 import { fileBlocks } from '../src/network/smoke/pieces';
@@ -79,7 +80,7 @@ async function stored(slices = false) {
   };
   for (const d of [w.owner, ...w.others]) pays(d);
   if (slices) {
-    Object.assign((w.owner.sm as unknown as { sliceFiles: object }).sliceFiles, { wants: async () => true });
+    Object.assign((w.owner.sm as unknown as { sliceFiles: object }).sliceFiles, { wants: async (parts: readonly string[]) => parts.length > 0 });
     Object.assign(w.owner.inner.intakes, { isSteady: () => true });
     await w.owner.sm.distributeContent(w.root, w.owner.pub, w.owner.app, w.cids.slice(1));
     await vi.waitFor(() => expect(w.owner.sm.holderCounts(w.root).live).toBe(50), { timeout: 60_000, interval: 200 });
@@ -328,8 +329,8 @@ describe('relays that do not show the same lines', () => {
 
 describe('an account on two devices', () => {
   /** The same account on a phone that placed nothing itself; `more`: a second file of the first device. */
-  async function two() {
-    const w = await stored(), more = await w.owner.store.store(new Uint8Array(30_000).fill(7));
+  async function two(slices = false) {
+    const w = await stored(slices), more = await w.owner.store.store(new Uint8Array(30_000).fill(7));
     w.owner.inner.files.index.set(more, { cid: more, sizeBytes: 30_000, timestamp: Date.now(), uploaderPub: w.owner.pub, public: true });
     await w.owner.sm.distributeContent(more, w.owner.pub, w.owner.app, []);
     await vi.waitFor(() => expect(w.owner.sm.holderCounts(more).live).toBe(10), { timeout: 20_000 });
@@ -363,6 +364,40 @@ describe('an account on two devices', () => {
     for (const h of held) { await h.inner.dayShelf.round(); expect(h.inner.dayShelf.signedOn(dayOf(Date.now()))?.root.bytes).toBe(30_000); }
     expect(await w.phone.round()).toBe(0);                                  // asked once for one deletion
   }, 120_000);
+
+  it('the same for a file in slices: each holder shows the list the account signed, and its line is over its own slices', async () => {
+    const w = await two(true), { root, more, owner } = w, tracked = owner.inner.trackedCids;
+    const both = w.held.filter(h => w.lines().some(l => l.holder === h.pub) && tracked.get(more)!.confirmedProviders.has(h.pub));
+    expect(both.length).toBeGreaterThan(5);
+    await owner.inner.holderLists.publishDue();
+    await vi.waitFor(async () => { for (const h of both) expect((await h.store.readClaims(root))!.claims[0]!.list?.slices).toBeDefined(); }, { timeout: 20_000 });
+    for (const h of both) { await h.store.releaseClaim(more, owner.pub); await h.store.deleteHeld(more); }
+    const [liar, bare, ...honest] = both, was = new Map(w.lines().map(l => [l.holder, l]));
+    // One shows a list with its name at somebody else's number, one has none to show.
+    const claims = liar!.store.readClaims.bind(liar!.store), none = bare!.store.readClaims.bind(bare!.store);
+    liar!.store.readClaims = async c => { const s = await claims(c), l = s?.claims[0]?.list; return l?.slices ? { claims: [{ ...s!.claims[0]!, list: { ...l, slices: { ...l.slices, numbers: [...l.slices.numbers].reverse() } } }] } : s; };
+    bare!.store.readClaims = async c => { const s = await none(c); return s && { claims: s.claims.map(({ list: _, ...x }) => x) }; };
+
+    // A phone of the same account: it placed nothing, and has neither the file nor its lists.
+    const deps = (owner.inner.ownerLines as unknown as { deps: OwnerLinesDeps }).deps, kept = new Map<string, Uint8Array>();
+    const notes = { read: async (_: string, k: string) => kept.get(k), write: async (_: string, k: string, b: Uint8Array) => { kept.set(k, b); } } as unknown as typeof owner.store.notes;
+    const from = (c: string, f: readonly string[]) => w.others.find(d => d.pub === f[0])!.store.getBlock(c).then(b => b ?? undefined);
+    const pieces = new OwnPieces({ notes }, async (_, c, f) => { const b = await from(c, f); return b && fileBlocks(c, b, undefined, owner.app); });
+    w.seen.own = [root]; w.seen.withdrawal = Date.now() + 1;
+    const phone = new OwnerLines({ ...deps, deviceId: () => 'a new phone', filesOf: () => [], isLive: () => true, isOwn: (_, c) => w.seen.own.includes(c), inSlices: c => c === root, lastWithdrawal: () => w.seen.withdrawal,
+      blocksOf: async (o, f, h) => {
+        const whole = (await pieces.of(o, f))!, rest = f.lists && await blocksByLists(f.lists, f.numbers!.get(h)!, c => pieces.list(c, () => from(c, f.holders)));
+        return rest ? [whole.find(b => b.cid === f.cid)!, ...rest] : whole;
+      } });
+    w.midnight(); w.midnight(); w.midnight();
+    expect(await phone.round()).toBeGreaterThanOrEqual(both.length);
+    const now = new Map(w.lines().map(l => [l.holder, l]));
+    for (const h of honest) expect(now.get(h.pub)?.bytes).toBe(was.get(h.pub)!.bytes - 30_000);
+    for (const h of [liar!, bare!]) expect(now.has(h.pub)).toBe(false);
+    expect(new Set(honest.map(h => now.get(h.pub)!.filesRoot)).size).toBe(honest.length);
+    w.midnight();
+    for (const h of honest.slice(0, 5)) { await h.inner.dayShelf.round(); expect(h.inner.dayShelf.signedOn(dayOf(Date.now()))?.root.bytes).toBe(now.get(h.pub)!.bytes); }
+  }, 240_000);
 });
 
 describe('a file on no line', () => {
@@ -453,6 +488,10 @@ describe('who is on the lines', () => {
     expect([...planLines([file('f', all)], 1000, who('', 'abc')).keys()].join('')).toBe('abc');
     const sliced = { ...file('f', all), file: { ...file('f', all).file, numbers: new Map(all.map((h, i) => [h, i])) } };
     expect([...planLines([sliced], 1000, who(all.join(''), '')).keys()].join('')).toBe(all.join(''));   // each of them has another part of it
+    // Ten more than the fee counts, for they came back: the next file must not go without.
+    const many = Array.from({ length: 60 }, (_, i) => `h${i}`), filed = (cid: string) => ({ file: { cid, holders: many, numbers: new Map(many.map((h, i) => [h, i])) }, bytes: 1 });
+    const shared = [...planLines([filed('old'), filed('new')], 100, { lined: () => true, live: () => true, paid: () => true }).values()].flat().map(f => f.cid);
+    expect(['old', 'new'].map(c => shared.filter(x => x === c).length)).toEqual([50, 50]);
     expect([...planLines([file('f', all)], 1000, who('defghijk', 'abc')).keys()].join('')).toBe('defghijkab');
     expect([...planLines([file('f', all)], 1000, who('defghijklm', 'abc')).keys()].join('')).toBe('defghijklm');
     expect([...planLines([file('f', all)], 1000, who('abcdefghijklm', '', 'ab')).keys()].join('')).toBe('cdefghijkl');

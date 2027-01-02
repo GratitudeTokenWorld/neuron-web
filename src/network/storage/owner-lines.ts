@@ -7,12 +7,14 @@
 
 import { LINE_AGAIN_DAYS, MAX_LINES, partOf, signLines, type Line, type LinesPost } from '../../engine/content/day-pay';
 import { REDUNDANCY_TARGET } from '../../engine/content/custody';
-import { SLICES_MAX } from '../../engine/content/slices';
+import { SLICES_AIM } from '../../engine/content/slices';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
 import { fileWord, lineOf, pairSecret, type PieceBlock } from '../../engine/content/line-names';
 import type { SmokeStore } from '../smoke-store';
-import { lineAskPayload, MAX_LINE_FILES, type LineAsk } from './line-book';
+import { numbersIn, parseHolderList } from '../../engine/content/holder-list';
+import { lineAskPayload, LISTS_AT_ONCE, MAX_LINE_FILES, type LineAsk } from './line-book';
+import { listIsSigned } from './stand-in';
 
 /** A part of the account's lines that another of its devices signed is only touched when a file was deleted since and that device has not said so for this long. */
 export const OTHERS_PART_MS = () => 2 * STORAGE_EPOCH_MS;
@@ -25,7 +27,7 @@ const NOTHING = '0'.repeat(64);
 
 export interface GivenLine { holder: string; part: string; number: number; filesRoot: string; bytes: number; /** The most a version of it that still counts was over. */ stands: number }
 /** `holders`: those that were shown to have it, away or not, in the order they came. */
-export interface PaidFile { cid: string; /** Not known of one another device placed. */ parts?: readonly string[]; holders: readonly string[]; /** In slices: each holder's, who has other blocks than the next (slice-files.ts). */ numbers?: ReadonlyMap<string, number> }
+export interface PaidFile { cid: string; /** Not known of one another device placed. */ parts?: readonly string[]; holders: readonly string[]; /** In slices: each holder's, who has other blocks than the next (slice-files.ts). */ numbers?: ReadonlyMap<string, number>; /** Its slice lists, when another device placed it. */ lists?: readonly string[] }
 /** A file as one holder has it. CIDs have no `#`. */
 const asHeld = (f: PaidFile, holder: string): string => (f.numbers ? `${f.cid}#${f.numbers.get(holder)}` : f.cid);
 
@@ -39,6 +41,8 @@ export interface OwnerLinesDeps {
   deviceId: () => string;
   /** Is this file in the account's record, whichever of its devices placed it? */
   isOwn: (owner: string, cid: string) => boolean;
+  /** Is it kept in slices, by that record? */
+  inSlices: (cid: string) => boolean;
   /** When a file of these accounts was last deleted, by any of their devices. */
   lastWithdrawal: () => number;
   /** Those this device placed, in the order they are covered. */
@@ -61,7 +65,7 @@ export interface OwnerLinesDeps {
 }
 
 /**
- * Which files are on whose line: up to ten holders a file, or all of one in slices, which has more than ten for the room of five, in all no more than what is reserved, or the relays take nothing. Files in the order
+ * Which files are on whose line: up to ten holders a file, or fifty of one in slices: as many as the fee counts (kept.ts). In all no more than what is reserved, or the relays take nothing. Files in the order
  * they are covered, so what does not fit is the newest. Of the holders those that are there first, and of them who has a line already. One that is away
  * keeps its line until ten others have the file: to an app that has just started everybody is away. `stands`: what each one's line still takes up at the
  * relays, given up in the last days or not; only what comes on top of it needs room.
@@ -74,7 +78,7 @@ export function planLines(
   let left = reserved - [...stands.values()].reduce((n, b) => n + b, 0);
   for (const { file, bytes } of files) {
     const rank = (h: string): number => (holder.live(h) ? (holder.lined(h) ? 0 : 1) : holder.lined(h) ? 2 : 3);
-    const first = [0, 1, 2].flatMap(k => file.holders.filter(h => holder.paid(h) && rank(h) === k)).slice(0, file.numbers ? SLICES_MAX : REDUNDANCY_TARGET);
+    const first = [0, 1, 2].flatMap(k => file.holders.filter(h => holder.paid(h) && rank(h) === k)).slice(0, file.numbers ? SLICES_AIM : REDUNDANCY_TARGET);
     for (const h of first) {
       const mine = out.get(h) ?? [];
       const had = planned.get(h) ?? 0, room = stands.get(h) ?? 0, more = Math.max(room, had + bytes) - Math.max(room, had);
@@ -183,18 +187,33 @@ export class OwnerLines {
       try {
         const list = JSON.parse(new TextDecoder().decode(await this.ask(to, owner, part, holder, [], ''))) as unknown;
         const files: PaidFile[] = [], blocks = new Map<string, PieceBlock[]>();
-        for (const cid of new Set(Array.isArray(list) ? list.slice(0, MAX_LINE_FILES) : [])) {
-          if (typeof cid !== 'string' || !deps.isOwn(owner.pub, cid)) continue;
-          const file = { cid, holders: [holder] }, b = await deps.blocksOf(owner.pub, file, holder);
+        const left = [...new Set(Array.isArray(list) ? list.slice(0, MAX_LINE_FILES) as unknown[] : [])].filter((c): c is string => typeof c === 'string' && deps.isOwn(owner.pub, c));
+        const sliced = await this.slicedAt(to, owner, part, holder, left.filter(deps.inSlices));
+        for (const cid of left) {
+          const file: PaidFile = { cid, holders: [holder], ...sliced.get(cid) }, b = await deps.blocksOf(owner.pub, file, holder);
           if (!b) throw new Error('one of its files cannot be read now');
           files.push(file);
-          blocks.set(cid, b);
+          blocks.set(asHeld(file, holder), b);
         }
         await this.add(lines, owner, part, holder, files, blocks, given);
         this.lookedAt.set(key, at);
       } catch (e) { console.log(`[StorageManager] ${holder.slice(0, 12)}… does not say what is left of another device's files: ${e instanceof Error ? e.message : String(e)}`); }
     }
     return this.give(owner.pub, part, lines, Math.max(now, given.newest() + 1));
+  }
+
+  /** What a holder has of files in slices that another device placed, by the lists this account signed: its word alone could name slices of anything. One without such a list goes off the line. */
+  private async slicedAt(to: string, owner: { pub: string }, part: string, holder: string, cids: string[]): Promise<Map<string, Pick<PaidFile, 'numbers' | 'lists'>>> {
+    const out = new Map<string, Pick<PaidFile, 'numbers' | 'lists'>>();
+    for (let i = 0; i < cids.length; i += LISTS_AT_ONCE) {
+      const page = cids.slice(i, i + LISTS_AT_ONCE), shown = JSON.parse(new TextDecoder().decode(await this.ask(to, owner, part, holder, page, ''))) as unknown;
+      for (const [k, cid] of page.entries()) {
+        const list = parseHolderList(Array.isArray(shown) ? shown[k] : undefined), number = list && numbersIn(list)?.get(holder);
+        if (!list || typeof number !== 'number' || list.cid !== cid || list.owner !== owner.pub || !listIsSigned(list, this.deps.network())) continue;
+        out.set(cid, { numbers: new Map([[holder, number]]), lists: list.slices!.lists });
+      }
+    }
+    return out;
   }
 
   private async add(lines: Line[], owner: { pub: string; priv: string }, part: string, holder: string, files: PaidFile[], blocks: ReadonlyMap<string, PieceBlock[]>, given: Given): Promise<void> {
@@ -210,7 +229,7 @@ export class OwnerLines {
 
   private ask(to: string, owner: { pub: string }, part: string, holder: string, files: string[], words: string): Promise<Uint8Array> {
     const q: Omit<LineAsk, 'sig'> = { owner: owner.pub, part, holder, to, ts: Date.now(), files, words };
-    return this.deps.store.askLine(to, { ...q, sig: this.deps.sign(lineAskPayload(this.deps.network(), q), owner.pub) }, files.length);
+    return this.deps.store.askLine(to, { ...q, sig: this.deps.sign(lineAskPayload(this.deps.network(), q), owner.pub) }, words ? files.length : 0);
   }
 
   /** Undefined: the line there is stands. Throws when the holder must be asked and does not answer. */
@@ -272,6 +291,13 @@ export class OwnPieces {
     this.known.set(file.cid, b);
     return b;
   }
+  /** A slice list of a file another device placed, read from its holder once and not for each of fifty. */
+  async list(cid: string, read: () => Promise<Uint8Array | undefined>): Promise<Uint8Array | undefined> {
+    const known = await this.store.notes.read('own-pieces', cid), bytes = known ?? await read();
+    if (bytes && !known) await this.store.notes.write('own-pieces', cid, bytes);
+    return bytes ?? undefined;
+  }
+
   private async noted(cid: string): Promise<PieceBlock[] | undefined> {
     const raw = await this.store.notes.read('own-pieces', cid);
     try { return raw && JSON.parse(new TextDecoder().decode(raw)) as PieceBlock[]; } catch { return undefined; }

@@ -103,7 +103,7 @@ import { cachePayload, deletePayload, replacePayload } from './storage/payloads'
 import { GossipObservations } from './storage/gossip-observations';
 import { WithdrawalClock } from './storage/withdrawal-clock';
 import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
-import { isSliced, MAX_SLICE_HOLDERS, SliceFiles, slicedFromRecord, slicedRecord, type SlicedFile } from './storage/slice-files';
+import { blocksByLists, isSliced, MAX_SLICE_HOLDERS, SliceFiles, slicedFromRecord, slicedRecord, type SlicedFile } from './storage/slice-files';
 import { BACK_AT, beforeFromRecord, beforeRecord, ChangeOver, isChanging } from './storage/change-over';
 import { SLICE_LIST_PARTS } from './smoke/slice-list';
 import type { SliceRef } from './smoke/slice-source';
@@ -387,6 +387,7 @@ export class StorageManager extends EventEmitter {
     this.commits = new StorageCommits({
       ledger, localKeys, filesOf: pub => this.files.filesOf(pub), ownWriteGate,
       lockFee: async (pub, mine) => this.feeLocker?.(pub, mine),
+      caughtUp: async pub => this.caughtUp?.(pub) ?? false,
       written: () => this.linesSoon(),
     });
     const isProvider = (pub: string) => (this.providerOf(pub)?.capacityGB ?? 0) > 0;
@@ -549,6 +550,7 @@ export class StorageManager extends EventEmitter {
       reservedOf: owner => { const l = storageLockOf(this.ledger.getAccountChain(owner))?.lock; return Math.min(l ? paysFor(l, dayOf(Date.now())) : 0, this.payRelays.mayKeep(owner) ?? Infinity); },
       deviceId: getDeviceId,
       isOwn: (owner, cid) => this.files.isOwn(cid, owner),
+      inSlices: cid => this.files.inSlices(cid),
       lastWithdrawal: () => this.files.lastWithdrawal(),
       filesOf: owner => priorityOrder(this.files.filesOf(owner)).flatMap(({ cid }) => {
         const t = this.trackedCids.get(cid);
@@ -563,7 +565,7 @@ export class StorageManager extends EventEmitter {
         const t = this.trackedCids.get(file.cid), whole = await this.ownPieces.of(owner, file);
         const slices = file.numbers && [t?.slices, t?.was?.slices].find(s => s?.numbers === file.numbers);
         if (!whole || !file.numbers) return whole;
-        const rest = slices && await this.sliceFiles.blocksAt(slices, holder), root = whole.find(b => b.cid === file.cid);
+        const rest = file.lists ? await blocksByLists(file.lists, file.numbers.get(holder)!, c => this.ownPieces.list(c, () => this.ownBlock(c, file.holders))) : slices && await this.sliceFiles.blocksAt(slices, holder), root = whole.find(b => b.cid === file.cid);
         return rest && root && [root, ...rest];
       },
       personOf: pub => this.proofs.humanOf(pub),
@@ -984,16 +986,21 @@ export class StorageManager extends EventEmitter {
   private async readOwnBlocks(owner: string, cid: string, from: readonly string[]): Promise<PieceBlock[] | undefined> {
     const t = this.trackedCids.get(cid), keys = this.localKeys.get(owner);
     if (!keys) return undefined;
-    let bytes = await this.store.getBlock(cid).catch(() => null);
-    for (const pub of bytes ? [] : from.slice(0, 3)) {
+    const bytes = await this.ownBlock(cid, from);
+    return bytes && fileBlocks(cid, bytes, t?.additionalCids, keys);
+  }
+  private async ownBlock(cid: string, from: readonly string[]): Promise<Uint8Array | undefined> {
+    const here = await this.store.getBlock(cid).catch(() => null);
+    for (const pub of here ? [] : from.slice(0, 3)) {
       const addr = this.addrOf(pub), got = addr && await this.store.fetchBlockFromProvider(addr, cid, 20_000).catch(() => null);
-      if (got && await this.store.verifyBlockIntegrity(cid, got)) { bytes = got; break; }
+      if (got && await this.store.verifyBlockIntegrity(cid, got)) return got;
     }
-    return bytes ? fileBlocks(cid, bytes, t?.additionalCids, keys) : undefined;
+    return here ?? undefined;
   }
 
   /** Writes the checkpoint that locks an account's storage fee (node.ts); resolves to why not. */
-  setFeeLocker(f: (pub: string, mine: boolean) => Promise<string | undefined>): void { this.feeLocker = f; }
+  setFeeLocker(f: (pub: string, mine: boolean) => Promise<string | undefined>, caughtUp: (pub: string) => Promise<boolean>): void { this.feeLocker = f; this.caughtUp = caughtUp; }
+  private caughtUp?: (pub: string) => Promise<boolean>;
   private feeLocker?: (pub: string, mine: boolean) => Promise<string | undefined>;
 
   /** Wire what the relays, all of them, say about a file (node.ts). */
@@ -1200,6 +1207,7 @@ export class StorageManager extends EventEmitter {
     this.retryInterval = setInterval(() => {
       void this.retryUnconfirmedDistributions();
       void this.holderLists.publishDue().catch(() => {});
+      for (const pub of this.localKeys.keys()) void this.commits.settle(pub).catch((e: unknown) => console.warn('[StorageManager] what is stored was not stated:', e));
     }, 30_000);
 
     this.scheduleNextSpotCheck();
@@ -1859,8 +1867,8 @@ export class StorageManager extends EventEmitter {
       await this.restate(cid, tracked);
       // Custody follows coverage (D2): a file its owner's balance no longer pays
       // for is neither repaired nor released — its holders keep it as an
-      // uncounted spare, and a top-up finds the copies still there.
-      if (!this.commits.isCovered(tracked.ownerPub, cid, now)) continue;
+      // uncounted spare, and a top-up finds the copies still there. One that is changing over is finished: the old form goes, and it may have few slices left.
+      if (!isChanging(tracked) && !this.commits.isCovered(tracked.ownerPub, cid, now)) continue;
       if (isSliced(tracked)) { await this.repairSlices(cid, tracked, now); continue; }
       if (this.sliceFiles.isNaming(cid)) continue;
       // Staged before its slices had names: a restart came between.
@@ -1956,15 +1964,15 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * The record says how others keep the file, for the fee counts that. While it changes over they keep more of it, so the larger counts. No block is written when it becomes less: what nobody is paid for comes back at the
-   * close of the period, and the next commit says the rest. More must be said at once, or the relays take no lines for it.
+   * The record says how others keep the file, for the fee counts that. While it changes over they keep more of it, so the larger counts. When the chain says the same is for
+   * the commits to decide (storage-commits.ts → settle): every device of the account sees people leave. Another device that also gives the file out may have said otherwise later.
    */
   private async restate(cid: string, t: TrackedCid): Promise<void> {
-    const keys = this.localKeys.get(t.ownerPub);
+    const keys = this.localKeys.get(t.ownerPub), said = this.files.index.get(cid);
     // Not out yet: as announced.
     if (!keys || this.sliceFiles.isNaming(cid) || !(t.slices || t.was || t.confirmedProviders.size > 0)) return;
-    if (!await this.files.keptIn(cid, t.ownerPub, !!t.slices && !isChanging(t), keys)) return;
-    if (this.commits.localStoredBytes(t.ownerPub) > (this.ledger.storageStatus(t.ownerPub)?.storedBytes ?? 0)) this.commits.schedule(t.ownerPub);
+    if (said?.formAdopted && (said.formAt ?? 0) > (t.changedAt ?? 0)) return;
+    await this.files.keptIn(cid, t.ownerPub, !!t.slices && !isChanging(t), keys);
   }
 
   /** Names the slices of an own file and gives them out. Minutes for a film, so nobody waits for it: the file is staged meanwhile. */

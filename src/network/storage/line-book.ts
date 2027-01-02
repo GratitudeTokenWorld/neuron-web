@@ -12,20 +12,25 @@ import { fileWord, FILE_WORD, lineOf, namedBlocks, pairSecret, type PieceBlock }
 import type { ShelfBlock } from '../../engine/content/shelf-root';
 import type { SmokeStore } from '../smoke-store';
 import { verifyStorageMsg } from '../storage-signing';
-import { claimOf } from './claims';
+import { MAX_SLICED_LIST_BYTES } from '../../engine/content/holder-list';
+import { claimOf, type Claim } from './claims';
 import type { PieceNotes } from './piece-notes';
 import { SHELF_CLOCK_MS } from './shelf-gate';
 
 /** Files on one line. ASSUMED: past it the question is some megabytes; an owner of more has the rest unpaid at that holder. */
 export const MAX_LINE_FILES = 50_000;
 export const LINE_BODY_MAX = 5 * 1024 * 1024;
+/** Signed lists in one answer, and answers with them an owner gets in {@link ASKED_AGAIN_MS}: together all its files. */
+export const LISTS_AT_ONCE = Math.floor(LINE_BODY_MAX / (MAX_SLICED_LIST_BYTES + 1)) - 1;
+const LIST_ANSWERS = Math.ceil(MAX_LINE_FILES / LISTS_AT_ONCE);
 /** Files named that are not here for the owner, before it is not answered: each costs a look at the disk, and one owner's question keeps the others waiting. */
 const MISSES = 1_000;
 /** Hashed while an owner waits for the answer; the rest in the hourly round. */
 const HASHED_AT_ONCE = 512 * 1024 ** 2;
 const ASKED_AGAIN_MS = 60_000, SETS = 2, FORGOTTEN_AFTER_DAYS = 3;
 
-/** `words`: one of `fileWord` for each file, joined. No files: which are on that part's line, asked by a device that did not place them (owner-lines.ts). */
+/** `words`: one of `fileWord` for each file, joined. No files: which are on that part's line, asked by a device that did not place them (owner-lines.ts).
+ * Files without words: the lists of holders its account signed for them, which say what of a file in slices is here. */
 export interface LineAsk { owner: string; part: string; holder: string; to: string; ts: number; files: string[]; words: string; sig: string }
 export const lineAskPayload = (network: string, q: Omit<LineAsk, 'sig'>): string =>
   `line-ask-v1|${network}|${q.owner}|${q.part}|${q.holder}|${q.to}|${q.ts}|${hashHex(utf8ToBytes(`${q.files.join(',')}|${q.words}`))}`;
@@ -35,7 +40,7 @@ export function parseLineAsk(raw: unknown): LineAsk | null {
   const q = raw as LineAsk | null;
   if (!q || typeof q.owner !== 'string' || !KEY.test(q.owner) || !isPart(q.part) || typeof q.holder !== 'string' || typeof q.to !== 'string' || !Number.isSafeInteger(q.ts)) return null;
   if (typeof q.sig !== 'string' || q.sig.length > 512 || !Array.isArray(q.files) || q.files.length > MAX_LINE_FILES) return null;
-  if (typeof q.words !== 'string' || q.words.length !== q.files.length * FILE_WORD || !q.files.every(f => typeof f === 'string' && NAME.test(f))) return null;
+  if (typeof q.words !== 'string' || (q.words.length !== q.files.length * FILE_WORD && !(q.words === '' && q.files.length <= LISTS_AT_ONCE)) || !q.files.every(f => typeof f === 'string' && NAME.test(f))) return null;
   return new Set(q.files).size === q.files.length ? q : null;
 }
 
@@ -60,9 +65,10 @@ export class LineBook {
   async answer(raw: unknown, now = Date.now()): Promise<Uint8Array | undefined> {
     const q = parseLineAsk(raw), me = this.deps.me(), { store } = this.deps;
     if (!q || !me || q.holder !== me.pub || this.busy || Math.abs(now - q.ts) > SHELF_CLOCK_MS) return undefined;
-    const key = keyOf(q), rest = `${q.owner} ${q.files.length > 0 ? '' : q.part}`;   // the part is the asker's own word
+    const key = keyOf(q), lists = q.files.length > 0 && q.words === '';
+    const rest = `${q.owner} ${lists ? `lists ${q.files[0]}` : q.files.length > 0 ? '' : q.part}`;   // the part is the asker's own word
     for (const [o, at] of this.asked) if (now - at >= ASKED_AGAIN_MS) this.asked.delete(o);
-    if (this.asked.has(rest)) return undefined;
+    if (this.asked.has(rest) || (lists && [...this.asked.keys()].filter(k => k.startsWith(`${q.owner} lists `)).length >= LIST_ANSWERS)) return undefined;
     this.busy = true;
     try {
       if (q.to !== await store.getSmokeHostname() || !verifyStorageMsg(q.sig, lineAskPayload(this.deps.network(), q), q.owner)) return undefined;
@@ -75,6 +81,7 @@ export class LineBook {
       // A key nothing is held for costs a few looks.
       if (!await this.anyOf(q.files, q.owner)) return undefined;
       this.asked.set(rest, now);
+      if (lists) return new TextEncoder().encode(JSON.stringify(await Promise.all(q.files.map(async f => (await this.claim(f, q.owner))?.list ?? null))));
       this.unlined.delete(key);
       const secret = pairSecret(this.deps.network(), me, q.owner), out = new Uint8Array(Math.ceil(q.files.length / 8)), agreed: string[] = [];
       const blocks: Array<string[] | undefined> = [];
@@ -101,7 +108,8 @@ export class LineBook {
     for (const f of files.slice(0, 64)) if (await this.isFor(f, owner)) return true;
     return false;
   }
-  private async isFor(cid: string, owner: string): Promise<boolean> { return !!claimOf(await this.deps.store.readClaims(cid).catch(() => null), owner); }
+  private async claim(cid: string, owner: string): Promise<Claim | undefined> { return claimOf(await this.deps.store.readClaims(cid).catch(() => null), owner); }
+  private async isFor(cid: string, owner: string): Promise<boolean> { return !!await this.claim(cid, owner); }
 
   /** The blocks of a file that are here for this owner; another claimant of the same file may have listed more. */
   private async blocksOf(root: string, owner: string): Promise<string[] | undefined> {

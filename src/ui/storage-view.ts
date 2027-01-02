@@ -319,7 +319,7 @@ export function leavingText(leaving: boolean, counted: { people: number; bytes: 
 export function myStorageHtml(v: MyStorageView): string {
   const perPeriodMilli = Math.ceil((v.chargeableBytes * v.milliPerGBPeriod) / GIB);
   const pending = v.localStoredBytes < v.storedBytes
-    ? ` <span style="color:var(--text-muted);font-size:11px">(now ${fmtStoredBytes(v.localStoredBytes)}: the difference is given back)</span>`
+    ? ` <span style="color:var(--text-muted);font-size:11px">(now ${fmtStoredBytes(v.localStoredBytes)}: counted from the next refill on)</span>`
     : v.localStoredBytes > v.storedBytes
     ? ` <span style="color:var(--warning);font-size:11px" title="your record changed; the next storage-commit declares it">(commit pending: ${fmtStoredBytes(v.localStoredBytes)})</span>`
     : '';

@@ -231,8 +231,9 @@ export class Claims {
    * deadlock; a server (its gate) refuses unless enough relays answer, since it writes unwatched.
    * `pending`: an answer for `pub` already in hand — checked against the CURRENT
    * local head, so it is the same decision without the round trip.
+   * `unwatched`: a write nobody asked for just now, which can wait for a relay in the browser too.
    */
-  async ownChainIsCurrent(pub: string, pending?: PendingSendsResult): Promise<boolean> {
+  async ownChainIsCurrent(pub: string, pending?: PendingSendsResult, unwatched = false): Promise<boolean> {
     const { ledger } = this.host;
     const gate = this.host.ownWriteGate?.();
     if (gate) {
@@ -250,6 +251,6 @@ export class Claims {
         return false;
       }
       return true;
-    } catch { return true; }
+    } catch { return !unwatched; }
   }
 }

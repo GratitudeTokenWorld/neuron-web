@@ -159,9 +159,8 @@ describe('a file in slices', () => {
     expect(whole).toHaveLength(10);
     Object.assign((owner.sm as unknown as { sliceFiles: SliceFiles }).sliceFiles, { wants: async () => on.steady });
     Object.assign(owner.inner.intakes, { isSteady: () => on.steady });
-    // The fee counts the larger of the two while it changes: said as copies until all fifty have theirs, and only going back costs a block (the chain states ten copies of 150 kB).
-    const inside = owner.sm as unknown as { ledger: { storageStatus(p: string): unknown }; commits: { schedule(p: string): void; localStoredBytes(p: string): number } }, says = () => !!owner.inner.files.index.get(w.root)!.slices;
-    vi.spyOn(inside.ledger, 'storageStatus').mockReturnValue({ storedBytes: 1_500_000, lapsed: false });
+    // The fee counts the larger of the two while it changes: said as copies until all fifty have theirs (ten copies of 150 kB). An owner whose lock ran out meanwhile still finishes it.
+    const inside = owner.sm as unknown as { ledger: { storageStatus(p: string): unknown }; commits: { schedule(p: string): void; isCovered(p: string, c: string): boolean; localStoredBytes(p: string): number } }, says = () => !!owner.inner.files.index.get(w.root)!.slices;
     const commits = vi.spyOn(inside.commits, 'schedule').mockImplementation(() => {});
     const seen: number[] = [], publish = async () => {
       if (!t.was) return;
@@ -172,6 +171,7 @@ describe('a file in slices', () => {
     const until = (done: () => boolean) => vi.waitFor(async () => { vi.setSystemTime(Date.now() + 60_000); await owner.inner.retryUnconfirmedDistributions(); await publish(); expect(done()).toBe(true); }, { timeout: 90_000, interval: 300 });
     await until(() => isSliced(t) && live(w) === 50 && !isChanging(t));
     await owner.inner.retryUnconfirmedDistributions();
+    vi.spyOn(inside.commits, 'isCovered').mockImplementation(() => !t.was);
     expect([says(), inside.commits.localStoredBytes(owner.pub) < 1_500_000, commits.mock.calls.length]).toEqual([true, true, 0]);
     expect(seen.length).toBeGreaterThan(1);
     expect(Math.min(...seen)).toBe(10);
@@ -189,9 +189,8 @@ describe('a file in slices', () => {
     vi.spyOn(ledger, 'isProviderLive').mockImplementation(p => !gone.has(p));
     for (const p of gone) net.off.add(w.others.find(d => d.pub === p)!.addr);
     for (const c of w.cids.slice(1)) await (owner.store as unknown as { blocks: LocalBlocks }).blocks.delete(c);
-    vi.mocked(inside.ledger.storageStatus).mockReturnValue({ storedBytes: 900_000, lapsed: false });      // a commit has stated the slices meanwhile
     await until(() => !isSliced(t) && live(w) >= 10 && !isChanging(t));
-    expect([says(), commits.mock.calls]).toEqual([false, [[owner.pub]]]);
+    expect([says(), commits.mock.calls.length]).toEqual([false, 0]);              // when the chain says it too: storage-commits.ts → settle
     vi.setSystemTime(Date.now() + 25 * HOUR);
     expect(await owner.inner.holderLists.publishDue()).toBe(1);
     expect(w.relay.lists.get(w.root)!.slices).toBeUndefined();
