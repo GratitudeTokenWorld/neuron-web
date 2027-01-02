@@ -151,7 +151,8 @@ export async function confirmCustody(
       + (missing ? `, ${missing} not here or held for no one yet` : '')
       + (full ? `, ${full} held for ${MAX_CLAIMANTS_PER_CID} other claimants already, none displaceable (DECISIONS.md D18)` : '');
   }
-  await store.saveCacheGroup(primary, rest, ownerPub);
+  // Instead of what was filed: a part that stays here for another file is not this one's any more. A stand-in was not asked by the owner.
+  await store.saveCacheGroup(primary, rest, ownerPub, !spare);
   if (spare) return undefined;
   // A server's space keeper must count the file as leased before a receipt claims it: else it is evictable.
   const notHeld = await store.noteLease?.(primary, cids) ?? [];

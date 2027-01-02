@@ -477,8 +477,8 @@ export class SmokeStore {
    * the room of another's parts (D18). A delete of the root reaches them
    * (storage/cache-intake.ts → confirmCustody).
    */
-  saveCacheGroup(rootCid: string, subCids: readonly string[], owner = ''): Promise<void> {
-    return this.changeGroups(rootCid, g => { g.set(owner, [...new Set([...(g.get(owner) ?? []), ...subCids])].slice(0, MAX_REQUEST_CIDS)); });
+  saveCacheGroup(rootCid: string, subCids: readonly string[], owner = '', instead = false): Promise<void> {
+    return this.changeGroups(rootCid, g => { g.set(owner, [...new Set([...(instead ? [] : g.get(owner) ?? []), ...subCids])].slice(0, MAX_REQUEST_CIDS)); });
   }
 
   /** These are no longer part of what is held of `root` for `owner`: a holder in slices was given another number (storage/cache-intake.ts). */

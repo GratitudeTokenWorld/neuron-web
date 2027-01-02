@@ -137,9 +137,9 @@ describe('whoever publishes the file says what its parts are', () => {
   it('a withdrawal that lands while it is being filed leaves no group behind, and nothing of the file', async () => {
     const { no, other, blocks: [bad, part], withdrawal, ask, here } = await start();
     const save = no.store.saveCacheGroup.bind(no.store), at = Date.now() + 1;
-    vi.spyOn(no.store, 'saveCacheGroup').mockImplementation(async (root, cids, by) => {
+    vi.spyOn(no.store, 'saveCacheGroup').mockImplementation(async (root, cids, ...by) => {
       await handleDeleteRequest({ cids: [bad], ownerPub: other.pub, timestamp: at, signature: signStorageMsg(deletePayload('testnet', [bad], other.pub, at), other.app) }, withdrawal);
-      await save(root, cids, by);
+      await save(root, cids, ...by);
     });
     await ask(other, [bad, part]);
     expect([await here(bad, part), await no.store.partsOf(bad), await no.store.takings()]).toEqual([[false, false], [], []]);
@@ -158,6 +158,7 @@ describe('whoever publishes the file says what its parts are', () => {
     await ask(other, [bad, a, part]);
     await ask(other, [bad, a]);
     await stays();
+    expect(await no.store.partsOf(bad, other.pub)).toEqual([a]);                               // and is not on that file's line
     await no.sm.refused.add(bad);
     await stays();
   }, 60_000);
