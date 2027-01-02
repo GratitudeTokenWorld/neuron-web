@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { world, HOUR, type World } from './test-world';
 import { decodeFileManifest, encodeFileManifest } from '../smoke/manifest-codec';
-import { fileAnnouncePayload, fileRemovePayload } from '../../engine/content/file-index';
+import { fileAnnouncePayload, fileRemovePayload, ranksAt } from '../../engine/content/file-index';
 import { signStorageMsg } from '../storage-signing';
 import type { KeyPair } from '../../core/crypto';
 import type { FileIndexRecord } from '../node-records';
@@ -21,7 +21,7 @@ type Device = World['owner'];
 function listen(d: Device) {
   const inner = d.sm as unknown as { net: { publishFileAnnouncement(r: FileIndexRecord): void }; commits: { schedule(pub: string): void } };
   const tombstones: number[] = [], sent: Array<{ kind: string; msg: { cids?: string[]; timestamp: number } }> = [];
-  inner.net.publishFileAnnouncement = r => { if (r.removed) tombstones.push(r.timestamp); };
+  inner.net.publishFileAnnouncement = r => { if (r.removed) tombstones.push(ranksAt(r)); };
   const commits = vi.spyOn(inner.commits, 'schedule');
   const send = d.store.sendStorageMessage.bind(d.store);
   d.store.sendStorageMessage = (to, kind, msg) => { sent.push({ kind, msg: msg as never }); return send(to, kind, msg as never); };
@@ -111,5 +111,28 @@ describe('a file withdrawn on another device of the account', () => {
     await sync(again);
     expect([said.tombstones, again.inner.trackedCids.has(w.root)]).toEqual([[at], false]);
     await vi.waitFor(async () => expect(await keep(w, w.root)).toBe(0), { timeout: 20_000 });
+  }, 60_000);
+
+  it('a disk that fails once: everybody is told all the same, no other file waits, nothing places it again, and the next sync clears the bytes', async () => {
+    const w = await world(13);
+    await w.publish();
+    const at = Date.now() + 5, { owner } = w, said = listen(owner), bytes = () => Promise.all(w.cids.map(c => owner.store.hasLocalBlock(c)));
+    await owner.store.store(new Uint8Array([7]));
+    const second = await owner.store.store(new Uint8Array(70_000).fill(7));
+    owner.inner.trackedCids.set(second, { ownerPub: owner.pub, confirmedProviders: new Set(), additionalCids: [], lastDistributed: 0 });
+    vi.setSystemTime(Date.now() + 2 * HOUR);
+    // As on a device that placed the file and still has all of it.
+    const had = await bytes();
+    vi.spyOn(owner.store, 'deleteBlock').mockRejectedValueOnce(new Error('EIO'));
+    await sync(owner, removed(w, w.root, at), removed(w, second, at));
+    expect([[...said.tombstones], had, await bytes(), owner.inner.trackedCids.has(second)]).toEqual([[at, at], had, had, false]);
+    await vi.waitFor(async () => expect(await keep(w, w.root)).toBe(0), { timeout: 20_000 });
+    const t = owner.inner.trackedCids.get(w.root)!;
+    t.confirmedProviders.clear();
+    t.lastDistributed = 0;
+    await owner.inner.retryUnconfirmedDistributions();
+    expect(said.sent.filter(s => s.kind === 'cache')).toEqual([]);
+    await sync(owner);
+    expect([await bytes(), owner.inner.trackedCids.has(w.root)]).toEqual([[false, false, false], false]);
   }, 60_000);
 });

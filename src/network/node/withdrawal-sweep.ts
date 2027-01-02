@@ -11,7 +11,7 @@
  * decision is testable without a browser.
  */
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
-import { newestVerifiedFor, verifiedWithdrawals, type FileRecord } from '../../engine/content/file-index';
+import { newestVerifiedFor, ranksAt, verifiedWithdrawals, type FileRecord } from '../../engine/content/file-index';
 
 /** Key-value key: when this device last checked every held CID for a withdrawal. */
 export const WITHDRAWAL_FULL_CHECK_KEY = 'neuronchain_withdrawal_full_check';
@@ -99,7 +99,7 @@ export interface WithdrawalSweepDeps {
   /** The CID's provable owners — its claimants (storage/ownership.ts → provableOwnersOf); empty when unknown. */
   ownersOf(cid: string): Promise<string[]>;
   /**
-   * Carry out `owner`'s withdrawal signed at `timestamp` through the gate a
+   * Carry out `owner`'s withdrawal of all it dated before `timestamp` through the gate a
    * gossip delete passes (StorageManager.applyArchiveWithdrawal): 'deleted'
    * when `cid`'s bytes went, 'released' when only that owner's claim did
    * (others still claim it, DECISIONS.md D18), undefined when refused.
@@ -145,7 +145,7 @@ export async function sweepWithdrawn(deps: WithdrawalSweepDeps): Promise<number>
       // Its own signed time: a tombstone signed before the owner re-published is stale.
       const tombstone = await newestVerifiedFor(records, cid, owner, deps.verify);
       if (!tombstone?.removed) continue;
-      if ((await deps.withdraw(cid, owner, tombstone.timestamp).catch(() => undefined)) !== 'deleted') continue;
+      if ((await deps.withdraw(cid, owner, ranksAt(tombstone)).catch(() => undefined)) !== 'deleted') continue;
       dropped++;
       deps.onDropped?.(cid, owner);
       break;

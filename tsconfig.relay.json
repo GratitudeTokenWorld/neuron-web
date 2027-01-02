@@ -10,5 +10,5 @@
   },
   "include": ["relay/**/*.ts"],
   // Complete devices and relays in one process: browser and node types, so tsconfig.headless.json.
-  "exclude": ["relay/day-pay-devices.test.ts"]
+  "exclude": ["relay/day-pay-devices.test.ts", "relay/deletion-clock.test.ts"]
 }

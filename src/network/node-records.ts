@@ -39,6 +39,8 @@ export interface FileIndexRecord {
   uploaderPub: string;
   /** An own withdrawal at `timestamp`, kept so a replayed older announcement is refused (storage/own-files.ts). */
   removed?: boolean;
+  /** engine/content/file-index.ts → FileRecord. */
+  upTo?: number;
   /** No archive has shown this own withdrawal yet: it is told again until one does. Local only. */
   untold?: true;
   /** Stored unencrypted, so its holders may be listed (D32 (a)). Local only, never announced; absent = not public. */

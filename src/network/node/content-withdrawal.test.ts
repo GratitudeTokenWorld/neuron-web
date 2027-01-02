@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 
-const archive = vi.hoisted(() => ({ records: [] as unknown[], lists: [] as unknown[], answered: 1 }));
+const archive = vi.hoisted(() => ({ records: [] as unknown[], lists: [] as unknown[], answered: 1, page: undefined as undefined | ((q: FileQuery) => unknown[]) }));
 
 vi.mock('../libp2p-network', async () => {
   const { EventEmitter } = await import('../../core/events');
@@ -24,16 +24,16 @@ vi.mock('../libp2p-network', async () => {
 
 vi.mock('../account-resolver', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../account-resolver')>()),
-  fetchFileRecords: async (bases: string[]) => {
+  fetchFileRecords: async (bases: string[], _network: string, query: FileQuery) => {
     if (bases.some(b => b.includes('hung'))) await new Promise(r => setTimeout(r, 5_000));
-    return { records: archive.records, lists: archive.lists, answered: archive.answered, archiveTotals: [] };
+    return { records: archive.page?.(query) ?? archive.records, lists: archive.lists, answered: archive.answered, archiveTotals: [] };
   },
 }));
 
 import { generateKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
 import { signStorageMsg } from '../storage-signing';
-import { fileAnnouncePayload, fileRemovePayload, type FileRecord } from '../../engine/content/file-index';
+import { fileAnnouncePayload, fileRemovePayload, selectFileRecords, type FileQuery, type FileRecord } from '../../engine/content/file-index';
 import { holderListPayload } from '../../engine/content/holder-list';
 import { presencePayload } from '../../engine/content/presence';
 import { NeuronNode } from '../node';
@@ -44,7 +44,7 @@ beforeAll(async () => {
   alicePub = engineAccountId(alice.priv);
   malloryPub = engineAccountId(mallory.priv);
 });
-afterEach(() => { archive.records = []; archive.lists = []; archive.answered = 1; vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { archive.records = []; archive.lists = []; archive.answered = 1; archive.page = undefined; vi.restoreAllMocks(); vi.useRealTimers(); });
 
 /** A node whose SmokeStore holds `present` as bytes already here (own uploads, or what a holder got). */
 function node(present: string[]) {
@@ -90,9 +90,31 @@ describe('owner\'s node: what a deletion leaves written down', () => {
     const sent = vi.spyOn(n.storage as unknown as { deliver(kind: string, msg: { timestamp: number }, to: unknown): string[] }, 'deliver').mockReturnValue([]);
     vi.spyOn(n.store, 'deleteBlock').mockRejectedValueOnce(new Error('stopped here'));
     await expect(n.deleteContent(['m1', 'c'], alicePub, alice)).rejects.toThrow('stopped here');
-    const at = posted[0]!.timestamp;
-    expect(saved).toEqual([{ cid: 'm1', uploaderPub: alicePub, sizeBytes: 0, timestamp: at, removed: true, untold: true }]);
+    const at = posted[0]!.upTo!;
+    expect(saved).toEqual([{ cid: 'm1', uploaderPub: alicePub, sizeBytes: 0, timestamp: expect.any(Number), upTo: at, removed: true, untold: true }]);
+    expect(posted[0]!.timestamp).toBeLessThanOrEqual(Date.now());
     expect([bytes, sent.mock.calls.map(c => c[1].timestamp), at > Date.now() + 50_000, n.storage.partsOf('m1')]).toEqual([[true], [at], true, undefined]);
+  });
+});
+
+describe('owner\'s node: what its other devices did', () => {
+  it('a deletion that two hundred later ones pushed off the page is asked for by the file\'s name', async () => {
+    const { n } = node([]);
+    n.localKeys.set(alicePub, alice);
+    n.storage.getFileIndex().set('first', { cid: 'first', sizeBytes: 1, timestamp: 1_000, uploaderPub: alicePub });
+    const all = Array.from({ length: 201 }, (_, i) => tombstone(i === 0 ? 'first' : `later${i}`, alice, alicePub, 2_000 + i));
+    archive.page = q => selectFileRecords(all, q);
+    await n.syncOwnFiles();
+    expect(n.storage.getFileIndex().has('first')).toBe(false);
+  });
+
+  it('a sync nobody waits for that fails ends nothing: a server stops at an error nobody caught', async () => {
+    const { n } = node([]), failed = Promise.reject<number>(new Error('the disk')), caught = vi.spyOn(failed, 'catch');
+    const sync = vi.spyOn(n, 'syncOwnFiles').mockReturnValue(failed);
+    (n as unknown as { syncOwnFilesSoon(): void }).syncOwnFilesSoon();
+    const were = [sync.mock.calls.length, caught.mock.calls.length];
+    await failed.catch(() => {});
+    expect(were).toEqual([1, 1]);
   });
 });
 

@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
 import { signStorageMsg } from '../storage-signing';
-import { fileAnnouncePayload, fileRemovePayload, tombstoneRetainMs } from '../../engine/content/file-index';
+import { fileAnnouncePayload, fileRemovePayload, selectFileRecords, tombstoneRetainMs, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../../engine/content/file-index';
 import { keptBytes } from './kept';
-import { OwnFiles, TELL_AGAIN_A_ROUND } from './own-files';
+import { ASK_BY_NAME_A_ROUND, OwnFiles, TELL_AGAIN_A_ROUND } from './own-files';
 
 /**
  * Own-account file records another device announced, now asked of the
@@ -175,6 +175,38 @@ describe('OwnFiles.syncFromArchives — a fresh device learns its own files with
   });
 });
 
+describe('more withdrawals on another device than one page shows', () => {
+  const gone = (cid: string, timestamp: number) => ({ cid, sizeBytes: 0, uploaderPub: alicePub, timestamp, removed: true, signature: signStorageMsg(fileRemovePayload(cid, alicePub, timestamp), alice) });
+  const names = Array.from({ length: FILE_QUERY_LIMIT_MAX + 50 }, (_, i) => `f${String(i).padStart(3, '0')}`);
+
+  it('each is heard of after a few rounds, twenty asked by name in each; a file still there stays', async () => {
+    const { files } = ownFiles();
+    for (const c of [...names, 'kept']) files.adopt(announce(alice, c, 1, 1_000));
+    // A relay that missed them all goes on showing these files as live.
+    const relay: FileRecord[] = [...names.map((c, i) => gone(c, 2_000 + i)), announce(alice, 'kept', 1, 1_000)];
+    const page = async () => [...names.slice(0, 50).map(c => announce(alice, c, 1, 1_000)), ...selectFileRecords(relay, { owner: alicePub, withdrawn: true, limit: FILE_QUERY_LIMIT_MAX })] as never[];
+    const asked: string[] = [], rounds: number[] = [];
+    while (files.index.size > 1 && rounds.length < 10) {
+      const n = asked.length;
+      await files.syncFromArchives(page, async (owner, cid) => { asked.push(cid); return selectFileRecords(relay, { owner, cid }) as never[]; });
+      rounds.push(asked.length - n);
+    }
+    expect([[...files.index.keys()], rounds]).toEqual([['kept'], [ASK_BY_NAME_A_ROUND, ASK_BY_NAME_A_ROUND, 11]]);
+  });
+
+  it('nobody is asked by name while the page has room, and one nobody answers for holds up no other', async () => {
+    const { files } = ownFiles(), asked: string[] = [];
+    for (const c of names.slice(0, ASK_BY_NAME_A_ROUND + 1)) files.adopt(announce(alice, c, 1, 1_000));
+    const named = async (_: string, cid: string) => { asked.push(cid); throw new Error('no relay'); };
+    await files.syncFromArchives(async () => Array.from({ length: FILE_QUERY_LIMIT_MAX - 1 }, (_, i) => gone(`x${i}`, 2_000)), named);
+    expect(asked).toEqual([]);
+    const full = async () => Array.from({ length: FILE_QUERY_LIMIT_MAX }, (_, i) => gone(`x${i}`, 2_000));
+    await files.syncFromArchives(full, named);
+    await files.syncFromArchives(full, named);
+    expect(asked.slice(0, ASK_BY_NAME_A_ROUND + 1)).toEqual(names.slice(0, ASK_BY_NAME_A_ROUND + 1));
+  });
+});
+
 describe('a withdrawal no archive has shown is told again until one does', () => {
   const at = 1_000_000_000_000;
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -202,6 +234,23 @@ describe('a withdrawal no archive has shown is told again until one does', () =>
     await files.reannounce();
     await files.reannounce();
     expect([removals(published).length, probe.mock.calls.length, saved.get('gone')]).toEqual([2, 3, { cid: 'gone', uploaderPub: alicePub, sizeBytes: 0, timestamp: at, removed: true }]);
+  });
+
+  it('one dated ahead, for the clock was set back, is told with the present time beside it', async () => {
+    now(at);
+    const first = ownFiles();
+    await first.files.forget('gone', alicePub, at + 1_000_000, true);
+    now(at + 5);
+    const { files, published, saved } = ownFiles({ saved: first.saved });
+    await files.load();
+    let shown = at;
+    files.setArchiveProbe(async () => ({ present: true, removed: true, at: shown }));
+    await files.reannounce();
+    expect(published).toEqual([expect.objectContaining({ cid: 'gone', timestamp: at + 5, upTo: at + 1_000_000 })]);
+    expect([ownFiles().files.adopt(published[0]!), files.withdrawnAt('gone'), files.lastWithdrawal()]).toEqual([true, at + 1_000_000, at]);
+    shown = at + 1_000_000;
+    await files.reannounce();
+    expect([published.length, saved.get('gone')]).toEqual([1, { cid: 'gone', uploaderPub: alicePub, sizeBytes: 0, timestamp: at, upTo: at + 1_000_000, removed: true }]);
   });
 
   it('with no archive answering it is told all the same; the four attempts after a deletion end with the mark or without it', async () => {

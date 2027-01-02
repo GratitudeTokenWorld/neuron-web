@@ -8,10 +8,10 @@ import type { KeyPair } from '../../core/crypto';
 import type { Libp2pNetwork, FileIndexRecord } from '../libp2p-network';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 // One builder for signer and verifier (SCREENING.md §3).
-import { fileAnnouncePayload, fileRemovePayload, isNewer, isWellFormedFileRecord, payloadFor, tombstoneRetainMs } from '../../engine/content/file-index';
+import { fileAnnouncePayload, fileRemovePayload, isNewer, isWellFormedFileRecord, payloadFor, tombstoneRetainMs, datedAt, ranksAt, withdrawalTimes, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../../engine/content/file-index';
 import { keptBytes } from './kept';
 
-/** `at`: when the record it shows was signed. */
+/** `at`: the time the record it shows has among its signer's (`ranksAt`). */
 export type ArchiveProbe = (cid: string, uploaderPub: string) => Promise<{ present: boolean; removed: boolean; at?: number }>;
 
 /**
@@ -25,6 +25,24 @@ export const MAX_OWN_WITHDRAWALS = 10_000;
 /** Withdrawals no archive has shown yet that one round asks about, in turn. */
 export const TELL_AGAIN_A_ROUND = 20;
 
+/** Own files one sync asks about by name, in turn, once the page of withdrawals is full. */
+export const ASK_BY_NAME_A_ROUND = 20;
+
+/** The names from the one after `last` on, and round again: those nobody answers for hold up no others. */
+function inTurn<T extends { cid: string }>(all: T[], last: string): T[] {
+  all.sort((a, b) => (a.cid < b.cid ? -1 : 1));
+  const from = all.findIndex(r => r.cid > last);
+  return from < 0 ? all : [...all.slice(from), ...all.slice(0, from)];
+}
+
+type Times = Pick<FileRecord, 'timestamp' | 'upTo'>;
+
+/** The withdrawal of a file as the archives take it, whatever this device's clock did before `now`: it takes back all dated before `at`. */
+export function withdrawalRecord(cid: string, uploaderPub: string, at: number, keys: KeyPair, now = Date.now()): FileRecord & Record<string, unknown> {
+  const { timestamp, upTo } = withdrawalTimes(at, now);
+  return { cid, uploaderPub, sizeBytes: 0, timestamp, ...(upTo !== undefined && { upTo }), removed: true, signature: signStorageMsg(fileRemovePayload(cid, uploaderPub, timestamp, upTo), keys) };
+}
+
 /** A record as published: `public` stays on this device (D32 (a)), and where it heard the form. */
 function announced(rec: FileIndexRecord): Omit<FileIndexRecord, 'public' | 'formAdopted'> {
   const { public: _local, formAdopted: _from, ...wire } = rec;
@@ -36,15 +54,16 @@ const formOf = (r: FileIndexRecord): Pick<FileIndexRecord, 'slices' | 'formAt'> 
 export class OwnFiles {
   readonly index: Map<string, FileIndexRecord> = new Map();
   /**
-   * Own CID → when it was withdrawn (the owner's own clock — T3). Persisted
+   * Own CID → the times of its withdrawal (the owner's own clock — T3). Persisted
    * as a `removed` record in place of the file's; oldest out past the cap, and
    * replaced when the owner publishes the CID again.
    */
-  private readonly withdrawn = new Map<string, number>();
+  private readonly withdrawn = new Map<string, Times>();
   /** Asks the archives whether they hold a file record yet — injected by node.ts, which owns the relay bases. */
   private archiveProbe?: ArchiveProbe;
-  /** The last one `tellAgain` asked about: the next round goes on after it, so those nobody confirms hold up no others. */
+  /** The last one `tellAgain`, and the last one `askByName`, asked about: the next round goes on after it. */
   private lastTold = '';
+  private lastNamed = '';
 
   constructor(private readonly deps: {
     net: Pick<Libp2pNetwork, 'loadFileIndex' | 'saveFileIndexRecord' | 'deleteFileIndexRecord'
@@ -60,17 +79,18 @@ export class OwnFiles {
 
   async load(): Promise<void> {
     const persistedIndex = await this.deps.net.loadFileIndex();
-    const removed = persistedIndex.filter(r => r.removed).sort((a, b) => a.timestamp - b.timestamp);
+    const removed = persistedIndex.filter(r => r.removed).sort((a, b) => ranksAt(a) - ranksAt(b));
     for (const rec of persistedIndex) if (!rec.removed) this.index.set(rec.cid, rec);
-    for (const rec of removed) this.noteWithdrawn(rec.cid, rec.uploaderPub, rec.timestamp, false);
+    for (const rec of removed) this.noteWithdrawn(rec.cid, rec.uploaderPub, rec, false);
   }
 
   /** Remember (and persist) an own withdrawal; past the cap the oldest goes, record and all. */
-  private noteWithdrawn(cid: string, uploaderPub: string, at: number, persist = true, untold = false): Promise<void> {
+  private noteWithdrawn(cid: string, uploaderPub: string, { timestamp, upTo }: Times, persist = true, untold = false): Promise<void> {
+    const times: Times = { timestamp, ...(upTo !== undefined && { upTo }) };
     this.withdrawn.delete(cid);
-    this.withdrawn.set(cid, at);
+    this.withdrawn.set(cid, times);
     const saved = persist
-      ? this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, timestamp: at, removed: true, ...(untold && { untold: true as const }) })
+      ? this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, ...times, removed: true, ...(untold && { untold: true as const }) })
       : Promise.resolve();
     for (const old of this.withdrawn.keys()) {
       if (this.withdrawn.size <= this.maxWithdrawals) break;
@@ -100,17 +120,17 @@ export class OwnFiles {
     // A valid signature never expires, and a copy re-published from another
     // peer is not deduplicated: only a record newer than what this index last
     // took for the CID — announcement or withdrawal — may change it.
-    const known = this.index.get(a.cid), newest = Math.max(known?.timestamp ?? -Infinity, this.withdrawn.get(a.cid) ?? -Infinity);
-    const sameFile = a.timestamp === newest;
+    const known = this.index.get(a.cid), newest = Math.max(known?.timestamp ?? -Infinity, this.withdrawnTo(a.cid)), at = ranksAt(a);
+    const sameFile = at === newest;
     if (sameFile && !(known?.timestamp === newest && !a.removed && isNewer(a, known))) return false;     // the record this index already took — every sync sees it
-    if (a.timestamp < newest) {
+    if (at < newest) {
       console.log(`[StorageManager] Ignored a file ${a.removed ? 'withdrawal' : 'announcement'} for ${a.cid.slice(0, 16)}… `
-        + `signed at ${a.timestamp}, not after this account's record at ${newest} — a replay, or superseded`);
+        + `signed at ${at}, not after this account's record at ${newest} — a replay, or superseded`);
       return false;
     }
     if (a.removed) {
       this.index.delete(a.cid);
-      void this.noteWithdrawn(a.cid, a.uploaderPub, a.timestamp);
+      void this.noteWithdrawn(a.cid, a.uploaderPub, a);
     } else {
       const record: FileIndexRecord = { cid: a.cid, sizeBytes: a.sizeBytes, mimeType: a.mimeType, timestamp: a.timestamp, uploaderPub: a.uploaderPub, ...formOf(a), ...(a.slices === undefined ? {} : { formAdopted: true as const }) };
       // The same CID is the same bytes, so what this device knows of its visibility still holds.
@@ -129,31 +149,52 @@ export class OwnFiles {
    * `fetchOwn` returns one owner's archived records, tombstones included,
    * unverified: `adopt` checks each signature. Oldest first, so a withdrawal
    * lands after the announcement it withdraws. Returns how many changed the index.
+   *
+   * A page shows the newest withdrawals alone. Once one is full, older ones may be missing from it, so this account's files are asked
+   * about by name too, a few a round (`fetchNamed`).
    */
-  async syncFromArchives(fetchOwn: (owner: string) => Promise<readonly Record<string, unknown>[]>): Promise<number> {
+  async syncFromArchives(
+    fetchOwn: (owner: string) => Promise<readonly Record<string, unknown>[]>,
+    fetchNamed?: (owner: string, cid: string) => Promise<readonly Record<string, unknown>[]>,
+  ): Promise<number> {
     let changed = 0;
+    const full = new Set<string>();
     for (const owner of [...this.deps.localKeys.keys()]) {
       const records = await fetchOwn(owner).catch(() => []);
-      const mine = records.filter(r => r?.uploaderPub === owner)
-        .sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
-      for (const r of mine) if (this.adopt(r)) changed++;
+      if (records.filter(r => r?.removed).length >= FILE_QUERY_LIMIT_MAX) full.add(owner);
+      changed += this.adoptAll(owner, records);
     }
-    return changed;
+    return fetchNamed && full.size > 0 ? changed + await this.askByName(full, fetchNamed) : changed;
+  }
+
+  private adoptAll(owner: string, records: readonly Record<string, unknown>[]): number {
+    const rank = (r: Record<string, unknown>) => Number(r.upTo ?? r.timestamp);
+    return records.filter(r => r?.uploaderPub === owner).sort((a, b) => rank(a) - rank(b)).filter(r => this.adopt(r)).length;
+  }
+
+  /** Also about a file the page of live ones shows: a relay that missed its withdrawal shows it there for good. */
+  private async askByName(owners: ReadonlySet<string>, fetchNamed: (owner: string, cid: string) => Promise<readonly Record<string, unknown>[]>): Promise<number> {
+    const turn = inTurn([...this.index.values()].filter(r => owners.has(r.uploaderPub)), this.lastNamed).slice(0, ASK_BY_NAME_A_ROUND);
+    this.lastNamed = turn.at(-1)?.cid ?? '';
+    const answers = await Promise.all(turn.map(r => fetchNamed(r.uploaderPub, r.cid).catch(() => [])));
+    return turn.reduce((n, r, i) => n + this.adoptAll(r.uploaderPub, answers[i]!.filter(a => a?.cid === r.cid)), 0);
   }
 
   /**
-   * Drop one own record from memory and IDB — a withdrawal by `owner`, remembered as of
-   * `withdrawnAt` so a replay of an older announcement cannot restore it. Nothing if the file
+   * Drop one own record from memory and IDB — a withdrawal by `owner` of all dated before
+   * `withdrawnAt`, remembered so a replay of an older announcement cannot restore it. Nothing if the file
    * was announced after it, or a withdrawal as new is known. `untold`: say it again until an archive shows it.
    */
   async forget(cid: string, owner: string, withdrawnAt: number, untold = false): Promise<void> {
-    if ((this.index.get(cid)?.timestamp ?? -Infinity) > withdrawnAt || (this.withdrawn.get(cid) ?? -Infinity) >= withdrawnAt) return;
+    if ((this.index.get(cid)?.timestamp ?? -Infinity) > withdrawnAt || this.withdrawnTo(cid) >= withdrawnAt) return;
     this.index.delete(cid);
-    await this.noteWithdrawn(cid, owner, withdrawnAt, true, untold);
+    await this.noteWithdrawn(cid, owner, withdrawalTimes(withdrawnAt, Date.now()), true, untold);
   }
 
-  /** When this file of these accounts was withdrawn, if it is not published again. */
-  withdrawnAt(cid: string): number | undefined { return this.index.has(cid) ? undefined : this.withdrawn.get(cid); }
+  private withdrawnTo(cid: string): number { const w = this.withdrawn.get(cid); return w ? ranksAt(w) : -Infinity; }
+
+  /** Up to when this file of these accounts is withdrawn, if it is not published again. May be ahead. */
+  withdrawnAt(cid: string): number | undefined { return this.index.has(cid) || !this.withdrawn.has(cid) ? undefined : this.withdrawnTo(cid); }
 
   /** Forget everything, withdrawals included (testnet reset). */
   clear(): void {
@@ -162,7 +203,7 @@ export class OwnFiles {
   }
 
   /** When a file of these accounts was last withdrawn, as far as this device knows. */
-  lastWithdrawal(): number { return Math.max(0, ...this.withdrawn.values()); }
+  lastWithdrawal(): number { const now = Date.now(); return Math.max(0, ...[...this.withdrawn.values()].map(w => datedAt(w, now))); }
   isOwn(cid: string, owner: string): boolean { return this.index.get(cid)?.uploaderPub === owner; }
 
   inSlices(cid: string): boolean { return !!this.index.get(cid)?.slices; }
@@ -249,7 +290,7 @@ export class OwnFiles {
    * Publish, then CHECK with an archive, then republish — a fire-and-forget
    * announcement into an empty mesh is silently dropped (SCREENING.md §7).
    * Four attempts over ~3 min, then the 5-minute re-announce is the backstop.
-   * `withdrawnAt`: it is the withdrawal signed then that an archive must show, or a later one.
+   * `withdrawnAt`: it is the withdrawal up to then that an archive must show, or a later one.
    */
   async confirm(cid: string, uploaderPub: string, withdrawnAt: number | undefined, republish: () => void): Promise<void> {
     if (!this.archiveProbe) return;                 // no archives wired (tests)
@@ -287,22 +328,21 @@ export class OwnFiles {
   /** Holders that missed a deletion, and the person's other devices, learn it from the archives alone: one that reached none is told again. */
   private async tellAgain(untold: FileIndexRecord[]): Promise<void> {
     if (!this.archiveProbe) return;
-    untold.sort((a, b) => (a.cid < b.cid ? -1 : 1));
-    const from = untold.findIndex(r => r.cid > this.lastTold), turn = from < 0 ? untold : [...untold.slice(from), ...untold.slice(0, from)];
-    for (const { cid, uploaderPub, timestamp } of turn.slice(0, TELL_AGAIN_A_ROUND)) {
+    for (const rec of inTurn(untold, this.lastTold).slice(0, TELL_AGAIN_A_ROUND)) {
+      const { cid, uploaderPub } = rec, at = ranksAt(rec);
       this.lastTold = cid;
       // Past that no archive keeps it, so none can show it.
-      const over = Date.now() - timestamp > tombstoneRetainMs();
-      if (over || shows(await this.archiveProbe(cid, uploaderPub).catch(() => null), timestamp)) { await this.told(cid, uploaderPub, timestamp); continue; }
+      const over = Date.now() - datedAt(rec, Date.now()) > tombstoneRetainMs();
+      if (over || shows(await this.archiveProbe(cid, uploaderPub).catch(() => null), at)) { await this.told(cid, uploaderPub, at); continue; }
       const keys = this.deps.localKeys.get(uploaderPub);
-      if (!keys || !this.deps.net.isRunning() || this.withdrawn.get(cid) !== timestamp) continue;   // published again meanwhile
-      this.deps.net.publishFileAnnouncement({ cid, uploaderPub, sizeBytes: 0, timestamp, removed: true, signature: signStorageMsg(fileRemovePayload(cid, uploaderPub, timestamp), keys) });
+      if (!keys || !this.deps.net.isRunning() || this.withdrawnTo(cid) !== at) continue;   // published again meanwhile
+      this.deps.net.publishFileAnnouncement(withdrawalRecord(cid, uploaderPub, at, keys));
     }
   }
 
   /** An archive shows the withdrawal of `at`. Not if it is no longer this device's last word on the file. */
   private async told(cid: string, uploaderPub: string, at: number): Promise<void> {
-    if (this.withdrawn.get(cid) === at) await this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, timestamp: at, removed: true });
+    if (this.withdrawnTo(cid) === at) await this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, ...this.withdrawn.get(cid)!, removed: true });
   }
 }
 

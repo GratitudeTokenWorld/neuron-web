@@ -95,6 +95,33 @@ describe('archiveFileRecord — accept/reject', () => {
   });
 });
 
+describe('a withdrawal that takes back what its signer dated ahead (`upTo`)', () => {
+  const YEAR = 365 * 24 * 3_600_000;
+  const put = (r: FileRecord, now = NOW) => archiveFileRecord(r, 'testnet', now);
+
+  it('is taken in by its own time and beats all dated before the other; neither can be changed by who passes it on', async () => {
+    const kp = generateKeyPair(), gone = fileRec(kp, NOW, { removed: true, sizeBytes: 0, upTo: NOW + YEAR });
+    const { upTo: _, ...without } = gone;
+    for (const bad of [without, { ...gone, upTo: NOW + 2 * YEAR }, fileRec(kp, NOW, { upTo: NOW + 1 }), fileRec(kp, NOW, { removed: true, upTo: NOW }), fileRec(kp, NOW + MAX_FUTURE_SKEW_MS + 1, { removed: true, upTo: NOW + YEAR })]) expect(await put(bad)).toBe(false);
+    expect([await put(fileRec(kp, NOW)), await put(gone), await put(fileRec(kp, NOW + YEAR - 1), NOW + YEAR), await put(fileRec(kp, NOW + YEAR + 1), NOW + YEAR + 1)]).toEqual([true, true, false, true]);
+  });
+
+  it('is kept its two years, also when the clock that signed it was far behind, and no longer for naming a day far ahead', async () => {
+    const [behind, ahead] = [generateKeyPair(), generateKeyPair()], retain = tombstoneRetainMs();
+    await put(fileRec(behind, 1_000, { removed: true, upTo: NOW }));
+    await put(fileRec(ahead, NOW, { removed: true, upTo: NOW + 1_000 * YEAR }));
+    retireExpiredTombstones(NOW + retain);
+    expect(fileStore.size).toBe(2);
+    retireExpiredTombstones(NOW + retain + 1);
+    expect(fileStore.size).toBe(0);
+  });
+
+  it('a day far ahead does not lead the page of withdrawals', () => {
+    const [a, b] = [generateKeyPair(), generateKeyPair()], page = selectFileRecords([fileRec(a, NOW - 9, { removed: true, upTo: NOW + YEAR }), fileRec(b, NOW, { removed: true })], { withdrawn: true }, NOW);
+    expect(page.map(r => r.uploaderPub)).toEqual([b.pub, a.pub]);
+  });
+});
+
 describe('retireExpiredTombstones', () => {
   it('retires tombstones past retention and keeps younger ones and every live record', async () => {
     const a = generateKeyPair();

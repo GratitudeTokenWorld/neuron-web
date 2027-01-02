@@ -10,7 +10,7 @@ import {
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { verifyStorageMsg } from './storage-signing';
 import { MAX_LISTS_PER_ANSWER, verifiedHolderLists } from '../engine/content/holder-list';
-import { foldFileRecords, liveUploaders, newestVerifiedFor, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../engine/content/file-index';
+import { foldFileRecords, liveUploaders, newestVerifiedFor, ranksAt, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../engine/content/file-index';
 import { SmokeStore, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
 import type { RelayWord } from './storage/watch';
@@ -224,7 +224,7 @@ export class NeuronNode extends EventEmitter {
       if (answered === 0) throw new Error('no archive answered');
       const mine = await newestVerifiedFor(records, cid, uploaderPub,
         (payload, pub, signature) => verifyStorageMsg(signature, payload, pub));
-      return { present: !!mine, removed: !!mine?.removed, at: mine?.timestamp };
+      return { present: !!mine, removed: !!mine?.removed, at: mine && ranksAt(mine) };
     });
   }
 
@@ -481,7 +481,7 @@ export class NeuronNode extends EventEmitter {
       // An account added after start (recovery, new device) pulls its own chain
       // and asks the archive for sends made while it was offline.
       this.later(() => {
-        this.engineResyncAccount(pub); void this.claims.checkPendingInbound(pub); void this.syncOwnFiles(); void this.nameOwnDevice(pub);
+        this.engineResyncAccount(pub); void this.claims.checkPendingInbound(pub); this.syncOwnFilesSoon(); void this.nameOwnDevice(pub);
       }, 1500);
     }
   }
@@ -583,7 +583,7 @@ export class NeuronNode extends EventEmitter {
         this.engineResyncAccount(pub);
         void this.claims.checkPendingInbound(pub);
       }
-      void this.syncOwnFiles();
+      this.syncOwnFilesSoon();
     }, 6000);
     // Backstop: a missed inbox signal heals within a minute, without a reload.
     this.pendingInboundTimer = setInterval(() => {
@@ -982,7 +982,8 @@ export class NeuronNode extends EventEmitter {
    * This node's accounts' own file records, as their other devices announced
    * or withdrew them — asked of the archives, since no client subscribes to
    * the file topic (DECISIONS.md D8). Bounded per account by one page of
-   * live records and one of tombstones (FILE_QUERY_LIMIT_MAX each).
+   * live records and one of tombstones (FILE_QUERY_LIMIT_MAX each), and
+   * once the tombstones fill theirs, a few files by name (own-files.ts).
    */
   async syncOwnFiles(): Promise<number> {
     if (this.localKeys.size === 0) return 0;
@@ -995,7 +996,12 @@ export class NeuronNode extends EventEmitter {
         fetchFileRecords(bases, network, { owner, withdrawn: true, limit: FILE_QUERY_LIMIT_MAX }, undefined, undefined, report),
       ]);
       return [...live.records, ...withdrawn.records] as unknown as Record<string, unknown>[];
-    });
+    }, async (owner, cid) => (await fetchFileRecords(bases, network, { owner, cid, limit: 5 }, undefined, undefined, report)).records as unknown as Record<string, unknown>[]);
+  }
+
+  /** With nobody waiting for it. The discovery poll does it again. */
+  private syncOwnFilesSoon(): void {
+    this.syncOwnFiles().catch((e: unknown) => console.warn('[Node] Own file records not asked for:', e));
   }
 
   /**
@@ -1013,7 +1019,7 @@ export class NeuronNode extends EventEmitter {
     const verify = (payload: string, pub: string, signature: string) => verifyStorageMsg(signature, payload, pub);
     const newest = await newestVerifiedFor(records, cid, owner, verify);
     const list = (await verifiedHolderLists(lists, records, cid, network, verify)).find(l => l.owner === owner);
-    return { ...(newest?.removed ? { withdrawnAt: newest.timestamp } : {}), ...(list ? { list } : {}) };
+    return { ...(newest?.removed ? { withdrawnAt: ranksAt(newest) } : {}), ...(list ? { list } : {}) };
   }
 
   /**
