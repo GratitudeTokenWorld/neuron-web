@@ -6,7 +6,7 @@
  *
  * Leaves are in the OWNER's priority order. A leaf's cumulative offset (the sum
  * of everything left of it, provable from its inclusion path) decides whether
- * it sits inside the free tier, so the owner chooses what "my free gigabyte"
+ * it sits inside the free tier, so the owner chooses what "my free space"
  * holds and a holder can check it from one proof.
  *
  * ⚠ Holders do not yet admit custody by these proofs (ARCHITECTURE.md §13 S36):
@@ -82,12 +82,12 @@ export function verifySumProof(args: {
   return got && got.hash === args.root && got.sum === args.total ? { offset: got.offset } : null;
 }
 
-/** An owned file as the owner's client knows it: its publish time sets its priority. */
+/** An owned file as the owner's client knows it: its publish time sets its priority. `sizeBytes`: what others keep of it, all copies or slices together. */
 export interface OwnedFile { cid: string; sizeBytes: number; timestamp: number }
 
 /**
  * The owner's priority order: oldest publish first (then CID), so the free
- * gigabyte holds what was stored first and a new upload never pushes an older
+ * space holds what was stored first and a new upload never pushes an older
  * file out of it.
  */
 export function priorityOrder<T extends OwnedFile>(files: readonly T[]): T[] {

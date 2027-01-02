@@ -20,7 +20,7 @@ import { PayRelays } from '../src/network/storage/pay-relays.js';
 /**
  * Two relays, each a copy of the module with a disk of its own, close a period together: from owners' lines and holders' shelves to what a checkpoint collects.
  */
-const PART = 'aa'.repeat(4), N = 'testnet', DAY = STORAGE_EPOCH_MS, P = 700, D = P * PERIOD_DAYS, FEE = 1000n, GB = 100;
+const PART = 'aa'.repeat(4), N = 'testnet', DAY = STORAGE_EPOCH_MS, P = 700, D = P * PERIOD_DAYS, FEE = 1000n, GB = 1000;
 type Key = ReturnType<typeof generateKeyPair>;
 type Mod = typeof import('./day-pay.js');
 interface Relay { key: Key; file: string; mod: Mod; down?: boolean; storers: (day: number) => Storer[]; passed: Closing['passed']; failed?: Closing['failed']; there?: Closing['there'] }
@@ -182,11 +182,11 @@ describe('two relays close a period', () => {
   });
 
   it('lines whose bytes no number adds up exactly hold up nobody\'s pay', async () => {
-    const big = 2 ** 49, huge = { ...archive, reservedOf: () => big }, sizes = [big, big - 1, big - 3, 7];
+    const big = 2 ** 49, huge = { ...archive, reservedOf: () => 10 * big }, sizes = [big, big - 1, big - 3, 7];
     await tick(D * DAY); lines(D * DAY);
     const devices = sizes.map(() => generateKeyPair());
     for (const r of relays) {
-      r.storers = () => [{ owner: owner.pub, person: owner.pub, fee: FEE, reserved: GB }, { owner: other.pub, person: other.pub, fee: 1n, reserved: big }];
+      r.storers = () => [{ owner: owner.pub, person: owner.pub, fee: FEE, reserved: GB }, { owner: other.pub, person: other.pub, fee: 1n, reserved: 10 * big }];
       expect(r.mod.acceptLines(N, give(devices.map((d, i) => [d, sizes[i]!]), D * DAY, other), huge, D * DAY)).toBe('stored');
       expect(r.mod.acceptLines(N, give([[devices[0]!, big + 1]], D * DAY + 1, other), huge, D * DAY + 1)).toBe('malformed');
     }
@@ -255,8 +255,8 @@ describe('a statement', () => {
 });
 
 describe('an owner\'s lines', () => {
-  const GB = 2 * 1024 ** 3, at = D * DAY, put = (post: unknown, now = at, a: Partial<typeof archive> = {}) => relays[0].mod.acceptLines(N, post, { ...archive, reservedOf: () => GB, ...a }, now);
-  it('say no more than ten copies of what is reserved, or real holders would be left with nothing', () => {
+  const GB = 2 * 1024 ** 3, at = D * DAY, put = (post: unknown, now = at, a: Partial<typeof archive> = {}) => relays[0].mod.acceptLines(N, post, { ...archive, reservedOf: () => 10 * GB, ...a }, now);
+  it('say no more than what is reserved, or real holders would be left with nothing', () => {
     expect(put(give([[h1, 10 * GB + 1]], at))).toBe('more-than-reserved');
     expect(put(give([[h1, 10 * GB]], at))).toBe('stored');
     expect(put(give([[h2, 1]], at + 1))).toBe('more-than-reserved');
@@ -366,7 +366,7 @@ describe('an owner\'s lines', () => {
 describe('a network that is too full', () => {
   const GiB = 1024 ** 3, people = Array.from({ length: 20 }, () => generateKeyPair());
   /** Kept of what is offered, in hundredths; and what the owner's lock pays for now, and paid for on a day. */
-  let full = 95, now = 100 * GiB, then: (day: number) => number = () => 2 * GiB;
+  let full = 95, now = 1000 * GiB, then: (day: number) => number = () => 20 * GiB;
   const a = { ...archive, reservedOf: () => now, reservedOn: (_: Hex, day: number) => then(day), offeredBy: () => Math.floor((100 * 100) / full) };
   const day = async (d: number, says = full, r = relays) => {
     full = says;
@@ -375,7 +375,7 @@ describe('a network that is too full', () => {
       ask: async p => (await Promise.all(relays.filter(y => y !== x).map(y => get(y, p)))).filter(y => y !== null) });
   };
   const put = (to: Array<[Key, number]>, at: number, of = owner) => relays.map(r => r.mod.acceptLines(N, give(to, at, of), a, at));
-  beforeEach(async () => { full = 95; now = 100 * GiB; then = () => 2 * GiB; expect(put(people.map(p => [p, 100]), D * DAY)).toEqual(['stored', 'stored']); });
+  beforeEach(async () => { full = 95; now = 1000 * GiB; then = () => 20 * GiB; expect(put(people.map(p => [p, 100]), D * DAY)).toEqual(['stored', 'stored']); });
 
   it('takes from an owner no more than it paid for when that began, on both relays alike, until there is room again', async () => {
     expect(put([[other, 30 * GiB]], D * DAY + 1)).toEqual(['stored', 'stored']);
@@ -401,7 +401,7 @@ describe('a network that is too full', () => {
   });
 
   it('counts what was paid for until the relays knew it: what was listed meanwhile can be repaired', async () => {
-    then = d => (d >= D + 2 ? 4 * GiB : 0);                                       // a lock of the day after the one they stated
+    then = d => (d >= D + 2 ? 40 * GiB : 0);                                       // a lock of the day after the one they stated
     await day(D);                                                                // stated an hour into D + 1
     expect(put([[h1, 39 * GiB]], (D + 1) * DAY + DAY / 2)).toEqual(['stored', 'stored']);
     expect(put([[h2, 2 * GiB]], (D + 1) * DAY + DAY / 2 + 1)).toEqual(['more-than-reserved', 'more-than-reserved']);
@@ -417,8 +417,8 @@ describe('a network that is too full', () => {
     expect((await app.mine(owner.pub))?.map(m => m.may)).toEqual([undefined, undefined]);
     expect(app.mayKeep(owner.pub)).toBeUndefined();
     await day(D);
-    expect((await app.mine(owner.pub))?.map(m => m.may)).toEqual([2 * GiB, 2 * GiB]);
-    expect(app.mayKeep(owner.pub)).toBe(2 * GiB);
+    expect((await app.mine(owner.pub))?.map(m => m.may)).toEqual([20 * GiB, 20 * GiB]);
+    expect(app.mayKeep(owner.pub)).toBe(20 * GiB);
     await day(D + 1, 70);
     await app.mine(owner.pub);
     expect(app.mayKeep(owner.pub)).toBeUndefined();
@@ -436,7 +436,7 @@ describe('a network that is too full', () => {
 });
 
 describe('who got files lately', () => {
-  const MB = 1024 ** 2, rich = { ...archive, reservedOf: () => 1000 * MB };
+  const MB = 1024 ** 2, rich = { ...archive, reservedOf: () => 10_000 * MB };
   /** The owners' lines of a morning, and the shelves the holders sign over them. */
   const day = (d: number, to: Array<[Key, number]>, of = owner, a = rich, sign: Key[] = to.map(([h]) => h), r = relays[0].mod) => {
     expect(r.acceptLines(N, give(to, d * DAY, of), a, d * DAY)).toBe('stored');
@@ -535,7 +535,7 @@ describe('what a relay tells anybody about who got files', () => {
   it('is signed, to the question it was asked, by a referee that has counted something', () => {
     const at = D * DAY, r = relays[0], refs = relays.map(x => x.key.pub), asked = [h2.pub, h1.pub];
     expect(r.mod.gotAnswer(N, asked, archive, refs, r.key, at)).toBeUndefined();
-    r.mod.acceptLines(N, give([[h1, 40 * 1024 ** 2]], at), { ...archive, reservedOf: () => 1024 ** 3 }, at);
+    r.mod.acceptLines(N, give([[h1, 40 * 1024 ** 2]], at), { ...archive, reservedOf: () => 10 * 1024 ** 3 }, at);
     r.mod.acceptShelf(N, shelf(h1, D, r.mod.linesFor(N, h1.pub, archive).held), archive, at);
     const a = r.mod.gotAnswer(N, asked, archive, refs, r.key, at)!;
     expect(a).toMatchObject({ by: r.key.pub, ts: at, of: [[h1.pub, 40 * 1024 ** 2]] });
@@ -548,7 +548,7 @@ describe('what a relay tells anybody about who got files', () => {
   });
 
   const G = 1024 ** 3, shownTo = (day: number, a: Archive = archive, r = relays[0]) => r.mod.gotAnswer(N, [h1.pub, h2.pub], a, relays.map(x => x.key.pub), r.key, after(day))?.kept;
-  const rich = { ...archive, reservedOf: () => 100 * G };
+  const rich = { ...archive, reservedOf: () => 1000 * G };
 
   it('says what a person was shown to keep for others: by a passed check of the last two weeks, a gigabyte of one owner at most', async () => {
     for (const r of relays) {

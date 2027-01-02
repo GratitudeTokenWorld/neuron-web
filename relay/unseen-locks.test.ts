@@ -9,7 +9,7 @@ import { TEST_ATTESTERS } from '../src/engine/core/test-identity.js';
 import { closedOn, dayFee, raiseFee } from '../src/engine/content/escrow.js';
 import { dayOf } from '../src/engine/content/checker-draw.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
-import { GB_BYTES as GB } from '../src/engine/content/storage-price.js';
+import { GB_BYTES } from '../src/engine/content/storage-price.js';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { clearCosignerLedgers, cosignCheckpoint, cosignerView, readCheckpointAsk } from './checkpoints.js';
@@ -17,6 +17,8 @@ import { clearUnseen, loadUnseen, MAX_UNSEEN, mayAsk, noteAnswered, noteUnseen, 
 import { TestChain } from './test-chains.js';
 
 const [R1, R2] = TEST_ATTESTERS as [typeof TEST_ATTESTERS[0], typeof TEST_ATTESTERS[0]];
+/** In ten copies. */
+const GB = 10 * GB_BYTES;
 const DAY = STORAGE_EPOCH_MS, FEE = dayFee(31 * GB);
 beforeEach(() => { clearEngineBlocks(); clearCosignerLedgers(); clearUnseen(); });
 

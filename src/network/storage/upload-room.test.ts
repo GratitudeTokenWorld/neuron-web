@@ -34,13 +34,13 @@ describe('is there room for new files', () => {
     expect(spaceNow([{ person: 'a', capacityBytes: GB, usedBytes: NaN }])).toMatchObject({ middle: 0 });
   });
 
-  it('while it is short: the free gigabyte, or a tenth of what one keeps', () => {
+  it('while it is short: what is free, or as much as one keeps', () => {
     const o = all(30, 0.85);
     expect(whyNoRoom(o, 0.5 * GB, nobody)).toBeUndefined();
-    expect(whyNoRoom(o, 0.5 * GB, { stores: 0.6 * GB, keeps: 0 })).toMatch(/offer space/);
-    expect(whyNoRoom(o, 5 * GB, { stores: 4 * GB, keeps: 90 * GB })).toBeUndefined();
-    expect(whyNoRoom(o, 5 * GB, { stores: 4.1 * GB, keeps: 90 * GB })).toMatch(/offer space/);
-    expect(whyNoRoom(all(30, 0.5), 5 * GB, { stores: 50 * GB, keeps: 0 })).toBeUndefined();
+    expect(whyNoRoom(o, 0.5 * GB, { stores: 6 * GB, keeps: 0 })).toMatch(/offer space/);
+    expect(whyNoRoom(o, 5 * GB, { stores: 40 * GB, keeps: 90 * GB })).toBeUndefined();
+    expect(whyNoRoom(o, 5 * GB, { stores: 41 * GB, keeps: 90 * GB })).toMatch(/offer space/);
+    expect(whyNoRoom(all(30, 0.5), 5 * GB, { stores: 500 * GB, keeps: 0 })).toBeUndefined();
   });
 
   it('when it is full nobody stores more; a file in place of one as large still may', () => {
@@ -60,13 +60,23 @@ describe('is there room for new files', () => {
     expect(whyNoRoom(split, 50 * GB, nobody)).toMatch(/Too few/);              // 60 GB free, but on three devices
   });
 
-  it('while the relays take no more, nobody stores past what they list for them, whatever this device sees; the free gigabyte stays', () => {
-    const o = all(30, 0.5), mine = { stores: 4 * GB, keeps: 1e6 * GB };
-    expect(whyNoRoom(o, GB, { ...mine, may: 5 * GB })).toBeUndefined();
-    expect(whyNoRoom(o, GB + 1, { ...mine, may: 5 * GB })).toMatch(/no room/);
-    expect(whyNoRoom([], GB + 1, { ...mine, may: 5 * GB })).toMatch(/no room/);
+  it('while the relays take no more, nobody stores past what they list for them, whatever this device sees; what is free stays', () => {
+    const o = all(30, 0.5), mine = { stores: 40 * GB, keeps: 1e6 * GB };
+    expect(whyNoRoom(o, GB, { ...mine, may: 50 * GB })).toBeUndefined();
+    expect(whyNoRoom(o, GB + 1, { ...mine, may: 50 * GB })).toMatch(/no room/);
+    expect(whyNoRoom([], GB + 1, { ...mine, may: 50 * GB })).toMatch(/no room/);
     expect(whyNoRoom(o, GB, { grows: 0, ...mine, may: 0 })).toBeUndefined();
     expect(whyNoRoom(o, GB / 2, { stores: 0, keeps: 0, may: 0 })).toBeUndefined();
+  });
+
+  it('in slices fifty people need room for a slice, not ten for the file, and others keep half as much', () => {
+    const o = people(...Array.from({ length: 200 }, (_, i) => (i < 50 ? 0.1 : 0.7)));          // 90 or 30 GB left
+    expect(whyNoRoom(o, 500 * GB, nobody)).toMatch(/Too few/);
+    expect(whyNoRoom(o, 500 * GB, { ...nobody, slices: true })).toBeUndefined();
+    expect(whyNoRoom(o.slice(1), 500 * GB, { ...nobody, slices: true })).toMatch(/Too few/);
+    const short = all(200, 0.85);
+    expect(whyNoRoom(short, 1.9 * GB, { ...nobody, slices: true })).toBeUndefined();
+    expect(whyNoRoom(short, 1.9 * GB, nobody)).toMatch(/offer space/);
   });
 
   it('with no device known nothing is refused: the file waits here', () => expect(whyNoRoom([], 5 * GB, nobody)).toBeUndefined());

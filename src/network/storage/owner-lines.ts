@@ -6,7 +6,7 @@
  */
 
 import { LINE_AGAIN_DAYS, MAX_LINES, partOf, signLines, type Line, type LinesPost } from '../../engine/content/day-pay';
-import { PAID_COPIES } from '../../engine/content/escrow';
+import { REDUNDANCY_TARGET } from '../../engine/content/custody';
 import { SLICES_MAX } from '../../engine/content/slices';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
@@ -34,7 +34,7 @@ export interface OwnerLinesDeps {
   network: () => string;
   /** The accounts whose keys are here, as key pairs of the engine. */
   owners: () => Array<{ pub: string; priv: string }>;
-  /** Bytes the account's last checkpoint pays for, or 0: it has the free gigabyte. Less while the relays take no more (relay/day-pay.ts): a message over that is refused whole, lost copies made again included. */
+  /** Bytes kept that the account's last checkpoint pays for, or 0: it has the free ones. Less while the relays take no more (relay/day-pay.ts): a message over that is refused whole, lost copies made again included. */
   reservedOf: (owner: string) => number;
   deviceId: () => string;
   /** Is this file in the account's record, whichever of its devices placed it? */
@@ -61,7 +61,7 @@ export interface OwnerLinesDeps {
 }
 
 /**
- * Which files are on whose line: up to ten holders a file, or all of one in slices, which has more than ten for the room of five, in all no more than ten times what is reserved, or the relays take nothing. Files in the order
+ * Which files are on whose line: up to ten holders a file, or all of one in slices, which has more than ten for the room of five, in all no more than what is reserved, or the relays take nothing. Files in the order
  * they are covered, so what does not fit is the newest. Of the holders those that are there first, and of them who has a line already. One that is away
  * keeps its line until ten others have the file: to an app that has just started everybody is away. `stands`: what each one's line still takes up at the
  * relays, given up in the last days or not; only what comes on top of it needs room.
@@ -71,10 +71,10 @@ export function planLines(
   stands: ReadonlyMap<string, number> = new Map(),
 ): Map<string, PaidFile[]> {
   const out = new Map<string, PaidFile[]>(), planned = new Map<string, number>();
-  let left = PAID_COPIES * reserved - [...stands.values()].reduce((n, b) => n + b, 0);
+  let left = reserved - [...stands.values()].reduce((n, b) => n + b, 0);
   for (const { file, bytes } of files) {
     const rank = (h: string): number => (holder.live(h) ? (holder.lined(h) ? 0 : 1) : holder.lined(h) ? 2 : 3);
-    const first = [0, 1, 2].flatMap(k => file.holders.filter(h => holder.paid(h) && rank(h) === k)).slice(0, file.numbers ? SLICES_MAX : PAID_COPIES);
+    const first = [0, 1, 2].flatMap(k => file.holders.filter(h => holder.paid(h) && rank(h) === k)).slice(0, file.numbers ? SLICES_MAX : REDUNDANCY_TARGET);
     for (const h of first) {
       const mine = out.get(h) ?? [];
       const had = planned.get(h) ?? 0, room = stands.get(h) ?? 0, more = Math.max(room, had + bytes) - Math.max(room, had);
@@ -149,7 +149,7 @@ export class OwnerLines {
       if (bytes > 0) sized.push({ file, bytes });
     }
     const me = deps.personOf(owner.pub), lined = (h: string) => own.has(h);
-    const plan = planLines(sized, reserved - taken / PAID_COPIES, { lined, live: h => deps.isLive(h) && !deps.goneSoon(h), paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } }, own.stands());
+    const plan = planLines(sized, reserved - taken, { lined, live: h => deps.isLive(h) && !deps.goneSoon(h), paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } }, own.stands());
     await deps.findAddresses([...plan.keys()].filter(h => !deps.addrOf(h))).catch(() => 0);
 
     const lines: Line[] = [];

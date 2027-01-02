@@ -153,7 +153,7 @@ export function buildWorld(seed: number, steps = 150): World {
       else add('deregister', at(provider, pt, { type: 'storage-deregister', storage: { capacityGB: p.capacityGB } }));
     } else if (roll < 88) {
       const who = chains[0]!;
-      add('commit', at(who, Math.max(now, head(who).timestamp), { type: 'storage-commit', storage: { publishRoot: 'ab'.repeat(32), fileCount: 1 }, storedBytes: 1e9 * (1 + rnd(4)) }));
+      add('commit', at(who, Math.max(now, head(who).timestamp), { type: 'storage-commit', storage: { publishRoot: 'ab'.repeat(32), fileCount: 1 }, storedBytes: 1e10 * (1 + rnd(4)) }));
     } else if (roll < 90) add('update', at(c, t, { type: 'update', updates: { username: `n${i}` } }));
     else {
       const pooled = v.ownUnclaimedSends(pub(c)).filter(s => t >= s.timestamp + WORLD_POLICY.poolAfterMs).map(s => s.hash).sort();

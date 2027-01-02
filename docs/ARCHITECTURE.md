@@ -1404,10 +1404,10 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   (`Intakes.shown`; of two, the lower; one silent for three days says nothing): with three relays one alone neither makes a friend believed nor an honest device doubted. Paid shelves rest on each relay's own checks (`notePassed`); the free day needs the
   day's number, and so all relays: one that is away for a month leaves those who keep only free files at the first step. It is a weight and never a refusal: where nobody else has room, a file goes to whoever offers. DERIVED in
   `sim/space-steps.ts`: with one liar in ten that states 10 TB and has 1 GB, 17 % of the files were lost when offers were believed as stated, and none in steps. The price: an honest server of 1 TB is half full after some 97 days in place of 58;
-  longer where few owners store, for which the model has no number. What remains: a person may have several accounts, each with a free gigabyte of lines, and so show more at friends than one could.
+  longer where few owners store, for which the model has no number. What remains: a person may have several accounts, each with 10 GB of lines for nothing, and so show more at friends than one could.
 - **New files stop before the space for repair is gone** (`storage/upload-room.ts`, 2026-12-30). Asked by the storer's app before anything is stored, signed or paid. What counts is how full the person in
-  the middle is, of those whose devices this node knows, one voice a person: under 80 % anybody stores; from there a person may store the free gigabyte, or a tenth of what they keep for others; from 90 % nobody. Lost copies are always made
-  again. Ten people must have room for the whole file (of fewer than twenty, half). DERIVED in `sim/upload-refusal.ts`: with nothing refused 1 % of the files were lost and three in four short of copies; with this none, also after a tenth of all
+  the middle is, of those whose devices this node knows, one voice a person: under 80 % anybody stores; from there others may keep the free 10 GB for a person, or as much as the person keeps for them; from 90 % nobody stores more. Lost copies are always made
+  again. Ten people must have room for the whole file, or fifty for a slice of it (of fewer than twice as many, half). DERIVED in `sim/upload-refusal.ts`: with nothing refused 1 % of the files were lost and three in four short of copies; with this none, also after a tenth of all
   devices left at once. A reserve on each device alone fails: newcomers' space goes to new files. An app can leave the question out: then the relays list no more for its owner than it paid for before the shortage, and what is on no line is an unpaid
   spare (§13 S86). They say how much that is (`MyPay.may`), so an honest app neither stores past it nor sends a message they refuse whole. A holder takes in no file larger than what it has left (`Room.hasRoom`).
 - **What a browser does with the files** (`app/device-space.ts`, D36, 2027-01-01). An offer asks the browser to keep what is stored (`persist()`); without that it may delete everything when the disk gets tight, and the
@@ -2103,8 +2103,8 @@ escrow*), and so is until when it is paid for: `coveredUntil`
 (`core/storage-lock.ts`), the last whole day the lock of the latest checkpoint
 pays for, or three days of grace for what was added since. Before that instant
 every committed file is covered; after it the account is *lapsed* and only its
-**free prefix** is: the files, oldest publish first, whose cumulative size fits
-the free gigabyte (`coveredFiles`, the same positional prefix one Merkle-sum
+**free prefix** is: the files, oldest publish first, of which others keep no more
+than the free 10 GB in all (`coveredFiles`, the same positional prefix one Merkle-sum
 proof shows).
 
 What lapsing does, and does not do:
@@ -2116,7 +2116,7 @@ What lapsing does, and does not do:
 - nothing is deleted, nothing is owed for the lapsed time, and nothing stops
   the account transacting;
 - a modified client can ignore this. What binds it is the lines (§9): the relays
-  take none past what the lock pays for or the free gigabyte, and a holder keeps
+  take none past what the lock pays for or the free 10 GB, and a holder keeps
   a file on no line only while there is room (§13 S36).
 
 ---
@@ -2127,9 +2127,11 @@ What lapsing does, and does not do:
 [check-to-payment.md](research/2026-12-29/check-to-payment.md). Until 2026-12-29 a read minted UNIT on receipts the reader signed
 (HISTORY.md §5.2). Now a read pays nothing and storage mints nothing: UNIT moves from the storer to the holders, and a part is burned.
 
-**The price** (`content/storage-price.ts`): 1 UNIT for one copy of a GiB kept 30 days, so 10 UNIT for the ten copies. The first GiB is
-free. As built that is per chain, not per human: each account and each device gets its own (`chargeableBytes`). It was chosen by fleet
-footprint (about 1.1 % of the world's storage at 10¹⁰ humans, against 11.4 % for 10 GB), and a floor can be raised later but not lowered
+**The price** (`content/storage-price.ts`): 1 UNIT for a GiB somebody keeps for 30 days. What counts is what others keep for the storer, all of them together: ten times the file in copies, a little over five times in
+slices (`network/storage/kept.ts`). `storedBytes` on the chain is that sum, not the size of the files. It follows from each file's size and from one signed word in its record, `slices`, so two devices of an account find the same. Ten GiB kept are
+free, which is 1 GiB of files in copies and nearly 2 in slices. While a file changes over the larger of the two counts, for so much is kept (`storage-manager.ts` → `restate`). When it becomes less no block is written: what no holder's line covers goes
+back at the close of the period, and the next commit states it. As built that is per chain, not per human: each account and each device gets its own (`chargeableBytes`). It was chosen by fleet
+footprint (1 GB of files is about 1.1 % of the world's storage at 10¹⁰ humans, against 11.4 % for 10 GB of files), and a floor can be raised later but not lowered
 without billing people for what they were told was free. Amounts are integers of milli-UNIT: the fee rounds up, pay rounds down.
 
 **The fee stays the same however full the network is** (decided 2027-01-01): only more space ends a shortage. How full it is, the referees do count: the person in the middle, by what each was shown to keep, 30 GB a person at most
@@ -2137,7 +2139,7 @@ without billing people for what they were told was free. Amounts are integers of
 
 **From a check to pay.**
 
-1. *Lines.* Every owner, the free gigabyte included, signs, for each holder and for each of its own devices that publishes, `(number, root over the files, bytes)`,
+1. *Lines.* Every owner, what is free included, signs, for each holder and for each of its own devices that publishes, `(number, root over the files, bytes)`,
    and leaves it with every referee (`relay/day-pay.ts`; `network/storage/owner-lines.ts`, `line-book.ts`). Block names in it are made from
    a secret of the pair, so a referee learns who stores with whom and how much, never which files.
    The lines of an owner whose lock pays nothing that day are free: not on the shelf that is paid (*The free files*, below). They end after 400 days, so the app signs a line again after 180.
@@ -2147,7 +2149,7 @@ without billing people for what they were told was free. Amounts are integers of
 4. *Statements.* An hour after midnight each referee signs once whom it would pay and what each storer's fee was. Paid is what all of them
    name; a fee is the least of theirs (`content/day-pay.ts`). A day without a number, or that a referee missed, pays nobody and the fees go back.
 5. *Close.* After 30 days each person has a row: earned, paid to others, back. What a person's devices earned first covers what its own storing
-   paid others (space for space, 10 to 1); a tenth of the rest is burned (`closeRow`).
+   paid others (space for space, a byte kept for a byte kept, 100 GB at most); a tenth of the rest is burned (`closeRow`).
 6. *Collecting* is two fields of a checkpoint, `paid` and `paidThrough`, like the UBI share. Only a person's main chain collects, and pay not
    collected within 36 periods (three years) expires: nothing is written for it. The Storage tab and a server's `status` say what waits for the main account and until when.
 
@@ -2202,8 +2204,8 @@ asked first and registered holders only on a miss, so popularity adds capacity.
 | The amount of `paid` | each referee, from the rows all of them signed (`relay/checkpoints.ts`) | **k referees** |
 | A block of a type with no rule is refused, whatever balance it names | `checkLinkedBlock`, `isBlockType` | **consensus** |
 | A `storage-commit` has a 64-hex Merkle-sum root, a file count, no bytes without files | `storageCommitError` (`ledger/engine/block-rules.ts`) | **consensus** (shape) |
-| Lines of an owner, those given up in the last two days included, say no more than ten copies of what its lock still pays for (from 90 % full until below 85 %: no more than it paid for when the relays learned of that), or of the free gigabyte if that is more; a person changes 6,000 a day at most and has 4,000 | `relay/day-pay.ts` | **k referees** |
-| The committed `storedBytes` equals what the account asks holders to keep | `storage-commit` (declared) | **declared**, limited by the lines (S36) |
+| Lines of an owner, those given up in the last two days included, say together no more than what its lock still pays for (from 90 % full until below 85 %: no more than it paid for when the relays learned of that), or the free 10 GB if that is more; a person changes 6,000 a day at most and has 4,000 | `relay/day-pay.ts` | **k referees** |
+| The committed `storedBytes` equals what the account has others keep | `storage-commit` (declared) | **declared**, limited by the lines (S36) |
 | Custody follows coverage: a lapsed account's files beyond the free prefix are not repaired | `StorageCommits.isCovered` | owner-side; a holder keeps what is on no line only while there is room (S36) |
 
 **The storer's fee in escrow** (DECISIONS 2026-12-28 and 29; replaces D2's charge
@@ -2211,7 +2213,7 @@ on every block). The storer is the *owner* who asks the network to keep bytes.
 A `storage-commit` block carries the publish record's Merkle-sum root
 (`content/publish-commitment.ts`; leaves in the owner's priority order, oldest
 first), its file count, and the total in the block's `storedBytes`, which every
-later block carries forward. The fee, 10 UNIT per GiB beyond the free one per 30
+later block carries forward. The fee, 1 UNIT per GiB kept beyond the free ten per 30
 days, is a field of the account's checkpoints (`content/escrow.ts`,
 `core/storage-lock.ts`), so neither locking, draining, taking back nor collecting
 costs a block of its own. Each property is tested (`ledger/storage-lock.test.ts`,
@@ -2226,7 +2228,7 @@ costs a block of its own. Each property is tested (`ledger/storage-lock.test.ts`
 - **`reserved` may be more than is stored.** The part no holder earns goes back at
   the close, so small uploads need no checkpoint each. The app reserves a quarter
   more, locks 90 days and refills at 30. MEASURED (the test): a store growing from 3
-  to 13 GB over 300 days wrote 12 checkpoints or fewer.
+  to 13 GB of files over 300 days wrote 12 checkpoints or fewer.
 - **It takes in only shown balance** (`balance − pending`): D16 credit could else come
   back out as good UNIT. It gives back what is above a month's fee for what is reserved.
 - **A checkpoint kept back pays nobody twice.** Each relay writes down what it signed

@@ -10,8 +10,11 @@ import { bytesToBase64 } from '../../engine/core/block-codec';
 import type { Block } from '../../engine/core/block';
 import { COLLECT_PERIODS, dayFee, payPeriodOf } from '../../engine/content/escrow';
 import { dayOf } from '../../engine/content/checker-draw';
-import { GB_BYTES as GB } from '../../engine/content/storage-price';
+import { GB_BYTES } from '../../engine/content/storage-price';
 import type { LockWish } from '../../engine/core/storage-lock';
+
+/** In ten copies. */
+const GB = 10 * GB_BYTES;
 
 async function account() {
   const l = testLedger();

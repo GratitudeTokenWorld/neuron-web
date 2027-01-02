@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { closeRow, collectable, dayFee, drained, keptOn, lockError, paidOn, paysFor, raiseFee, splitDay, SWAP_MILLI, type Lock } from './escrow.js';
 import { GB_BYTES } from './storage-price.js';
 
-const GB = GB_BYTES, lock = (locked: bigint, gb: number, day = 0): Lock => ({ locked, bytes: gb * GB, day });
+/** A gigabyte of files in ten copies. */
+const GB = 10 * GB_BYTES, lock = (locked: bigint, gb: number, day = 0): Lock => ({ locked, bytes: gb * GB, day });
 
 describe('the lock', () => {
-  it('costs 10 UNIT per GiB beyond the first and 30 days, rounded up by the day', () => {
+  it('costs 1 UNIT per GiB kept beyond ten and 30 days, rounded up by the day', () => {
     expect([dayFee(0), dayFee(GB), dayFee(GB + 1), dayFee(2 * GB), dayFee(31 * GB)]).toEqual([0n, 0n, 1n, 334n, 10_000n * 30n / 30n]);
   });
 
@@ -46,7 +47,7 @@ describe('the lock', () => {
     const F31 = dayFee(31 * GB), l: Lock = { locked: 5n * F31, bytes: 31 * GB, day: 10 };
     expect([10, 14, 15, 16].map(d => paysFor(l, d) / GB)).toEqual([31, 31, 31, 0]);
     expect([paysFor({ locked: 0n, bytes: 31 * GB, day: 10 }, 10), paysFor({ locked: 0n, bytes: GB / 2, day: 10 }, 10)]).toEqual([0, 0]);
-    expect(paysFor({ locked: 10n ** 18n, bytes: 1024 ** 5, day: 10 }, 11)).toBe(2 ** 49);
+    expect(paysFor({ locked: 10n ** 18n, bytes: 1024 ** 6, day: 10 }, 11)).toBe(2 ** 52);
   });
 
   it('adds what can be spent, takes back what is not stored for, and nothing else', () => {
@@ -65,19 +66,19 @@ describe('the lock', () => {
 });
 
 describe('a closed day', () => {
-  it('each holder a tenth of the fee for all the bytes, the rest back', () => {
-    const s = splitDay(10_000n, 100, [{ holder: 'a', bytes: 100 }, { holder: 'b', bytes: 50 }]);
+  it('each holder its part of what is stored, the rest back', () => {
+    const s = splitDay(10_000n, 1_000, [{ holder: 'a', bytes: 100 }, { holder: 'b', bytes: 50 }]);
     expect(s).toEqual({ earned: new Map([['a', 1_000n], ['b', 500n]]), back: 8_500n });
-    expect(splitDay(10_000n, 100, [], [{ holder: 'c', bytes: 100 }]).earned.get('c')).toBe(1_000n);
+    expect(splitDay(10_000n, 1_000, [], [{ holder: 'c', bytes: 100 }]).earned.get('c')).toBe(1_000n);
     expect(splitDay(10_000n, 0, [])).toEqual({ earned: new Map(), back: 10_000n });
   });
 
   it('a friend with a large line gets all there is and never more, and a stand-in only what is left', () => {
-    const s = splitDay(10_000n, 100, [{ holder: 'a', bytes: 1_000 }], [{ holder: 'c', bytes: 100 }]);
+    const s = splitDay(10_000n, 1_000, [{ holder: 'a', bytes: 1_000 }], [{ holder: 'c', bytes: 100 }]);
     expect([s.earned.get('a'), s.earned.get('c'), s.back]).toEqual([10_000n, undefined, 0n]);
-    expect(() => splitDay(10_000n, 100, [{ holder: 'a', bytes: 1_000 }, { holder: 'b', bytes: 1 }])).toThrow();
+    expect(() => splitDay(10_000n, 1_000, [{ holder: 'a', bytes: 1_000 }, { holder: 'b', bytes: 1 }])).toThrow();
     for (const paid of [0n, 1n, 7n, 9_999n]) for (const bytes of [1, 33, 600]) {
-      const d = splitDay(paid, 77, [{ holder: 'a', bytes }, { holder: 'a', bytes: 5 }, { holder: 'b', bytes: 77 }]);
+      const d = splitDay(paid, 770, [{ holder: 'a', bytes }, { holder: 'a', bytes: 5 }, { holder: 'b', bytes: 77 }]);
       expect([...d.earned.values()].reduce((x, y) => x + y, d.back)).toBe(paid);
     }
   });
@@ -89,7 +90,7 @@ describe('closing a person\'s period', () => {
     expect(closeRow(10_000n, 0n, 0n)).toEqual({ row: { earned: 9_000n, back: 0n }, burned: 1_000n });
     expect(closeRow(10_000n, 4_000n, 0n)).toEqual({ row: { earned: 9_400n, back: 0n }, burned: 600n });
     expect(closeRow(1n, 0n, 0n)).toEqual({ row: { earned: 0n, back: 0n }, burned: 1n });           // dust is burned, never made
-    expect(closeRow(2n * SWAP_MILLI, 2n * SWAP_MILLI, 0n)).toEqual({ row: { earned: 2n * SWAP_MILLI - SWAP_MILLI / 10n, back: 0n }, burned: SWAP_MILLI / 10n });   // past ten gigabytes the swap is burned from
+    expect(closeRow(2n * SWAP_MILLI, 2n * SWAP_MILLI, 0n)).toEqual({ row: { earned: 2n * SWAP_MILLI - SWAP_MILLI / 10n, back: 0n }, burned: SWAP_MILLI / 10n });   // past a hundred gigabytes the swap is burned from
     expect(closeRow(3n, 10n, 0n)).toEqual({ row: { earned: 3n, back: 0n }, burned: 0n });
   });
 });

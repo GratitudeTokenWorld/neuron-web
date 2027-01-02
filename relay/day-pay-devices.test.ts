@@ -35,7 +35,7 @@ type Own = typeof import('./own-checks.js');
 interface Relay { base: string; key: { pub: string; priv: string }; pay: Pay; own: Own; down?: boolean }
 let n = 0;
 const N = 'testnet', GB = 1024 ** 3;
-const archive = { personOf: (p: string) => p, humanOf: (p: string) => p, reservedOf: () => GB, paysOn: (_o: string, _d: number) => true };
+const archive = { personOf: (p: string) => p, humanOf: (p: string) => p, reservedOf: () => 10 * GB, paysOn: (_o: string, _d: number) => true };
 
 async function relay(key: Relay['key'], base: string): Promise<Relay> {
   vi.resetModules();
@@ -75,7 +75,7 @@ async function stored(slices = false) {
   reachable(relays);
   const pays = (d: World['owner']) => {
     d.sm.setPayBases(() => ['http://r0', 'http://nobody', 'http://r1']);
-    Object.assign((d.inner.ownerLines as unknown as { deps: OwnerLinesDeps }).deps, { reservedOf: () => GB });
+    Object.assign((d.inner.ownerLines as unknown as { deps: OwnerLinesDeps }).deps, { reservedOf: () => 10 * GB });
   };
   for (const d of [w.owner, ...w.others]) pays(d);
   if (slices) {
@@ -401,7 +401,7 @@ describe('a file on no line', () => {
       vi.setSystemTime(Date.now() + 181 * 24 * HOUR);
       expect(await w.owner.inner.ownerLines.round()).toBeGreaterThan(0);                  // signed anew before the relays forget them
       expect(await w.owner.inner.ownerLines.round()).toBe(0);
-    } finally { Object.assign(archive, { reservedOf: () => GB, paysOn: () => true }); }
+    } finally { Object.assign(archive, { reservedOf: () => 10 * GB, paysOn: () => true }); }
   }, 120_000);
 });
 
@@ -449,16 +449,16 @@ describe('who is on the lines', () => {
   const who = (live: string, lined: string, unpaid = '') => ({ live: (h: string) => live.includes(h), lined: (h: string) => lined.includes(h), paid: (h: string) => !unpaid.includes(h) });
   const all = [...'abcdefghijklm'];
   it('ten a file, those that are there first, of them who has a line; one away keeps its line until ten others have the file', () => {
-    expect([...planLines([file('f', all)], 100, who('abcdefghijklm', 'klm')).keys()].join('')).toBe('klmabcdefg');
-    expect([...planLines([file('f', all)], 100, who('', 'abc')).keys()].join('')).toBe('abc');
+    expect([...planLines([file('f', all)], 1000, who('abcdefghijklm', 'klm')).keys()].join('')).toBe('klmabcdefg');
+    expect([...planLines([file('f', all)], 1000, who('', 'abc')).keys()].join('')).toBe('abc');
     const sliced = { ...file('f', all), file: { ...file('f', all).file, numbers: new Map(all.map((h, i) => [h, i])) } };
-    expect([...planLines([sliced], 100, who(all.join(''), '')).keys()].join('')).toBe(all.join(''));   // each of them has another part of it
-    expect([...planLines([file('f', all)], 100, who('defghijk', 'abc')).keys()].join('')).toBe('defghijkab');
-    expect([...planLines([file('f', all)], 100, who('defghijklm', 'abc')).keys()].join('')).toBe('defghijklm');
-    expect([...planLines([file('f', all)], 100, who('abcdefghijklm', '', 'ab')).keys()].join('')).toBe('cdefghijkl');
+    expect([...planLines([sliced], 1000, who(all.join(''), '')).keys()].join('')).toBe(all.join(''));   // each of them has another part of it
+    expect([...planLines([file('f', all)], 1000, who('defghijk', 'abc')).keys()].join('')).toBe('defghijkab');
+    expect([...planLines([file('f', all)], 1000, who('defghijklm', 'abc')).keys()].join('')).toBe('defghijklm');
+    expect([...planLines([file('f', all)], 1000, who('abcdefghijklm', '', 'ab')).keys()].join('')).toBe('cdefghijkl');
   });
-  it('never more than ten times what is reserved: the newest files go without', () => {
-    const plan = planLines([file('old', all), file('big', all, 1000), file('new', all)], 15, who(all.join(''), ''));
+  it('never more than what is reserved: the newest files go without', () => {
+    const plan = planLines([file('old', all), file('big', all, 1000), file('new', all)], 150, who(all.join(''), ''));
     expect([...plan].map(([h, f]) => h + f.map(x => x.cid)).join(' ')).toBe('aold,new bold,new cold,new dold,new eold,new fold gold hold iold jold');
   });
 });
@@ -468,10 +468,10 @@ describe('room on the lines', () => {
     const file = (cid: string, holders: string[], bytes: number) => ({ file: { cid, holders }, bytes }), any = { live: () => true, lined: () => false, paid: () => true };
     const who = (p: Map<string, Array<{ cid: string }>>) => [...p].map(([h, f]) => h + f.map(x => x.cid)).join(' ');
     const files = [file('x', ['a', 'b'], 40), file('y', ['a', 'c'], 30)];
-    expect(who(planLines(files, 10, any))).toBe('ax bx');                                       // 100 to give: the newer file no longer fits
-    expect(who(planLines(files, 10, any, new Map([['gone', 60]])))).toBe('ax');                 // 40 are free
-    expect(who(planLines(files, 10, any, new Map([['gone', 60], ['a', 40]])))).toBe('ax');      // a has its room already; nothing for b
-    expect(who(planLines(files, 10, any, new Map([['a', 70], ['b', 30]])))).toBe('ax,y');
+    expect(who(planLines(files, 100, any))).toBe('ax bx');                                       // 100 to give: the newer file no longer fits
+    expect(who(planLines(files, 100, any, new Map([['gone', 60]])))).toBe('ax');                 // 40 are free
+    expect(who(planLines(files, 100, any, new Map([['gone', 60], ['a', 40]])))).toBe('ax');      // a has its room already; nothing for b
+    expect(who(planLines(files, 100, any, new Map([['a', 70], ['b', 30]])))).toBe('ax,y');
   });
 });
 

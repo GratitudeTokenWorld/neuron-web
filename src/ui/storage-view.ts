@@ -251,9 +251,9 @@ export function libraryRowHtml(r: ContentRecord, holders: { live: number; ever: 
 /** What the Storage tab shows of one local account's own storage (D2) — all from its own chain and record. */
 export interface MyStorageView {
   username: string;
-  /** Bytes the account's latest storage-commit declares (what is charged). */
+  /** Bytes others keep by the account's latest storage-commit (what is charged). */
   storedBytes: number;
-  /** Bytes in this device's own record — differs from `storedBytes` only until the commit lands. */
+  /** The same by this device's own record: more only until the commit lands; less also after files went over to slices, until the next commit. */
   localStoredBytes: number;
   freeBytes: number;
   chargeableBytes: number;
@@ -318,14 +318,16 @@ export function leavingText(leaving: boolean, counted: { people: number; bytes: 
  */
 export function myStorageHtml(v: MyStorageView): string {
   const perPeriodMilli = Math.ceil((v.chargeableBytes * v.milliPerGBPeriod) / GIB);
-  const pending = v.localStoredBytes !== v.storedBytes
+  const pending = v.localStoredBytes < v.storedBytes
+    ? ` <span style="color:var(--text-muted);font-size:11px">(now ${fmtStoredBytes(v.localStoredBytes)}: the difference is given back)</span>`
+    : v.localStoredBytes > v.storedBytes
     ? ` <span style="color:var(--warning);font-size:11px" title="your record changed; the next storage-commit declares it">(commit pending: ${fmtStoredBytes(v.localStoredBytes)})</span>`
     : '';
   const status = v.coveredUntil === null
-    ? '<span style="color:var(--success)">Within your free gigabyte — never charged</span>'
+    ? '<span style="color:var(--success)">Within what is free — never charged</span>'
     : v.lapsed
       ? `<span style="color:var(--danger)">Lapsed since ${escHtml(new Date(v.coveredUntil).toLocaleString())}</span>: `
-        + `only your first ${fmtStoredBytes(v.freeBytes)} (oldest uploads first) is kept at full redundancy; `
+        + `only your oldest uploads, up to ${fmtStoredBytes(v.freeBytes)} kept, stay at full redundancy; `
         + `${v.uncoveredFiles} file(s) are no longer repaired — holders keep them as spares for now. `
         + 'Delete files or receive UNIT to restore. Nothing is owed for the lapsed time, and you can still send and receive.'
       : `<span style="color:var(--success)">Paid until ${escHtml(new Date(v.coveredUntil).toLocaleString())}</span>`;
@@ -335,9 +337,9 @@ export function myStorageHtml(v: MyStorageView): string {
     + ` data-free="${v.freeBytes}" data-milli-per-period="${perPeriodMilli}" data-locked-milli="${v.lockedMilli}"`
     + ` data-covered-until="${v.coveredUntil ?? ''}" data-lapsed="${v.lapsed}" style="font-size:13px;">`
     + `<div style="font-weight:600;margin-bottom:6px;">${escHtml(v.username)}</div>`
-    + row('Stored (committed on your chain)', fmtStoredBytes(v.storedBytes) + pending)
+    + row('Others keep for you, all copies together', fmtStoredBytes(v.storedBytes) + pending)
     + row('Free', fmtStoredBytes(v.freeBytes))
-    + row('Charged beyond the free gigabyte', v.chargeableBytes > 0
+    + row('Charged beyond that', v.chargeableBytes > 0
       ? `${fmtStoredBytes(v.chargeableBytes)} × ${unit(v.milliPerGBPeriod)} UNIT per GB per ${fmtPeriod(v.periodMs)} = ${unit(perPeriodMilli)} UNIT per ${fmtPeriod(v.periodMs)}`
       : 'nothing')
     + row('Set aside for storage', `${unit(v.lockedMilli)} UNIT`

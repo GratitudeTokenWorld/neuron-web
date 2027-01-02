@@ -313,8 +313,8 @@ export interface HolderYear {
 export function holderYear(a: HolderYearArgs, sizes: ClaimSizes): HolderYear {
   const owners = Math.max(1, Math.round(a.heldBytes / a.bytesPerOwner));
   const price = a.priceMilliPerGBPeriod ?? PRICE_MILLI_PER_GB_PERIOD;
-  // Per held GiB per 30 days: the price over ten copies, times the share transferred.
-  const perOwnerYear = (price * a.transferPermille / 1000 / REDUNDANCY_TARGET) * (a.bytesPerOwner / GiB) * 12;
+  // Per held GiB per 30 days: the price, times the share transferred.
+  const perOwnerYear = (price * a.transferPermille / 1000) * (a.bytesPerOwner / GiB) * 12;
   const claimsPerOwner = a.minClaimMilli > 0 ? Math.min(a.payrollsPerYear, perOwnerYear / a.minClaimMilli) : a.payrollsPerYear;
   const claims = owners * claimsPerOwner;
   const depth = depthFor(a.payeesPerOwner);

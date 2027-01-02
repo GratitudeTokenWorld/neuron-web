@@ -36,7 +36,6 @@ import { deviceGroupKey, getDeviceId, getRegionHint } from './node/device';
 // Timing comes from the engine ONLY — a fixed-value copy elsewhere would ignore
 // the `fast` dev profile, and two clocks for one thing has bitten three times.
 import { STORAGE_TICK_MS, MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
-import { FREE_TIER_BYTES } from '../engine/content/storage-price';
 import {
   REDUNDANCY_TARGET, MAX_REPLICA_TARGET, MIN_REPLICAS, RELEASE_AT, mayReleasePublisherCopy,
   CustodySignals, planRepair, planRejoin, pollIntervalMs, liveHolders,
@@ -51,6 +50,7 @@ import {
   type StorageMessageKind,
 } from './storage/types';
 import { Intakes } from './storage/intakes';
+import { keptBytes, shareBytes } from './storage/kept';
 import { spaceNow, whyNoRoom, type Offer, type SpaceNow } from './storage/upload-room';
 import { selectionCandidates, pickSpread, fallbackAddrs, declaredDomain } from './storage/selection';
 import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './storage/ownership';
@@ -524,7 +524,7 @@ export class StorageManager extends EventEmitter {
         room: async () => {
           if (this.localKeys.size === 0 || !this.servesAll()) return undefined;
           const offered = (this.ledger.storageProviders.get(this.servingPub() ?? '')?.capacityGB ?? 0) * 1024 ** 3;
-          return offered === 0 || this.goesSoon() ? { aim: 0, most: 0 } : fillerRoom(offered, await store.storageUsedBytes(), this.dayShelf.shownBytes(Infinity) + this.freeShelf.shownBytes(FREE_TIER_BYTES));
+          return offered === 0 || this.goesSoon() ? { aim: 0, most: 0 } : fillerRoom(offered, await store.storageUsedBytes(), this.dayShelf.shownBytes(Infinity) + this.freeShelf.shownBytes(GB_BYTES));
         },
       });
       this.fillerCheck = new OwnCheck({ ...drawn, shelf: this.filler, relays: this.payRelays, kind: 'filler' });
@@ -1794,17 +1794,25 @@ export class StorageManager extends EventEmitter {
   /** Bytes here when the browser last had no more room, within a day. */
   diskFullAt(): number | undefined { return this.room.fullAt(); }
 
-  /** Why `owner` may not store a new file of `size` bytes now, by what this device knows; `grows`: how much more it stores in all then. */
-  noRoomFor(owner: string, size: number, grows = size): string | undefined {
+  /** What others would keep of a new file of `size` bytes (kept.ts): what the fee counts. */
+  keptOfNew(size: number): number { return keptBytes(size, this.sliceFiles.wantsSize(size)); }
+  /** What one of them would keep of it. */
+  shareOfNew(size: number): number { return shareBytes(size, this.sliceFiles.wantsSize(size)); }
+  /** What they keep of an own file. */
+  keptOf(cid: string): number | undefined { const r = this.files.index.get(cid); return r && keptBytes(r.sizeBytes, !!r.slices); }
+
+  /** Why `owner` may not store a new file of `size` bytes now, by what this device knows; `instead`: what others keep of the one it takes the place of. */
+  noRoomFor(owner: string, size: number, instead = 0): string | undefined {
     const person = this.proofs.humanOf(owner);
     const keeps = person === undefined ? 0 : this.ledger.getStorageProviders().reduce((n, p) => n + (this.proofs.humanOf(p.pub) === person ? p.lastActualStoredBytes : 0), 0);
-    return whyNoRoom(this.offers(), size, { grows, stores: this.commits.localStoredBytes(owner), keeps, may: this.payRelays.mayKeep(owner) });
+    const slices = this.sliceFiles.wantsSize(size);
+    return whyNoRoom(this.offers(), size, { slices, grows: keptBytes(size, slices) - instead, stores: this.commits.localStoredBytes(owner), keeps, may: this.payRelays.mayKeep(owner) });
   }
 
   /** The same, after asking who is there. */
-  async askRoomFor(owner: string, size: number, grows = size): Promise<string | undefined> {
+  async askRoomFor(owner: string, size: number, instead = 0): Promise<string | undefined> {
     await this.askPresenceIfStale();
-    const why = this.noRoomFor(owner, size, grows);
+    const why = this.noRoomFor(owner, size, instead);
     if (why) {
       const { middle, people } = this.spaceNow();
       console.warn(`[StorageManager] No room for a new file of ${size} B: ${people} people's devices seen, the middle one ${Math.round((middle ?? 0) * 100)} % full`);
@@ -1848,6 +1856,7 @@ export class StorageManager extends EventEmitter {
     const now = Date.now();
     this.changeOver.look(now);
     for (const [cid, tracked] of this.trackedCids) {
+      await this.restate(cid, tracked);
       // Custody follows coverage (D2): a file its owner's balance no longer pays
       // for is neither repaired nor released — its holders keep it as an
       // uncounted spare, and a top-up finds the copies still there.
@@ -1944,6 +1953,18 @@ export class StorageManager extends EventEmitter {
       // new holder confirms.
       this.cidStuckCount.set(cid, stuckCount + 1);
     }
+  }
+
+  /**
+   * The record says how others keep the file, for the fee counts that. While it changes over they keep more of it, so the larger counts. No block is written when it becomes less: what nobody is paid for comes back at the
+   * close of the period, and the next commit says the rest. More must be said at once, or the relays take no lines for it.
+   */
+  private async restate(cid: string, t: TrackedCid): Promise<void> {
+    const keys = this.localKeys.get(t.ownerPub);
+    // Not out yet: as announced.
+    if (!keys || this.sliceFiles.isNaming(cid) || !(t.slices || t.was || t.confirmedProviders.size > 0)) return;
+    if (!await this.files.keptIn(cid, t.ownerPub, !!t.slices && !isChanging(t), keys)) return;
+    if (this.commits.localStoredBytes(t.ownerPub) > (this.ledger.storageStatus(t.ownerPub)?.storedBytes ?? 0)) this.commits.schedule(t.ownerPub);
   }
 
   /** Names the slices of an own file and gives them out. Minutes for a film, so nobody waits for it: the file is staged meanwhile. */
@@ -2684,7 +2705,8 @@ export class StorageManager extends EventEmitter {
   async announceFile(
     cid: string, sizeBytes: number, mimeType: string | undefined, uploaderPub: string, keys: KeyPair, isPublic = false,
   ): Promise<void> {
-    await this.files.announce(cid, sizeBytes, mimeType, uploaderPub, keys, isPublic);
+    const t = this.trackedCids.get(cid), slices = t ? (t.slices ? !isChanging(t) : !t.was && t.confirmedProviders.size === 0 && await this.sliceFiles.wants(t.additionalCids)) : this.sliceFiles.wantsSize(sizeBytes);
+    await this.files.announce(cid, sizeBytes, mimeType, uploaderPub, keys, isPublic, slices);
     // This device changed the record, so this device commits it (D2).
     this.commits.schedule(uploaderPub);
   }

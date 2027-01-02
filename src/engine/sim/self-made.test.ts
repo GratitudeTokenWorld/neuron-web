@@ -23,7 +23,7 @@ describe('made-up files among friends', () => {
     expect(payOfHidden(shelf(1_000_000), 1, 1 / 7, 365)).toBeLessThan(0.02);   // over a year: those of the first week
   });
 
-  it('cost a tenth of what they pay each other past ten gigabytes, and nothing up to there', () => {
-    expect([burnOfSwap(10), burnOfSwap(11), burnOfSwap(1000)]).toEqual([0n, BigInt(STORAGE_CHARGE_MILLI_PER_GB_PERIOD) / 10n, 99n * BigInt(STORAGE_CHARGE_MILLI_PER_GB_PERIOD)]);
+  it('cost a tenth of what they pay each other past a hundred gigabytes kept, and nothing up to there', () => {
+    expect([burnOfSwap(100), burnOfSwap(110), burnOfSwap(10_000)]).toEqual([0n, BigInt(STORAGE_CHARGE_MILLI_PER_GB_PERIOD), 990n * BigInt(STORAGE_CHARGE_MILLI_PER_GB_PERIOD)]);
   });
 });

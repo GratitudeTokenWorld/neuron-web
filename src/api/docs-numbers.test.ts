@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import page from '../../index.html?raw';
 import { BURN_PERCENT, COLLECT_PERIODS, PERIOD_DAYS, SWAP_MILLI } from '../engine/content/escrow';
 import { STORAGE_CHARGE_MILLI_PER_GB_PERIOD } from '../engine/content/storage-charge';
-import { COPIES_CHARGED, FREE_TIER_BYTES, GB_BYTES, MILLI_PER_GB_COPY } from '../engine/content/storage-price';
+import { FREE_TIER_BYTES, GB_BYTES, MILLI_PER_GB_KEPT } from '../engine/content/storage-price';
 import { MAX_REPLICA_TARGET, REDUNDANCY_TARGET, RELEASE_AT } from '../engine/content/custody';
 import { MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
 import { CHECKPOINT_SOFT_BLOCKS, D21_DEFAULTS, PAYMENT_RETENTION_PERIODS } from '../engine/core/checkpoint';
@@ -19,10 +19,10 @@ const text = page.slice(page.indexOf('id="helpContent"')).replace(/<\/t[dh]>/g, 
 describe('the numbers in the Docs tab are those of the code', () => {
   it.each([
     ['the grant', `${unit(MINT_AMOUNT)} UNIT minted per new account`],
-    ['the price', `storing beyond the free gigabyte costs ${unit(STORAGE_CHARGE_MILLI_PER_GB_PERIOD)} UNIT per GB per ${PERIOD_DAYS} days`],
-    ['the pay', `${unit(MILLI_PER_GB_COPY)} UNIT for each GB kept for ${PERIOD_DAYS} days`],
-    ['the free space', `free up to ${FREE_TIER_BYTES / GB_BYTES} GB per person`],
-    ['the swap', `${unit(SWAP_MILLI / BigInt(MILLI_PER_GB_COPY) * 100n)} GB kept covers`],
+    ['the price', `beyond that it costs ${unit(STORAGE_CHARGE_MILLI_PER_GB_PERIOD)} UNIT per GB kept per ${PERIOD_DAYS} days`],
+    ['the pay', `${unit(MILLI_PER_GB_KEPT)} UNIT for each GB kept for ${PERIOD_DAYS} days`],
+    ['the free space', `free up to ${FREE_TIER_BYTES / GB_BYTES} GB kept per person`],
+    ['the swap', `${unit(SWAP_MILLI / BigInt(MILLI_PER_GB_KEPT) * 1000n)} GB kept covers`],
     ['the pay period', `Storage pay period ${PERIOD_DAYS} days`],
     ['the copies', `The target is ${REDUNDANCY_TARGET} copies. A file that is read often gets more holders, up to ${MAX_REPLICA_TARGET}.`],
     ['the owner\'s own copy', `keeps its own copy until ${RELEASE_AT} independent holders`],
@@ -38,7 +38,7 @@ describe('the numbers in the Docs tab are those of the code', () => {
   ])('%s', (_, said) => { expect(text.toLowerCase()).toContain(said.toLowerCase()); });
 
   it('and in words', () => {
-    expect([COPIES_CHARGED, BURN_PERCENT, Math.round(COLLECT_PERIODS * PERIOD_DAYS / 365)]).toEqual([10, 10, 3]);
-    for (const said of ['one for each of its ten copies', 'a tenth is burned', 'not collected within three years is gone']) expect(text).toContain(said);
+    expect([BURN_PERCENT, Math.round(COLLECT_PERIODS * PERIOD_DAYS / 365)]).toEqual([10, 3]);
+    for (const said of ['a tenth is burned', 'not collected within three years is gone']) expect(text).toContain(said);
   });
 });

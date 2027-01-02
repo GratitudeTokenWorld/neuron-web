@@ -41,6 +41,16 @@ describe('archiveFileRecord — accept/reject', () => {
     expect(await archiveFileRecord({ ...fileRec(kp, NOW), sizeBytes: 10 ** 12 }, 'testnet', NOW)).toBe(false);
   });
 
+  it('takes a later word on how the file is kept, at the same place in the order; never an older one, nor one from the future', async () => {
+    const kp = generateKeyPair(), plain = fileRec(kp, NOW), sliced = fileRec(kp, NOW, { slices: true, formAt: NOW + 1 }), back = fileRec(kp, NOW, { slices: false, formAt: NOW + 2 });
+    const put = (r: FileRecord) => archiveFileRecord(r, 'testnet', NOW);
+    expect([await put(plain), await put(sliced), await put(plain), await put(back), await put(sliced)]).toEqual([true, true, false, true, false]);
+    expect(fileStore.get(fileKey('testnet', plain))).toMatchObject({ slices: false, timestamp: NOW });
+    expect(await put(fileRec(kp, NOW, { slices: true, formAt: NOW + MAX_FUTURE_SKEW_MS + 1 }))).toBe(false);
+    expect(await put(fileRec(kp, NOW + 1, { removed: true, sizeBytes: 0 }))).toBe(true);
+    expect(await put(fileRec(kp, NOW, { slices: true, formAt: NOW + 3 }))).toBe(false);          // deleted is deleted
+  });
+
   it('refuses malformed records before any crypto', async () => {
     const kp = generateKeyPair();
     expect(await archiveFileRecord(null, 'testnet', NOW)).toBe(false);

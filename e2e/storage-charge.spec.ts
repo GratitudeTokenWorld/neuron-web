@@ -5,7 +5,7 @@ import { answerPin, openStorageTab, uploadFile, newAccountDevice, testFaceAvaila
  * D2 — storage is paid from the storer's own balance, on its own chain
  * (DECISIONS.md 2026-12-19). A publish or a delete on this device is followed
  * by a `storage-commit` on the account's chain, and "Your Storage" renders
- * what that chain declares: the free gigabyte, the stored bytes, the rate and
+ * what that chain declares: the free space, the stored bytes, the rate and
  * when the balance stops paying.
  *
  * The CHARGE itself needs more than 1 GiB stored, which a browser test cannot
@@ -20,7 +20,8 @@ const attr = (d: Device, name: string) => panel(d).getAttribute(`data-${name}`);
 
 test.describe('D2 — your storage is your own chain\'s state', () => {
   let a: Device;
-  const SIZE = 200_000;
+  /** What the fee counts is what others keep: ten copies. */
+  const SIZE = 200_000, KEPT = 10 * SIZE;
   const name = `d2-${Date.now()}.bin`;
 
   test.beforeAll(async () => {
@@ -30,11 +31,11 @@ test.describe('D2 — your storage is your own chain\'s state', () => {
   });
   test.afterAll(async () => { await a?.close(); });
 
-  test('before any upload: nothing stored, within the free gigabyte', async () => {
+  test('before any upload: nothing stored, within what is free', async () => {
     await openStorageTab(a);
     await expect(panel(a)).toBeVisible();
     expect(await attr(a, 'stored')).toBe('0');
-    expect(await attr(a, 'free')).toBe(String(1024 ** 3));
+    expect(await attr(a, 'free')).toBe(String(10 * 1024 ** 3));
     await expect(panel(a)).toContainText('never charged');
   });
 
@@ -42,10 +43,10 @@ test.describe('D2 — your storage is your own chain\'s state', () => {
     test.setTimeout(300_000);
     await uploadFile(a, name, SIZE, Date.now());
     // The debounced commit: one block for the session.
-    await a.log.waitFor(new RegExp(`Storage committed for .*: 1 file\\(s\\), ${SIZE} B`), 60_000);
+    await a.log.waitFor(new RegExp(`Storage committed for .*: 1 file\\(s\\), ${KEPT} B`), 60_000);
     await openStorageTab(a);
-    await expect.poll(() => attr(a, 'stored'), { timeout: 15_000 }).toBe(String(SIZE));
-    expect(await attr(a, 'local-stored')).toBe(String(SIZE));
+    await expect.poll(() => attr(a, 'stored'), { timeout: 15_000 }).toBe(String(KEPT));
+    expect(await attr(a, 'local-stored')).toBe(String(KEPT));
     // Under the free tier: no rate, no date, nothing set aside.
     expect(await attr(a, 'milli-per-period')).toBe('0');
     expect(await attr(a, 'covered-until')).toBe('');

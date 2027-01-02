@@ -7,7 +7,7 @@
 
 import { verify as engineVerify } from '../src/engine/core/keys.js';
 import { MAX_FUTURE_SKEW_MS } from '../src/engine/core/timestamps.js';
-import { FILE_QUERY_LIMIT_MAX, isWellFormedFileRecord, payloadFor, selectFileRecords, tombstoneExpired } from '../src/engine/content/file-index.js';
+import { FILE_QUERY_LIMIT_MAX, isNewer, isWellFormedFileRecord, payloadFor, selectFileRecords, tombstoneExpired } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import { trimFairest } from '../src/engine/net/bounded-store.js';
 import { ARCHIVE_ENABLED, FILES_FILE, dlog } from './config.js';
@@ -145,12 +145,12 @@ export { MAX_FUTURE_SKEW_MS };
 /** Archive a file record (verified, newest per uploader wins); true iff it was stored. */
 export async function archiveFileRecord(rec: unknown, network: string, now = Date.now()): Promise<boolean> {
   if (!ARCHIVE_ENABLED || !isWellFormedFileRecord(rec)) return false;
-  if (Number(rec.timestamp) > now + MAX_FUTURE_SKEW_MS) return false;
+  if (Math.max(Number(rec.timestamp), rec.formAt ?? 0) > now + MAX_FUTURE_SKEW_MS) return false;
   const key = fileKey(network, rec);
   const existing = fileStore.get(key);
   // Newest wins within ONE uploader, and a stale re-announcement can never
   // revive that uploader's withdrawal.
-  if (existing && Number(existing.timestamp) >= Number(rec.timestamp)) return false;
+  if (existing && !isNewer(rec, existing)) return false;
   if (!verifyFileSignature(rec.signature, rec.uploaderPub, payloadFor(rec))) return false;
   // A tombstone is stored, not deleted: an absent row cannot tell a holder it was withdrawn.
   fileStore.set(key, { ...rec, network });

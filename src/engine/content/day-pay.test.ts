@@ -14,7 +14,7 @@ type Key = ReturnType<typeof generateKeyPair>;
 const [A, B, H1, H2, H3, R1, R2] = keys as [Key, Key, Key, Key, Key, Key, Key];
 const root = (s: string) => hashHex(utf8ToBytes(s)), by = (k: { priv: string }) => (p: string) => sign(p, k.priv);
 const holder = (k: { pub: string }, r = root('r'), person = k.pub): PaidHolder => ({ holder: k.pub, person, root: r });
-const storer = (k: { pub: string }, fee: bigint, reserved = 100, person = k.pub): Storer => ({ owner: k.pub, person, fee, reserved });
+const storer = (k: { pub: string }, fee: bigint, reserved = 1000, person = k.pub): Storer => ({ owner: k.pub, person, fee, reserved });
 const both = (one: [PaidHolder[], Storer[]], two = one, failed: [string[], string[]] = [[], []]): DayStatement[] => [[R1, one], [R2, two]].map(([r, s], i) => {
   const [holders, storers] = s as typeof one;
   return signStatement({ network: N, day: 5, holders, storers, failed: failed[i]! }, r as Key);
@@ -68,9 +68,9 @@ describe('a day', () => {
 
   it('pays only whom all referees name with the same person and shelf, and a storer by the least fee', () => {
     const of = lines({ [H1.pub]: [[A.pub, 100]], [H2.pub]: [[A.pub, 100]], [H3.pub]: [[A.pub, 100]] }), m: Month = new Map();
-    addDay(m, both([[holder(H1), holder(H2), holder(H3)], [storer(A, 1000n), storer(B, 70n)]], [[holder(H1), holder(H2, root('other')), holder(H3, root('r'), A.pub)], [storer(A, 600n, 200)]]), of);
+    addDay(m, both([[holder(H1), holder(H2), holder(H3)], [storer(A, 1000n), storer(B, 70n)]], [[holder(H1), holder(H2, root('other')), holder(H3, root('r'), A.pub)], [storer(A, 600n, 2000)]]), of);
     expect([...m.keys()].sort()).toEqual([A.pub, H1.pub].sort());
-    expect([m.get(H1.pub)!.gross, m.get(A.pub)!.back]).toEqual([30n, 570n]);            // 600 × 100 / (10 × 200)
+    expect([m.get(H1.pub)!.gross, m.get(A.pub)!.back]).toEqual([30n, 570n]);            // 600 × 100 / 2000
     expect(agreedStorers(both([[], [storer(A, 5n)]], [[], [storer(A, 5n, 100, B.pub)]]))).toEqual([]);
   });
 

@@ -8,7 +8,7 @@ import { balanceAfter, checkpointFromHex, checkpointToHex, cosign, lightBackingE
 import { coveredUntil, lockOn, lockPlan, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
 import { dayFee, GRACE_DAYS, lockError as lockErrorOf, payPeriodOf, raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
-import { FREE_TIER_BYTES, GB_BYTES as GB } from '../engine/content/storage-price.js';
+import { FREE_TIER_BYTES, GB_BYTES } from '../engine/content/storage-price.js';
 import { buildPacketFromChain, verifyPacket } from '../engine/core/counterparty-proof.js';
 import { BlockCodecError } from '../engine/core/block-codec.js';
 import { decodeBlock, encodeBlock, type Block } from '../engine/core/block.js';
@@ -47,6 +47,8 @@ const forged = (c: Chain, ts: number, over: Partial<CheckpointStatement>, balanc
   return l.addBlock(b).error;
 };
 const lock = (c: Chain, ts: number, reserved: number, locked: bigint): Block => checkpointAt(c, holder(c), ts, {}, { reserved, locked });
+/** In ten copies. */
+const GB = 10 * GB_BYTES;
 const F31 = dayFee(31 * GB);                                 // 10 UNIT a day
 
 afterEach(() => vi.restoreAllMocks());
@@ -78,9 +80,9 @@ describe('what a commit burns', () => {
     for (const c of [undefined, 3n * F31 - 1n, 3n * F31 + 1n]) expect(say(c)).toMatch(/storageCharge/);
     expect(say(3n * F31, MINT)).toBe('storage-commit must preserve balance');
     expect(l.addBlock(at(fork(a), T0 + 1, { type: 'update', updates: { a: 'b' }, storageCharge: 5n, balance: MINT - 5n })).error).toMatch(/storageCharge/);
-    const huge = 2 ** 52;
-    expect(raiseFee(0, huge)).toBeGreaterThan(MINT);
-    expect(l.addBlock(at(fork(a), T0 + 1, { type: 'storage-commit', storedBytes: huge, storage: { publishRoot: ROOT, fileCount: 1 }, balance: 0n })).error).toMatch(/does not cover/);
+    const poor = open(T0);
+    send(poor, a, MINT - 3n * F31 + 1n);
+    expect(holder(a, poor).addBlock(at(fork(poor), T0 + 5000, { type: 'storage-commit', storedBytes: 31 * GB, storage: { publishRoot: ROOT, fileCount: 1 }, balance: 0n })).error).toMatch(/does not cover/);
   });
 
   it('a light claim refuses it too, and storedBytes moves on a commit only', () => {
@@ -100,7 +102,7 @@ describe('three days of grace', () => {
     send(a, b, MINT);
     at(a, T0 + 2000, { type: 'receive', sourceHash: 'cd'.repeat(32), amount: 10n ** 15n }, 10n ** 15n);
     for (let t = T0 + 10_000; t < T0 + 9 * DAY; t += 3 * DAY) {
-      commit(a, t, 1_000_000 * GB);
+      commit(a, t, 800_000 * GB);
       const s = storageLockOf(a.blocks)!;
       expect(s.overSince).toBeUndefined();
       expect(coveredUntil(s)).toBeLessThan(t);
@@ -116,9 +118,10 @@ describe('three days of grace', () => {
   });
   it('a second commit paid with unshown credit takes the grace of the first', () => {
     const a = open(T0);
-    commit(a, T0 + 1, 31 * GB);
-    at(a, T0 + 2, { type: 'receive', sourceHash: 'cd'.repeat(32), amount: 10n ** 15n }, 10n ** 15n);
-    commit(a, T0 + 3, 2_000_000 * GB);            // more than its own UNIT covers
+    send(a, open(T0), MINT - 100_000n);
+    commit(a, T0 + 5001, 31 * GB);
+    at(a, T0 + 5002, { type: 'receive', sourceHash: 'cd'.repeat(32), amount: 10n ** 15n }, 10n ** 15n);
+    commit(a, T0 + 5003, 800_000 * GB);            // more than its own UNIT covers
     expect(storageLockOf(a.blocks)!.overSince).toBeUndefined();
   });
 });
@@ -298,7 +301,11 @@ describe('until when it is paid, and what the owner writes', () => {
   it('the app\'s ledger writes both, refuses what cannot be paid for, and every block replays', async () => {
     const l = testLedger(), k = generateKeyPair(), now = Date.now();
     await l.openAccount(k.pub, k, { nullifier: 'nid-lock', attestations: attestAt(k.pub, deriveCommitment('nid-lock', k.pub)) });
-    expect((await l.createStorageCommit(k.pub, k, { publishRoot: ROOT, storedBytes: 2 ** 52, fileCount: 1 })).error).toMatch(/Not enough/);
+    const poor = generateKeyPair();
+    await l.openAccount(poor.pub, poor, { nullifier: 'nid-poor', attestations: attestAt(poor.pub, deriveCommitment('nid-poor', poor.pub)) });
+    l.registerAccount({ username: 'k', pub: k.pub });
+    expect((await l.createSend(poor.pub, k.pub, Number(MINT) - 1000, poor)).error).toBeUndefined();
+    expect((await l.createStorageCommit(poor.pub, poor, { publishRoot: ROOT, storedBytes: 31 * GB, fileCount: 1 })).error).toMatch(/Not enough/);
     expect((await l.createStorageCommit(k.pub, k, { publishRoot: ROOT, storedBytes: 31 * GB, fileCount: 1 })).block!.storageCharge).toBe(3n * F31);
     expect(l.getAccountBalance(k.pub)).toBe(Number(MINT - 3n * F31));
     const wish: LockWish = lockPlan(storageLockOf(l.getAccountChain(k.pub))!, dayOf(now), BigInt(l.getAccountBalance(k.pub)))!.wish;

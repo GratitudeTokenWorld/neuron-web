@@ -337,7 +337,7 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   (`PotTable`): cosigners whose views differ would state different shares.
 - A valid signature proves who signed, not that they may act: ownership,
   attester status and relay identity need their own proof.
-- Storage is paid on the storer's own chain (§9): every linked block carries `storedBytes`, changed only by a
+- Storage is paid on the storer's own chain (§9): every linked block carries `storedBytes`, which is what OTHERS KEEP (ten times a file in copies, five in slices: `storage/kept.ts`), changed only by a
   `storage-commit`, which burns three days of what it adds. The fee is locked and drained by fields of the
   checkpoint, in the cosigners' days; no new block type or transaction for it (smallest chain, DECISIONS 2026-12-29).
   A relay writes down what it signs about a lock BEFORE it signs (`relay/unseen-locks.ts`), or a hidden checkpoint pays twice.
@@ -361,7 +361,7 @@ most often broken:
   the middle, never by a sum of offers or each device's own reserve (SCREENING §41). Making a lost copy again is never refused by it.
 - Custody follows coverage: past `coveredUntil` the owner repairs only its free
   prefix; nothing is deleted, nothing is owed (ARCHITECTURE §8.7).
-- Every owner gives lines, the free gigabyte too; free ones are on a second shelf, walked one drawn day a week (`kind` in `day-check.ts`): it never counts for the paid day. Empty space is shown too, every day, on a third: filler made from the device's key (`engine/content/filler.ts`, §9), which gives way to files and is believed false only with the block that proves it. An offer of space is a word: placing believes it only as far as passed shelves show (`believedBytes`). A file on no line is a spare: uncounted, first to go, a tenth of the offer at most
+- Every owner gives lines, for what is free too; free ones are on a second shelf, walked one drawn day a week (`kind` in `day-check.ts`): it never counts for the paid day. Empty space is shown too, every day, on a third: filler made from the device's key (`engine/content/filler.ts`, §9), which gives way to files and is believed false only with the block that proves it. An offer of space is a word: placing believes it only as far as passed shelves show (`believedBytes`). A file on no line is a spare: uncounted, first to go, a tenth of the offer at most
   (`storage/room.ts`, §13 S36), and only once EVERY referee has kept lines 30 days.
   What pays needs ALL relays; what deletes must not rest on one that is short: a line only some show ages a file ten times slower.
 - Money is taken only for wrong answers; hanging up proves nothing and costs new files, on every referee's word (§9).

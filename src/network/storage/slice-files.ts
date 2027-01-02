@@ -1,7 +1,7 @@
 /**
  * The owner's own files that others keep in slices (docs/research/2027-01-01/pieces.md §10): which ones, what each holder has of them, and who gets what next. The rule is engine/content/slice-plan.ts.
  *
- * ⚠ Off ({@link SliceFilesDeps.on}) until the storage fee counts what is really kept: today such a file would be charged as ten copies.
+ * ⚠ Off ({@link SliceFilesDeps.on}) until the network was reset for the fee that counts what is really kept (kept.ts).
  */
 import { STEADY_PEOPLE } from '../../engine/content/intake';
 import type { PieceBlock } from '../../engine/content/line-names';
@@ -48,9 +48,12 @@ export class SliceFiles {
 
   /** Should a file with these parts be kept in slices? `fileBytes`: for one that is not here. */
   async wants(parts: readonly string[], fileBytes = 0): Promise<boolean> {
-    if (!this.deps.on() || parts.length === 0 || this.deps.steadyPeople() < STEADY_PEOPLE) return false;
+    if (parts.length === 0 || !this.wantsSize(Infinity)) return false;
     return (await this.deps.store.blockSize(parts[0]!).catch(() => undefined) ?? fileBytes) >= SLICED_FROM_BYTES;
   }
+
+  /** The same for a new file, before it is stored. */
+  wantsSize(fileBytes: number): boolean { return this.deps.on() && this.deps.steadyPeople() >= STEADY_PEOPLE && fileBytes >= SLICED_FROM_BYTES; }
 
   /** Names the slices of a file that is here whole: seconds for each part. Once at a time for a file. False: not all of it is here. */
   async name(cid: string, t: TrackedCid): Promise<boolean> {

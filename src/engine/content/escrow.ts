@@ -13,8 +13,6 @@ import { STORAGE_CHARGE_MILLI_PER_GB_PERIOD } from './storage-charge.js';
 
 /** Days in a period: what must stay locked for what is stored, and what one close covers. */
 export const PERIOD_DAYS = 30;
-/** Copies the fee is divided by. */
-export const PAID_COPIES = 10;
 /** Of what a person earns beyond what its own storing paid others, in hundredths (DECISIONS 2026-12-29). */
 export const BURN_PERCENT = 10;
 /** Days a holder keeps what is stored beyond the last checkpoint, the day it was added being the first: copies must not wait for a checkpoint. */
@@ -24,8 +22,8 @@ export const GRACE_DAYS = 3;
  * its UNIT is gone: the fee left the storer's lock long ago, so nothing is written or counted for it (DECISIONS 2026-12-29).
  */
 export const COLLECT_PERIODS = 36;
-/** What a person may store for a period against space kept for others before anything is burned: 10 GB. More, and a group could pass its made-up files round for nothing (engine/sim/self-made.ts). */
-export const SWAP_MILLI = 10n * BigInt(STORAGE_CHARGE_MILLI_PER_GB_PERIOD);
+/** What a person may store for a period against space kept for others before anything is burned: 100 GB kept. More, and a group could pass its made-up files round for nothing (engine/sim/self-made.ts). */
+export const SWAP_MILLI = 100n * BigInt(STORAGE_CHARGE_MILLI_PER_GB_PERIOD);
 /** Days of a period on which a device was shown not to have what it signed for, that cost it the period's pay (DECISIONS 2026-12-29). */
 export const FAILED_DAYS = 7;
 
@@ -61,8 +59,8 @@ export const closedOn = (l: Lock, unseen: readonly Lock[], day: number): bigint 
 /** What its days have taken from it by the next checkpoint. */
 export const drained = (l: Lock, day: number): bigint => min(l.locked, BigInt(Math.max(0, day - l.day)) * dayFee(l.bytes));
 
-/** Most bytes of one account that lines, shares and turns are counted over (512 TB): ten times it is still an exact number. */
-const MAX_COUNTED = 2 ** 49;
+/** Most bytes of one account that lines, shares and turns are counted over (4 PB): still an exact number, twice over. */
+const MAX_COUNTED = 2 ** 52;
 /**
  * The bytes a lock still pays for on `day`: what bounds an owner's lines. Never what the last checkpoint reserved by itself: that stays when the lock has run
  * dry, and nobody would be paid for what is listed under it.
@@ -80,7 +78,7 @@ export function paysFor(l: Lock, day: number): number {
 export const raiseFee = (before: number, now: number): bigint => BigInt(GRACE_DAYS) * max0(dayFee(now) - dayFee(before));
 
 /**
- * Does a holder count all it keeps for this owner on `day`? (If not, only the free first gigabyte, as today.) `l`: the last checkpoint of a day before; `bytes`: what the owner states now; `overSince`: the day of
+ * Does a holder count all it keeps for this owner on `day`? (If not, only the free ones, as today.) `l`: the last checkpoint of a day before; `bytes`: what the owner states now; `overSince`: the day of
  * the first commit after `l` that stated more than it. No grace for a lock run dry: a day locked in four would keep everything.
  */
 export function keptOn(l: Lock, day: number, bytes: number, overSince?: number): boolean {
@@ -106,16 +104,16 @@ export interface DaySplit { earned: Map<string, bigint>; back: bigint }
 /**
  * One storer's day: `paid` by its lock, for the `storedBytes` of its last checkpoint, among that commit's lines whose holder passed. A holder's part
  * does not depend on another's; what nobody earned goes back, unless a stand-in did: they are paid from the rest, in order.
- * Throws on lines over ten times what is stored: the first in the list would be paid with the others' money.
+ * Throws on lines over what is stored: the first in the list would be paid with the others' money.
  */
 export function splitDay(paid: bigint, storedBytes: number | bigint, lines: readonly Share[], standIns: readonly Share[] = []): DaySplit {
   const earned = new Map<string, bigint>();
   const stored = BigInt(storedBytes);
   let left = paid;
-  if (lines.reduce((s, l) => s + BigInt(l.bytes), 0n) > BigInt(PAID_COPIES) * stored) throw new RangeError('more lines than the fee is for');
+  if (lines.reduce((s, l) => s + BigInt(l.bytes), 0n) > stored) throw new RangeError('more lines than the fee is for');
   if (stored > 0n) {
     for (const { holder, bytes } of [...lines, ...standIns]) {
-      const part = min(left, (paid * BigInt(Math.max(0, bytes))) / (stored * BigInt(PAID_COPIES)));
+      const part = min(left, (paid * BigInt(Math.max(0, bytes))) / stored);
       left -= part;
       if (part > 0n) earned.set(holder, (earned.get(holder) ?? 0n) + part);
     }
@@ -127,8 +125,8 @@ export function splitDay(paid: bigint, storedBytes: number | bigint, lines: read
 export interface Row { earned: bigint; back: bigint }
 
 /**
- * A person's period, closed. `gross`: what their devices earned; `spent`: what their own storing paid others in it. Space pays for space 1:10, so only what
- * was earned beyond that is burned from: 10 GB held pay for 1 GB stored, not 11.1. Up to {@link SWAP_MILLI}.
+ * A person's period, closed. `gross`: what their devices earned; `spent`: what their own storing paid others in it. A byte kept pays for a byte kept, so only what
+ * was earned beyond that is burned from: 10 GB held pay for 1 GB stored in ten copies, not 11.1. Up to {@link SWAP_MILLI}.
  */
 export function closeRow(gross: bigint, spent: bigint, back: bigint): { row: Row; burned: bigint } {
   const burned = (max0(gross - min(spent, SWAP_MILLI)) * BigInt(BURN_PERCENT) + 99n) / 100n;

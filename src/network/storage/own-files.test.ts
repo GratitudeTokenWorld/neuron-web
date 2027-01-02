@@ -3,6 +3,7 @@ import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
 import { signStorageMsg } from '../storage-signing';
 import { fileAnnouncePayload, fileRemovePayload } from '../../engine/content/file-index';
+import { keptBytes } from './kept';
 import { OwnFiles } from './own-files';
 
 /**
@@ -171,6 +172,42 @@ describe('OwnFiles.syncFromArchives — a fresh device learns its own files with
     expect(await files.syncFromArchives(async () => answer)).toBe(0);
     expect(await files.syncFromArchives(async () => { throw new Error('offline'); })).toBe(0);
     expect(files.ownRecords()).toEqual([{ cid: 'mine', sizeBytes: 100 }]);
+  });
+});
+
+describe('how others keep an own file, for the fee', () => {
+  it('is said once, at the file\'s old place in the order; other devices take it, and no replay takes it back', async () => {
+    const a = ownFiles(), b = ownFiles();
+    await a.files.announce('old', 1000, undefined, alicePub, alice);
+    await a.files.announce('film', 4_000_000, 'video/mp4', alicePub, alice);
+    const first = a.published.find(r => r.cid === 'film')!, at = first.timestamp;
+    for (const r of a.published) b.files.adopt(r);
+    expect(await a.files.keptIn('film', alicePub, false, alice)).toBe(false);
+    expect(await a.files.keptIn('film', alicePub, true, alice)).toBe(true);
+    expect(await a.files.keptIn('film', alicePub, true, alice)).toBe(false);
+    const second = a.published.at(-1)!;
+    expect(second).toMatchObject({ cid: 'film', timestamp: at, slices: true });
+    expect([b.files.adopt(second), b.files.adopt(second), b.files.adopt(first)]).toEqual([true, false, false]);
+    for (const f of [a.files, b.files]) expect(f.filesOf(alicePub)).toEqual([{ cid: 'old', sizeBytes: 10_000, timestamp: expect.any(Number) }, { cid: 'film', sizeBytes: keptBytes(4_000_000, true), timestamp: at }]);
+    expect(await a.files.keptIn('film', alicePub, false, alice)).toBe(true);
+    expect((a.published.at(-1)!.formAt as number) > (second.formAt as number)).toBe(true);
+    expect([b.files.adopt(a.published.at(-1)!), b.files.adopt(second), b.files.index.get('film')!.slices]).toEqual([true, false, false]);
+  });
+
+  it('a stranger cannot say it, it brings back no deleted file, and a restart and a new announcement keep it', async () => {
+    const { files, saved, published } = ownFiles();
+    files.adopt(announce(alice, 'mine', 2_000_000, 5));
+    const said = { cid: 'mine', sizeBytes: 2_000_000, uploaderPub: alicePub, timestamp: 5, slices: true, formAt: 9 };
+    expect(files.adopt({ ...said, signature: signStorageMsg(fileAnnouncePayload(said), mallory) })).toBe(false);
+    expect(await files.keptIn('mine', 'somebody', true, alice)).toBe(false);
+    await files.keptIn('mine', alicePub, true, alice);
+    const again = ownFiles({ saved }).files;
+    await again.load();
+    expect(again.index.get('mine')).toMatchObject({ slices: true });
+    await files.reannounce();
+    expect(ownFiles().files.adopt(published.at(-1)!)).toBe(true);
+    await files.forget('mine');
+    expect([await files.keptIn('mine', alicePub, false, alice), files.adopt(published.at(-1)!), files.index.has('mine')]).toEqual([false, false, false]);
   });
 });
 

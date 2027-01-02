@@ -95,7 +95,7 @@ describe('when space is short', () => {
     await vi.waitFor(async () => expect(await holding([f.cid])).toBeGreaterThanOrEqual(TEN), { timeout: 20_000 });
   }, 60_000);
 
-  it('at 85 % the free gigabyte stays open, and more is for those who keep ten times as much', async () => {
+  it('at 85 % what is free stays open, and more is for those who keep as much for others as they have kept', async () => {
     expect(api.getStorageSpace().state).toBe('unknown');               // nobody asked yet: not "open", not "full"
     await sm.askRoomFor(owner, 1);
     filled(0.85);
@@ -150,7 +150,7 @@ describe('replaceFile and removeFile', () => {
 });
 
 describe('estimatePublish and listMyFiles', () => {
-  it('nothing within the free gigabyte; beyond it ten UNIT a GB for 30 days, and three days of that at once', () => {
+  it('nothing for a gigabyte in ten copies; beyond it ten UNIT a GB for 30 days, and three days of that at once', () => {
     const GB = 1024 ** 3;
     expect(api.estimatePublish(1_000, owner)).toEqual({ canPlace: true, burnedNow: 0n, feePer30Days: 0n });
     const e = api.estimatePublish(2 * GB, owner);
@@ -158,6 +158,15 @@ describe('estimatePublish and listMyFiles', () => {
     expect(Number(e.burnedNow)).toBeCloseTo(1_000, -1);
     expect(api.estimatePublish(10_000 * GB, owner).canPlace).toBe(false);
     for (const bad of [-1, 1.5, NaN]) expect(() => api.estimatePublish(bad, owner)).toThrow(NeuronError);
+  });
+
+  it('in slices nearly two gigabytes are free, more costs half as much, and a file fits where no device has room for all of it', () => {
+    const GB = 1024 ** 3;
+    Object.assign((sm as unknown as { sliceFiles: { wantsSize(n: number): boolean } }).sliceFiles, { wantsSize: (n: number) => n >= 1024 ** 2 });
+    expect(api.estimatePublish(Math.round(1.95 * GB), owner)).toEqual({ canPlace: true, burnedNow: 0n, feePer30Days: 0n });
+    expect(Number(api.estimatePublish(4 * GB, owner).feePer30Days)).toBeCloseTo(10_100, -2);       // 20.1 GB kept, ten of them free
+    expect(api.estimatePublish(50 * GB, owner).canPlace).toBe(true);                               // each device offers ten
+    expect(api.estimatePublish(0.5 * 1024 ** 2, owner)).toMatchObject({ feePer30Days: 0n });
   });
 
   it('lists its own files only, newest first, a page at a time; what this device cannot tell is left out', async () => {

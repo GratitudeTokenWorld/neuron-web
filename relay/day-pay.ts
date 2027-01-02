@@ -18,10 +18,10 @@ import {
   addDay, agreedFull, agreedHolders, fullOf, closedPayload, closeMonth, isShelfOf, LINE_DAYS, parseLines, parseShelfPost, parseStatement, signStatement, statementToWire,
   type DayStatement, type Devices, type HeldLine, type Month, type MyPay, type Rows, type ShelfPost, type Storer,
 } from '../src/engine/content/day-pay.js';
-import { COLLECT_PERIODS, collectable, PAID_COPIES, payPeriodOf, PERIOD_DAYS } from '../src/engine/content/escrow.js';
+import { COLLECT_PERIODS, collectable, payPeriodOf, PERIOD_DAYS } from '../src/engine/content/escrow.js';
 import { gotPayload, intakeAfter, intakeAt, MISSED_DAYS, MISSED_OF_DAYS, type GotAnswer, type Intake } from '../src/engine/content/intake.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
-import { FREE_TIER_BYTES } from '../src/engine/content/storage-price.js';
+import { FREE_TIER_BYTES, GB_BYTES } from '../src/engine/content/storage-price.js';
 import { hashHex, utf8ToBytes, type Hex } from '../src/engine/core/hash.js';
 import { sign, verify } from '../src/engine/core/keys.js';
 import { Journal } from '../src/storage-node/journal.js';
@@ -53,7 +53,7 @@ export const LIED_DAYS = 30;
 /** A passed check of a paid shelf says for so many days what its person keeps (D36.4). Free ones are drawn one day in seven, each day anew: in two weeks one holder in eight has no such day, in 30 days one in a hundred. */
 const SHOWN_DAYS = 14, SHOWN_FREE_DAYS = FREE_KEPT_DAYS;
 /** Of one person's files, at one other person, how much counts as shown: a few friends could else make a boast true with lines for each other. */
-const SHOWN_OF_ONE = FREE_TIER_BYTES;
+const SHOWN_OF_ONE = GB_BYTES;
 /** Statements shown in one answer. */
 const SHOWN_AT_ONCE = 10;
 /** A period some referee never closed is given up after this many more, or nobody could collect a later one. What it would have paid is lost. */
@@ -145,7 +145,7 @@ export interface Archive {
   /** The last period a person's main chain has collected. */
   collected?: (person: Hex) => number | undefined;
 }
-/** Bytes an owner may have kept ten times: what it pays for, or the free gigabyte. */
+/** Bytes others may keep for an owner, all its lines together: what it pays for, or the free ones. */
 const mayHave = (a: Pick<Archive, 'reservedOf' | 'reservedOn'>, owner: Hex, since?: number): number =>
   Math.max(Math.min(a.reservedOf(owner), since === undefined ? Infinity : a.reservedOn?.(owner, since + 1) ?? 0), FREE_TIER_BYTES);
 /**
@@ -179,7 +179,7 @@ export function acceptLines(network: string, raw: unknown, a: Archive, now = Dat
   const before = [...mine.values()].reduce((s, v) => s + standing(v, today), 0), fresh = post.lines.filter(l => (mine.get(key(l))?.[0]?.number ?? -1) < post.number);
   const after = before + fresh.reduce((s, l) => s + Math.max(0, l.bytes - standing(mine.get(key(l)), today)), 0);
   // A message that only takes away stands, or an owner over its bound could never come under it.
-  if (after > before && after > PAID_COPIES * mayHave(a, post.owner, n.full?.since)) return 'more-than-reserved';
+  if (after > before && after > mayHave(a, post.owner, n.full?.since)) return 'more-than-reserved';
   const persons = personsIn(n, a, today), added = fresh.filter(l => l.bytes > 0 && !mine.has(key(l))).length, all = [...persons.get(person) ?? []].reduce((s, o) => s + (n.lines.get(o)?.size ?? 0), 0);
   if (added > 0 && (mine.size + added > MAX_HOLDERS || all + added > MAX_PERSON_LINES)) return 'more-than-reserved';
   const changes = fresh.filter(l => l.bytes > 0 && mine.has(key(l))).length, changed = (n.changes.by.get(person) ?? 0) + changes;
@@ -641,8 +641,8 @@ function sweep(network: string, n: Net, t: Closing, period: number, today: numbe
   for (const [holder, f] of n.filler) if (f.shelf.day < today - LIED_DAYS) { n.filler.delete(holder); put(network, 'filler', holder, undefined); }
   for (const [holder, m] of n.missed) if (!m.days.some(d => d > today - MISSED_OF_DAYS)) { n.missed.delete(holder); put(network, 'missed', holder, undefined); }
   for (const [owner, m] of n.lines) {
-    // More than the free gigabyte, and nothing to pay for it: which files are in it only the owner can say.
-    const free = t.reservedOf(owner) === 0, over = free && [...m.values()].reduce((s, v) => s + v[0]!.bytes, 0) > PAID_COPIES * FREE_TIER_BYTES;
+    // More than the free ones, and nothing to pay for it: which files are in it only the owner can say.
+    const free = t.reservedOf(owner) === 0, over = free && [...m.values()].reduce((s, v) => s + v[0]!.bytes, 0) > FREE_TIER_BYTES;
     for (const [holder, versions] of m) {
       let ended = false;
       if ((over || (free && dayOf(versions[0]!.number) < today - LINE_DAYS)) && versions[0]!.bytes > 0) { versions.unshift({ number: versions[0]!.number, filesRoot: '0'.repeat(64), bytes: 0 }); versions[1]!.gone = today; ended = true; }

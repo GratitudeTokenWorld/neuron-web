@@ -53,7 +53,7 @@ describe('StorageCommits', () => {
 
   it('a delete down to nothing is committed (or the account would be charged for it for ever)', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { keys, record, commits } = await setup([{ cid: 'a', sizeBytes: 5 * GB_BYTES, timestamp: 1 }]);
+    const { keys, record, commits } = await setup([{ cid: 'a', sizeBytes: 50 * GB_BYTES, timestamp: 1 }]);
     await commits.commitIfChanged(keys.pub);
     record.length = 0;
     const del = await commits.commitIfChanged(keys.pub);
@@ -139,8 +139,8 @@ describe('StorageCommits', () => {
   it('custody follows coverage: lapsed, only the free prefix (oldest first) is repaired', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const files = [
-      { cid: 'old-small', sizeBytes: GB_BYTES / 2, timestamp: 1 },
-      { cid: 'big', sizeBytes: 20 * GB_BYTES, timestamp: 2 },
+      { cid: 'old-small', sizeBytes: 5 * GB_BYTES, timestamp: 1 },
+      { cid: 'big', sizeBytes: 200 * GB_BYTES, timestamp: 2 },
       { cid: 'new-small', sizeBytes: 1, timestamp: 3 },
     ];
     const { ledger, keys, commits } = await setup(files);
@@ -158,6 +158,6 @@ describe('StorageCommits', () => {
     expect(files.map(f => commits.isCovered(keys.pub, f.cid, later))).toEqual([true, false, false]);
     // An account not held here: unknown coverage, never a reason to stop repair.
     expect(commits.isCovered('someone-else', 'big', later)).toBe(true);
-    expect(FREE_TIER_BYTES).toBe(GB_BYTES);
+    expect(FREE_TIER_BYTES).toBe(10 * GB_BYTES);
   });
 });

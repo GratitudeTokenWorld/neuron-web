@@ -62,7 +62,7 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
       for (let d = period * PERIOD_DAYS; d < (period + 1) * PERIOD_DAYS; d++) {
         const l = lastBefore(held, d);
         if (!l) continue;
-        const paid = closedOn(l, unseen, d), lines = Array.from({ length: 11 }, (_, k) => ({ holder: String((i + 1 + k) % people), bytes: k < 10 ? l.bytes : Math.floor(l.bytes / 3) }));
+        const paid = closedOn(l, unseen, d), lines = Array.from({ length: 11 }, (_, k) => ({ holder: String((i + 1 + k) % people), bytes: Math.floor(l.bytes / (k < 10 ? 10 : 30)) }));
         const s = splitDay(paid, l.bytes, lines.slice(0, 10).filter(h => passes(Number(h.holder), d)), lines.slice(10).filter(h => passes(Number(h.holder), d)));
         for (const [h, n] of s.earned) sums[Number(h)]!.gross += n;
         sums[i]!.back += s.back; sums[i]!.spent += paid - s.back;
@@ -86,7 +86,7 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
     for (const p of all) {
       if (day >= p.from && day < p.to) continue;
       for (let n = pick(8) === 0 ? 1 + pick(3) : 0; n > 0; n--) {      // several commits a day
-        commit(p, pick(4) === 0 ? 0 : pick(200) * GB_BYTES + pick(GB_BYTES));
+        commit(p, pick(4) === 0 ? 0 : 10 * (pick(200) * GB_BYTES + pick(GB_BYTES)));
       }
       if (pick(6) !== 0) continue;
       const at: [boolean, boolean] = pick(5) === 0 ? [true, false] : [true, true], need = dayFee(p.bytes) * BigInt(PERIOD_DAYS);
@@ -129,7 +129,7 @@ export interface PriceRun { days?: number; seed?: number; /** Without the fee at
 export function cheapest({ days = 60, seed = 1, free = false }: PriceRun = {}): { worth: bigint; paid: bigint } {
   let x = (seed * 2654435761) >>> 0 || 1;
   const pick = (n: number) => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return Math.floor((x / 2 ** 32) * n); };
-  const sizes = [0, 0, 100 * GB_BYTES, 1000 * GB_BYTES], lazy = 1 + pick(6);
+  const sizes = [0, 0, 1000 * GB_BYTES, 10_000 * GB_BYTES], lazy = 1 + pick(6);
   let worth = 0n, paid = 0n, bytes = 0, overSince: number | undefined, last: Lock = { locked: 0n, bytes: 0, day: -1 };
   for (let day = 0; day < days; day++) {
     const before = last;       // fixes this day's fee, and what is kept on it

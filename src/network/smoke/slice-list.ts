@@ -42,6 +42,9 @@ export function encodeSliceList(list: SliceList): Uint8Array {
   return w.done(SLICE_LIST_PARTS * (PART_BYTES + 8) + 16);
 }
 
+/** Of all lists of a file with so many parts, to a few bytes a part: what the fee counts must be the same whoever works it out. */
+export const sliceListBytes = (parts: number): number => parts * (PART_BYTES + 4) + Math.ceil(parts / SLICE_LIST_PARTS) * 6;
+
 /** A TRUST BOUNDARY: anything but exactly what the encoder writes throws. */
 export function decodeSliceList(bytes: Uint8Array): SliceList {
   const r = new Reader(bytes);

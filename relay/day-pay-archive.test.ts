@@ -12,7 +12,7 @@ import { Journal } from '../src/storage-node/journal.js';
 import { DAY_PAY_FILE } from './config.js';
 import { clearDayPay, closeDayPay, loadDayPay } from './day-pay.js';
 import { dayOf } from '../src/engine/content/checker-draw.js';
-import { GB_BYTES as GB } from '../src/engine/content/storage-price.js';
+import { GB_BYTES } from '../src/engine/content/storage-price.js';
 import { TEST_ATTESTERS } from '../src/engine/core/test-identity.js';
 import { all, head, open, pub, receive, revoke, send, sub, type Chain } from '../src/ledger/test-chains.js';
 import { at, checkpointAt, DAY, worldLedger } from '../src/ledger/test-world.js';
@@ -24,6 +24,8 @@ import { clearSubCuts } from './sub-cuts.js';
 import { clearUbiPot } from './ubi-pot.js';
 import { clearUnseen } from './unseen-locks.js';
 
+/** In ten copies. */
+const GB = 10 * GB_BYTES;
 const N = 'testnet', T0 = (dayOf(Date.now()) - 40) * DAY + 3_600_000, D = dayOf(T0), F = dayFee(31 * GB);
 beforeEach(() => { clearEngineBlocks(); clearCosignerLedgers(); clearSendOutcomes(); clearSubCuts(); clearUnseen(); clearUbiPot(); });
 const put = (...chains: Chain[]) => { for (const b of all(...chains)) archiveEngineBlock(encodeBlock(b), N); clearCosignerLedgers(); };

@@ -153,7 +153,7 @@ export class StorageCommits {
     return coveredFiles(priorityOrder(this.deps.filesOf(ownerPub)), true, status.freeBytes).has(cid);
   }
 
-  /** Bytes in `pub`'s local record (what its next commit declares). */
+  /** Bytes others keep of what is in `pub`'s local record (what its next commit declares). */
   localStoredBytes(pub: string): number {
     return this.deps.filesOf(pub).reduce((s, f) => s + Math.max(0, Math.floor(f.sizeBytes)), 0);
   }

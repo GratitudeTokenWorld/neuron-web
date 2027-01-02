@@ -112,7 +112,7 @@ export interface CheckpointStatement {
   ubiThrough: number;
   /** milli-UNIT credited by this checkpoint: the account's share for the periods after the previous `ubiThrough`. */
   ubi: bigint;
-  /** Bytes the lock pays for from the day after this checkpoint; at least what is stored, or 0 within the free gigabyte. */
+  /** Bytes the lock pays for from the day after this checkpoint; at least what is stored, or 0 within the free tier. */
   reserved: number;
   /** milli-UNIT the days up to this checkpoint's left of the previous lock. Stated, so a light verifier can check the balance. */
   left: bigint;

@@ -1,17 +1,15 @@
 /**
- * What storing costs, and what follows from it (DECISIONS 2026-12-19 D2, changed 2026-12-27 to 29). Bytes beyond the free gigabyte are paid from the
+ * What storing costs, and what follows from it (DECISIONS 2026-12-19 D2, changed 2026-12-27 to 29). Bytes others keep beyond the free ones are paid from the
  * storer's own chain: every linked block carries `storedBytes`, the total its latest `storage-commit` declared; the fee is locked and
  * drained by checkpoints (escrow.ts, core/storage-lock.ts), so time passing writes no block. Not debt: what runs out is COVERAGE. Past it only
  * the files in the free prefix are kept at full redundancy (`coveredFiles`).
  */
 
-import { FREE_TIER_BYTES, GB_BYTES, MILLI_PER_GB_COPY, COPIES_CHARGED, pricePeriodMs } from './storage-price.js';
+import { FREE_TIER_BYTES, GB_BYTES, MILLI_PER_GB_KEPT, pricePeriodMs } from './storage-price.js';
 import { STORAGE_EPOCH_MS } from './provider-ledger.js';
 
-/**
- * Milli-UNIT per GiB beyond the free tier per period (10 UNIT per GiB per 30 days at production timing): one for each copy.
- */
-export const STORAGE_CHARGE_MILLI_PER_GB_PERIOD = MILLI_PER_GB_COPY * COPIES_CHARGED;
+/** Milli-UNIT per GiB kept beyond the free tier per period (1 UNIT per GiB per 30 days at production timing). */
+export const STORAGE_CHARGE_MILLI_PER_GB_PERIOD = MILLI_PER_GB_KEPT;
 
 /** The charge period of the active timing profile (consensus-visible). */
 export function storageChargePeriodMs(): number {

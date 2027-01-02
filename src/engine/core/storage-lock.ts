@@ -47,7 +47,7 @@ export function lockOn(chain: readonly Block[], day: number): Lock | undefined {
 /** milli-UNIT still in escrow on `day`. */
 export const lockLeft = (l: Lock, day: number): bigint => l.locked - drained(l, day);
 
-/** The instant from which what is stored is no longer paid for; null within the free gigabyte. What was added since the last checkpoint has its days of grace. */
+/** The instant from which what is stored is no longer paid for; null within the free tier. What was added since the last checkpoint has its days of grace. */
 export function coveredUntil({ lock, stored, overSince }: StorageLock): number | null {
   if (stored <= FREE_TIER_BYTES) return null;
   const fee = dayFee(lock.bytes), grace = overSince === undefined ? undefined : overSince + GRACE_DAYS;
@@ -66,7 +66,7 @@ export const REFILL_DAYS = PERIOD_DAYS;
 /** A device that did not write the account's last commit refills only then: two that do it at the same time fork the chain, and that freezes the account. */
 export const OTHERS_REFILL_DAYS = PERIOD_DAYS / 2;
 /** Room reserved beyond what is stored, so that it writes a checkpoint per quarter it grows, not per upload. What is not used comes back at the close. */
-const ROOM = 1.25;
+const ROOM = 1.25, ROOM_STEP = 10 * GB_BYTES;
 
 /**
  * What a checkpoint written now should say, and whether it is worth a block of its own (`due`). Undefined: nothing to pay for and nothing to take back.
@@ -77,7 +77,7 @@ export function lockPlan(s: StorageLock, day: number, spendable: bigint, mine = 
   const left = lockLeft(s.lock, day), funds = left + (spendable > 0n ? spendable : 0n);
   if (s.stored <= FREE_TIER_BYTES) return left > 0n || s.lock.bytes > 0 ? { wish: { reserved: 0, locked: 0n }, due: false } : undefined;
   const short = s.stored > s.lock.bytes;
-  const roomy = Math.ceil((s.stored * ROOM) / GB_BYTES) * GB_BYTES;
+  const roomy = Math.ceil((s.stored * ROOM) / ROOM_STEP) * ROOM_STEP;
   // Keeps what is reserved while it fits and is not far too much; no room when there is not even a period to pay for it.
   let reserved = short || s.lock.bytes > 2 * roomy ? roomy : s.lock.bytes;
   if (funds < BigInt(PERIOD_DAYS) * dayFee(reserved)) reserved = s.stored;

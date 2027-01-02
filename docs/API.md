@@ -359,7 +359,7 @@ Gives an own file to its holders again.
 getStorageSpace(): SpaceNow
 ```
 
-Is there space for new files, as the devices this one knows say? `short`: an account may store a gigabyte, or a tenth of what its person keeps for others; `full`: no new files. `publishFile` then throws NO_PROVIDERS and stores nothing.
+Is there space for new files, as the devices this one knows say? `short`: others may keep 10 GB for an account (1 GB of files in ten copies), or as much as its person keeps for them; `full`: no new files. `publishFile` then throws NO_PROVIDERS and stores nothing.
 
 ### estimatePublish
 
@@ -818,7 +818,7 @@ interface PublishEstimate {
   /** True: publishing it now would throw NO_PROVIDERS, for space is short in the network; `warning` says what helps. */
   refused?: true;
   warning?: string;
-  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
+  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 while others keep no more than 10 GB for the account: 1 GB of files in ten copies, nearly 2 GB in slices. */
   burnedNow: bigint;
   feePer30Days: bigint;
 }

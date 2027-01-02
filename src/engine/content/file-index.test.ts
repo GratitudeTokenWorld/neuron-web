@@ -73,6 +73,13 @@ describe('isWellFormedFileRecord', () => {
     expect(isWellFormedFileRecord({ ...rec(), ...over })).toBe(false);
   });
 
+  it('how it is kept and since when come together, and not on a withdrawal', () => {
+    expect([isWellFormedFileRecord(rec({ slices: true, formAt: 5 })), isWellFormedFileRecord(rec({ slices: false, formAt: 5 }))]).toEqual([true, true]);
+    for (const bad of [{ slices: true }, { formAt: 5 }, { slices: 1, formAt: 5 }, { slices: true, formAt: 0 }, { slices: true, formAt: 1.5 }, { slices: true, formAt: '5' }, { slices: true, formAt: 5, removed: true }]) {
+      expect(isWellFormedFileRecord({ ...rec(), ...bad }), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
   it('rejects an absurdly long CID rather than storing it', () => {
     expect(isWellFormedFileRecord({ ...rec(), cid: 'x'.repeat(300) })).toBe(false);
   });
@@ -323,6 +330,17 @@ describe('withdrawn queries', () => {
 });
 
 describe('foldFileRecords across uploaders', () => {
+  it('how a file is kept is signed: nobody else can say it, or leave it out', async () => {
+    const good = rec({ slices: true, formAt: 2_000 }), { slices: _, formAt: __, ...without } = good;
+    expect((await foldFileRecords([good], verify)).get('cid1')).toMatchObject({ slices: true });
+    for (const r of [without, { ...good, slices: false }, { ...good, formAt: 3_000 }, { ...rec(), slices: true, formAt: 2_000 }]) expect((await foldFileRecords([r as FileRecord], verify)).size).toBe(0);
+  });
+  it('of one announcement the later word on how it is kept counts, and a withdrawal or a newer announcement before any', async () => {
+    const plain = rec(), sliced = rec({ slices: true, formAt: 2_000 }), back = rec({ slices: false, formAt: 3_000 });
+    for (const order of [[plain, sliced, back], [back, sliced, plain]]) expect((await foldFileRecords(order, verify)).get('cid1')).toMatchObject({ slices: false, formAt: 3_000 });
+    expect((await foldFileRecords([rec({ slices: true, formAt: 9_000 }), rec({ removed: true, timestamp: 1_001 })], verify)).size).toBe(0);
+    expect((await foldFileRecords([rec({ slices: true, formAt: 9_000 }), rec({ timestamp: 1_001 })], verify)).get('cid1')!.slices).toBeUndefined();
+  });
   it('another uploader’s withdrawal does not hide the owner’s file', async () => {
     const out = await foldFileRecords([
       rec({ cid: 'victim', timestamp: 1, uploaderPub: 'alice' }),

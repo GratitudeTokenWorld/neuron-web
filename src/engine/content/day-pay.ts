@@ -11,7 +11,7 @@
 
 import { hashHex, utf8ToBytes, type Hex } from '../core/hash.js';
 import { sign, verify } from '../core/keys.js';
-import { closeRow, COLLECT_PERIODS, FAILED_DAYS, PAID_COPIES, PERIOD_DAYS, splitDay, type Row, type Share } from './escrow.js';
+import { closeRow, COLLECT_PERIODS, FAILED_DAYS, PERIOD_DAYS, splitDay, type Row, type Share } from './escrow.js';
 import { parseDayShelf, type DayShelf } from './day-check.js';
 import { STORAGE_EPOCH_MS } from './provider-ledger.js';
 import { shelfRootOf, type ShelfLine } from './shelf-root.js';
@@ -258,10 +258,10 @@ export function addDay(month: Month, statements: readonly DayStatement[], linesO
       if (l) l.push({ holder: h.holder, bytes }); else shares.set(owner, [{ holder: h.holder, bytes }]);
     }
   }
-  const copies = BigInt(PAID_COPIES), splits = [...storers.values()].filter(o => o.fee > 0n).map(o => {
-    const lines = shares.get(o.owner) ?? [], listed = lines.reduce((n, l) => n + BigInt(l.bytes), 0n), over = (listed + copies - 1n) / copies;
-    // More than ten times what is reserved only while the owner has just reserved less: then all of them share.
-    return { o, ...splitDay(o.fee, over > BigInt(o.reserved) ? over : BigInt(o.reserved), lines) };
+  const splits = [...storers.values()].filter(o => o.fee > 0n).map(o => {
+    const lines = shares.get(o.owner) ?? [], listed = lines.reduce((n, l) => n + BigInt(l.bytes), 0n);
+    // More than what is reserved only while the owner has just reserved less: then all of them share.
+    return { o, ...splitDay(o.fee, listed > BigInt(o.reserved) ? listed : BigInt(o.reserved), lines) };
   });
   for (const { o, earned, back } of splits) {
     for (const [holder, n] of earned) {

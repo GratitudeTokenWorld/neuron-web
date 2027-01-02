@@ -33,7 +33,7 @@ export function payOfHidden(s: Shelf, gone: number, ownersCheck: number, days = 
   return Math.min(pay / days, 1 - gone + (gone * paidDays) / days);
 }
 
-/** What is burned in a period, in milli-UNIT a friend, when each pays the others for `gb` past the free gigabyte. */
+/** What is burned in a period, in milli-UNIT a friend, when each pays the others for `gb` kept past what is free. */
 export function burnOfSwap(gb: number): bigint {
   const spent = BigInt(Math.round(gb * STORAGE_CHARGE_MILLI_PER_GB_PERIOD));
   return closeRow(spent, spent, 0n).burned;

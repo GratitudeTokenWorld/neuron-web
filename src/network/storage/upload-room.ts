@@ -6,7 +6,9 @@
  * (ARCHITECTURE.md §13 S86).
  */
 import { REDUNDANCY_TARGET } from '../../engine/content/custody';
+import { SLICES_AIM } from '../../engine/content/slices';
 import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
+import { keptBytes, shareBytes } from './kept';
 
 /** From here on only who gives space may store more. DERIVED in sim/upload-refusal.ts: a tenth of all devices may then leave at once and every file is whole again. */
 export const SHORT_AT = 0.8;
@@ -16,7 +18,7 @@ export const FULL_AT = 0.9;
 /** What a device says of itself; `person`: whose it is, as shown. */
 export interface Offer { person: string; capacityBytes: number; usedBytes: number }
 export interface SpaceNow {
-  /** `open`: anybody may store. `short`: the free gigabyte, or a tenth of what you keep for others. `full`: no new files. `unknown`: no device is known. */
+  /** `open`: anybody may store. `short`: what is free, or as much as you keep for others. `full`: no new files. `unknown`: no device is known. */
   state: 'open' | 'short' | 'full' | 'unknown';
   /** How full the person in the middle is, 0 to 1. */
   middle?: number;
@@ -44,20 +46,21 @@ export function spaceNow(offers: readonly Offer[]): SpaceNow {
 const FULL = 'The network has no room for new files right now. Nothing was stored. Offering space helps; please try again later.';
 
 /**
- * Why a file of `size` bytes may not be stored now, or undefined. `grows`: how much more the owner then stores in all, of `stores` today; one that
- * takes the place of a file as large always may. `keeps`: what the owner's person keeps for others. `may`: what the relays list for it at most while
+ * Why a file of `size` bytes may not be stored now, or undefined. `slices`: it would be kept in slices. All else in bytes others keep (kept.ts). `grows`: how much more they then keep for the owner, of
+ * `stores` today; one that takes the place of a file as large always may. `keeps`: what the owner's person keeps for others. `may`: what the relays list for it at most while
  * they take no more (relay/day-pay.ts): past that a file would be an unpaid spare.
  */
-export function whyNoRoom(offers: readonly Offer[], size: number, { grows = size, stores, keeps, may }: { grows?: number; stores: number; keeps: number; may?: number }): string | undefined {
+export function whyNoRoom(offers: readonly Offer[], size: number,
+  { slices = false, grows = keptBytes(size, slices), stores, keeps, may }: { slices?: boolean; grows?: number; stores: number; keeps: number; may?: number }): string | undefined {
   const { state, people } = spaceNow(offers);
   if (grows <= 0) return undefined;
   if (may !== undefined && stores + grows > Math.max(FREE_TIER_BYTES, may)) return FULL;
   if (state === 'unknown') return undefined;   // nobody known yet: it waits on this device, as ever
   if (state === 'full') return FULL;
-  if (state === 'short' && stores + grows > Math.max(FREE_TIER_BYTES, keeps / REDUNDANCY_TARGET)) {
-    return 'Storage space is short right now, so nothing was stored. You can store 1 GB, or a tenth of what you keep for others: offer space to store more.';
+  if (state === 'short' && stores + grows > Math.max(FREE_TIER_BYTES, keeps)) {
+    return 'Storage space is short right now, so nothing was stored. Others can keep 10 GB for you (about 1 GB of files), or as much as you keep for them: offer space to store more.';
   }
   // Where fewer than twenty people offer space, ten with room cannot be asked for.
-  const fits = peopleOf(offers).filter(p => p.roomiest >= size).length;
-  return fits >= Math.min(REDUNDANCY_TARGET, Math.ceil(people / 2)) ? undefined : 'Too few devices have room for a file of this size right now. Nothing was stored.';
+  const each = shareBytes(size, slices), fits = peopleOf(offers).filter(p => p.roomiest >= each).length;
+  return fits >= Math.min(slices ? SLICES_AIM : REDUNDANCY_TARGET, Math.ceil(people / 2)) ? undefined : 'Too few devices have room for a file of this size right now. Nothing was stored.';
 }

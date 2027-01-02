@@ -8,7 +8,8 @@ import type { KeyPair } from '../../core/crypto';
 import type { Libp2pNetwork, FileIndexRecord } from '../libp2p-network';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 // One builder for signer and verifier (SCREENING.md §3).
-import { fileAnnouncePayload, isWellFormedFileRecord, payloadFor } from '../../engine/content/file-index';
+import { fileAnnouncePayload, isNewer, isWellFormedFileRecord, payloadFor } from '../../engine/content/file-index';
+import { keptBytes } from './kept';
 
 export type ArchiveProbe = (cid: string, uploaderPub: string) => Promise<{ present: boolean; removed: boolean }>;
 
@@ -25,6 +26,8 @@ function announced(rec: FileIndexRecord): Omit<FileIndexRecord, 'public'> {
   const { public: _local, ...wire } = rec;
   return wire;
 }
+
+const formOf = (r: FileIndexRecord): Pick<FileIndexRecord, 'slices' | 'formAt'> => (r.slices === undefined ? {} : { slices: r.slices, formAt: r.formAt });
 
 export class OwnFiles {
   readonly index: Map<string, FileIndexRecord> = new Map();
@@ -91,8 +94,9 @@ export class OwnFiles {
     // A valid signature never expires, and a copy re-published from another
     // peer is not deduplicated: only a record newer than what this index last
     // took for the CID — announcement or withdrawal — may change it.
-    const newest = Math.max(this.index.get(a.cid)?.timestamp ?? -Infinity, this.withdrawn.get(a.cid) ?? -Infinity);
-    if (a.timestamp === newest) return false;     // the record this index already took — every sync sees it
+    const known = this.index.get(a.cid), newest = Math.max(known?.timestamp ?? -Infinity, this.withdrawn.get(a.cid) ?? -Infinity);
+    const sameFile = a.timestamp === newest;
+    if (sameFile && !(known?.timestamp === newest && !a.removed && isNewer(a, known))) return false;     // the record this index already took — every sync sees it
     if (a.timestamp < newest) {
       console.log(`[StorageManager] Ignored a file ${a.removed ? 'withdrawal' : 'announcement'} for ${a.cid.slice(0, 16)}… `
         + `signed at ${a.timestamp}, not after this account's record at ${newest} — a replay, or superseded`);
@@ -102,9 +106,9 @@ export class OwnFiles {
       this.index.delete(a.cid);
       void this.noteWithdrawn(a.cid, a.uploaderPub, a.timestamp);
     } else {
-      const record: FileIndexRecord = { cid: a.cid, sizeBytes: a.sizeBytes, mimeType: a.mimeType, timestamp: a.timestamp, uploaderPub: a.uploaderPub };
+      const record: FileIndexRecord = { cid: a.cid, sizeBytes: a.sizeBytes, mimeType: a.mimeType, timestamp: a.timestamp, uploaderPub: a.uploaderPub, ...formOf(a) };
       // The same CID is the same bytes, so what this device knows of its visibility still holds.
-      if (this.index.get(a.cid)?.public) record.public = true;
+      if (known?.public) record.public = true;
       this.withdrawn.delete(record.cid);
       this.index.set(record.cid, record);
       this.deps.net.saveFileIndexRecord(record);
@@ -164,12 +168,13 @@ export class OwnFiles {
 
   /**
    * One account's published files with their publish time — its priority
-   * order (oldest first holds the free gigabyte) and its storage commitment (D2).
+   * order (oldest first holds the free space) and its storage commitment (D2).
+   * `sizeBytes` is what others keep of it (kept.ts), not how large the file is.
    */
   filesOf(pub: string): Array<{ cid: string; sizeBytes: number; timestamp: number }> {
     const out: Array<{ cid: string; sizeBytes: number; timestamp: number }> = [];
     for (const rec of this.index.values()) {
-      if (rec.uploaderPub === pub) out.push({ cid: rec.cid, sizeBytes: rec.sizeBytes ?? 0, timestamp: rec.timestamp });
+      if (rec.uploaderPub === pub) out.push({ cid: rec.cid, sizeBytes: keptBytes(rec.sizeBytes ?? 0, !!rec.slices), timestamp: rec.timestamp });
     }
     return out;
   }
@@ -194,14 +199,29 @@ export class OwnFiles {
     }
   }
 
+  /**
+   * Others keep this file another way than its record says: said again, at its old place in the order. True if that was news.
+   * Only the device that gives it out calls this; the others adopt it.
+   */
+  async keptIn(cid: string, uploaderPub: string, slices: boolean, keys: KeyPair): Promise<boolean> {
+    const had = this.index.get(cid);
+    if (!had || had.uploaderPub !== uploaderPub || !!had.slices === slices) return false;
+    const record: FileIndexRecord = { ...had, slices, formAt: Math.max(Date.now(), (had.formAt ?? 0) + 1) };
+    this.index.set(cid, record);
+    await this.deps.net.saveFileIndexRecord(record);
+    this.deps.net.publishFileAnnouncement({ ...announced(record), signature: signStorageMsg(fileAnnouncePayload(record), keys) });
+    this.deps.emit('file:index-updated');
+    return true;
+  }
+
   /** `isPublic`: stored unencrypted. Private files are announced too, but never get a holder list. */
   async announce(
-    cid: string, sizeBytes: number, mimeType: string | undefined, uploaderPub: string, keys: KeyPair, isPublic = false,
+    cid: string, sizeBytes: number, mimeType: string | undefined, uploaderPub: string, keys: KeyPair, isPublic = false, slices = false,
   ): Promise<void> {
     const { net } = this.deps;
-    const timestamp = Date.now();
-    const signature = signStorageMsg(fileAnnouncePayload({ cid, sizeBytes, uploaderPub, timestamp }), keys);
-    const record: FileIndexRecord = { cid, sizeBytes, mimeType, timestamp, uploaderPub, ...(isPublic && { public: true as const }) };
+    const timestamp = Date.now(), form = slices ? { slices, formAt: timestamp } : {};
+    const signature = signStorageMsg(fileAnnouncePayload({ cid, sizeBytes, uploaderPub, timestamp, ...form }), keys);
+    const record: FileIndexRecord = { cid, sizeBytes, mimeType, timestamp, uploaderPub, ...form, ...(isPublic && { public: true as const }) };
     this.withdrawn.delete(cid);
     this.index.set(cid, record);
     await net.saveFileIndexRecord(record);

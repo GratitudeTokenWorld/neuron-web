@@ -41,6 +41,9 @@ export interface FileIndexRecord {
   removed?: boolean;
   /** Stored unencrypted, so its holders may be listed (D32 (a)). Local only, never announced; absent = not public. */
   public?: true;
+  /** engine/content/file-index.ts → FileRecord. */
+  slices?: boolean;
+  formAt?: number;
 }
 
 export type EngineBlockMeta = { seenAt?: number; claimShown?: boolean };

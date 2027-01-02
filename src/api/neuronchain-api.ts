@@ -329,7 +329,7 @@ export class NeuronChainAPI {
   /** Gives an own file to its holders again. */
   redistributeFile(cid: string, owner?: string): Promise<{ sentTo: number; warning?: string }> { return this.files.redistribute(cid, owner); }
   /**
-   * Is there space for new files, as the devices this one knows say? `short`: an account may store a gigabyte, or a tenth of what its person keeps for others;
+   * Is there space for new files, as the devices this one knows say? `short`: others may keep 10 GB for an account (1 GB of files in ten copies), or as much as its person keeps for them;
    * `full`: no new files. {@link publishFile} then throws NO_PROVIDERS and stores nothing.
    */
   getStorageSpace(): SpaceNow { return this.node.storage.spaceNow(); }

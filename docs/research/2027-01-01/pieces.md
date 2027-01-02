@@ -343,9 +343,15 @@ Tested between 56 whole devices and two relays' own code
 | 5 | Placing and counting by number; the numbers in the signed list of holders | no |
 | 6 | The hourly word, for the owner and for holders watching each other | no |
 | 7 | Making lost slices: the owner's device, and the first stand-in for the others | no |
-| 8 | The price: bytes really kept in place of ten times the file; the free gigabyte as 10 GB kept | **yes** |
+| 8 | The price: bytes really kept in place of ten times the file; the free gigabyte as 10 GB kept. Built on the branch `price-by-kept` | **yes** |
 | 9 | Old files change over, and back when there are too few people | no |
 
-Until step 8 the switch stays off, for a file in slices would be charged as ten copies.
+Until step 8 is live the switch stays off, for a file in slices would be charged as ten copies.
+
+**8, the price** (2027-01-02, branch `price-by-kept`). `storedBytes` on the chain is now what others keep, ten times the file in copies and 5.03 times in slices, at 1 UNIT for a GB and month with ten free. So every rule that said "ten times" says "no more than", and for
+copies every amount stays what it was to the milli: all tests of the fee pass with their old amounts once the sizes in them are ten times as large. Each file's record says in which way it is kept, signed by the owner (`slices`, `formAt`); the
+bytes follow from its size alone (`network/storage/kept.ts`), so no number of anybody's choice is signed. A commit is written when that makes the sum larger than the chain says, and none when it makes it smaller.
+
+What that costs: after files went over to slices the storer's lock still drains for ten copies until its next commit, and half of it comes back at the close of each period. Who locks the last of its UNIT for storage runs out sooner by that much (DERIVED). Going back to copies, for want of people, states twice as much and so burns three days of the difference.
 
 **What step 1 gives away.** A relay says of a device whether it was on for 60 % of the last week, and no more than that. Who asks for its address learns today whether it is there now.

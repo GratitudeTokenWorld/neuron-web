@@ -520,7 +520,7 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 | D9 | `checkAvailability` is a "fast local probe" | It first asks the relays for a source when the file is not here, for up to 5 s | "Says whether the file is on this device. May take some seconds, because it asks the relays for sources first" |
 | D10 | "Start Node: Node tab → Start Node" | There is no such button. The node starts with the page | "The node starts by itself when the page opens" |
 | D11 | "Update PIN / Face → Update Face" | The button is "Re-enroll Face" | Use the button's name |
-| D12 | "Both networks … have zero fees" | Storing beyond the free gigabyte costs a fee | "Payments are free; storage beyond the first gigabyte is not" |
+| D12 | "Both networks … have zero fees" | Storing beyond the free gigabyte costs a fee | "Payments are free; storage is free only up to 10 GB kept for you" |
 | D13 | Usernames may contain a dot | `validateUsername` accepts it, but the sub-account rules forbid it (`isValidRootName`): such an account cannot add a device | "a–z and 0–9". The code needs the fix too, see below |
 | D14 | "All GossipSub topics" start with `neuronchain/v1/`, so a fork cannot affect this network | The connection-signal topic is `neuronchain/<net>/ws/<peerId>`, without the version ([`hubs.ts`](../src/network/smoke/hubs.ts)) | "All topics for blocks and records …" |
 
