@@ -60,8 +60,8 @@ import { checkpointPolicyFrom, cosign, encodeStatement } from '../engine/core/ch
 import { testIdentityPolicy, TEST_ATTESTERS } from '../engine/core/test-identity';
 
 // Valid peer IDs (the production relays'), on addresses nothing listens at.
-const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWLoXkh2mhAUqqvs4WUQZR1YAsGnXSUbvqFYhFBA1cBrLR';
-const B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWKDVLaCfdw5m348MDP7hDkAikuHmRDFALjNuQgn4rbg18';
+const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWEzfPFtKNYrp9VegJmyPxJGUMzZqc3XyFsku6bxJzEh9Z';
+const B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWRS8DmWeEKPysuyKWgv85Yagipc3GxzbpjQCRGMqxH83K';
 
 interface FakeRelay {
   base: string; peerId: string; up: boolean; generation: number; blocks: Map<string, Block>;

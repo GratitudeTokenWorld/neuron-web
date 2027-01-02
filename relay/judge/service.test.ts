@@ -391,7 +391,7 @@ describe('the dev synthetic route', () => {
     const k = generateKeyPair();
     expect(devRouteAllowed({ devSynthetic: false, attester: k })).toBe(false);
     expect(devRouteAllowed({ devSynthetic: true, attester: k })).toBe(true);
-    expect(devRouteAllowed({ devSynthetic: true, attester: { pub: '0246610d6dcf44fb8b51a8d81dc7c41bfe45e85c2b86d8abcf450c370142f6ed9d', priv: '' } })).toBe(false);
+    expect(devRouteAllowed({ devSynthetic: true, attester: { pub: '02800c6265f9285a91a3840a0bb57ca0dbd6b944b65463ab5279dad3e2a9f4619d', priv: '' } })).toBe(false);
   });
 
   it('is a 404 on a relay without it', async () => {

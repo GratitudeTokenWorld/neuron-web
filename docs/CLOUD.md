@@ -3,7 +3,7 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2027-01-02, 12:10): no relay runs.** The last three were at generation 14 ([Relay boxes](#relay-boxes)); the next start at 15.
+**State (2027-01-02, 13:20): three relays run**, generation 15 ([Relay boxes](#relay-boxes)).
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
 (read-only `list`/`show` are fine). Creating these boxes and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01). They are deleted once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01).
 
@@ -87,9 +87,11 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**None since 2027-01-02, 12:10.** The three of that morning were deleted by the two-hour rule. They held only the probes' own records (no face), and nothing was copied. The app's baked addresses are theirs until the next rebuild.
+**Three since 2027-01-02, 13:20, generation 15**, rebuilt by the checklist below (table below). New on them: an owner that lets those who are still taking a file in keep their place, and slices that are made again without the storer's copy.
 
-**What those ran,** from 10:10, generation 14, rebuilt by the checklist below (table below). They bring the price by what others really keep, large files in slices, the free-space rule and refusing a file (DECISIONS 2027-01-02). Relay program and app at `3b2a8e4`. Verified the same morning: `g1-resolve-smoke` and `backfill-smoke` passed, served files compared, all three judge, STUN and TURN answer, no restarts but our own. **Not run:** opening an account with one of the three down; slices between real browsers (they start at 80 steady people).
+**Before that there were none since 2027-01-02, 12:10.** The three of that morning were deleted by the two-hour rule. They held only the probes' own records (no face), and nothing was copied.
+
+**What those ran,** from 10:10, generation 14, rebuilt by the checklist below. They bring the price by what others really keep, large files in slices, the free-space rule and refusing a file (DECISIONS 2027-01-02). Relay program and app at `3b2a8e4`. Verified the same morning: `g1-resolve-smoke` and `backfill-smoke` passed, served files compared, all three judge, STUN and TURN answer, no restarts but our own. **Not run:** opening an account with one of the three down; slices between real browsers (they start at 80 steady people).
 
 **Before that there were none since 2027-01-01, 19:42.** The three of that day at 16:25 (generation 13) were deleted by the two-hour rule. They held only the probes' own records (no face, no name, no recovery share), and nothing was copied.
 
@@ -119,9 +121,9 @@ fresh identities and new IPs. Earlier boxes' addresses are in HISTORY.md → §1
 
 | Box | IPv4 | IPv6 | TLS hostname | peerId |
 |---|---|---|---|---|
-| `neuron-relay-1` | 185.104.183.235 | 2a06:1fc0:0:1::7c8 | `185-104-183-235.nip.io` | `12D3KooWLoXkh2mhAUqqvs4WUQZR1YAsGnXSUbvqFYhFBA1cBrLR` |
-| `neuron-relay-2` | 185.104.183.48 | 2a06:1fc0:0:1::59a | `185-104-183-48.nip.io` | `12D3KooWKDVLaCfdw5m348MDP7hDkAikuHmRDFALjNuQgn4rbg18` |
-| `neuron-relay-3` | 185.104.181.19 | 2a06:1fc0:0:1::7ba | `185-104-181-19.nip.io` | `12D3KooWCt27jbQe4rMaDqwP7a8NdiZNerh9txF8KWwUEp5EePVD` |
+| `neuron-relay-1` | 185.104.183.48 | 2a06:1fc0:0:1::6de | `185-104-183-48.nip.io` | `12D3KooWEzfPFtKNYrp9VegJmyPxJGUMzZqc3XyFsku6bxJzEh9Z` |
+| `neuron-relay-2` | 185.104.183.235 | 2a06:1fc0:0:1::205 | `185-104-183-235.nip.io` | `12D3KooWRS8DmWeEKPysuyKWgv85Yagipc3GxzbpjQCRGMqxH83K` |
+| `neuron-relay-3` | 185.104.181.42 | 2a06:1fc0:0:1::811 | `185-104-181-42.nip.io` | `12D3KooWKkBQZpjpP3wMd8TX7Kh5vC5JNBLZLpX6bwRQQVoTDTqg` |
 
 **TLS (since 2026-12-19).** Each box runs Caddy on 443 for its hostname:
 `https://<host>/…` → the HTTP API (9092, including the `/smoke-hub`
@@ -466,9 +468,9 @@ baked values for a dev stack without any edit (`E2E_RELAYS` for the specs).
 ### Baked attester keys
 
 Since D0 (2026-12-19) consensus trusts only the attester keys baked into
-`src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.183.235`)
-`0246610d…`, relay-2 (`185.104.183.48`) `02b253fd…`, relay-3 (`185.104.181.19`)
-`028b934c…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
+`src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.183.48`)
+`02800c62…`, relay-2 (`185.104.183.235`) `02bd0843…`, relay-3 (`185.104.181.42`)
+`028b73b5…`. Adding a relay to the set needs a new build but no wipe: what the smaller set signed stays valid. Each relay's key lives in
 `.relay-data/.relay-attester-key.json` and survives wipes, so a redeploy keeps
 it; a **rebuilt** box gets a new key. After a rebuild: read the new key from
 `curl https://<a-b-c-d>.nip.io/relay-info` (`attesterPub`) or the relay's startup log
