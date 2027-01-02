@@ -3437,12 +3437,11 @@ Not security findings, recorded so they are not lost:
   signature again (about 4 ms each there), and the cosigner's replay. The send outcomes, one entry per send,
   are written as changes too (`relay/send-outcomes.ts`); accounts and files are still rewritten whole. The next ceilings are in the hundreds
   of thousands of blocks (SUPERNODE.md → per-shard LSM store).
-- **Block validation is `O(segment)`**: the reference accumulator recomputes from
-  every hash since the chain's latest permanent checkpoint per block (64 ms at 16k
-  blocks, MEASURED), and the relay's `/head-proof` rebuilds it per request. Since
-  the tree restarts at each permanent checkpoint (§4.6) that is at most about a
-  year of the account's blocks, not its whole history; an MMR would make it
-  `O(log n)`.
+- **A proof still walks the payer's archived chain** (`relay/block-queries.ts`): it reads
+  the rows in order and compares their hashes with the tree it kept (`SegmentTrees`, 50,000
+  blocks in all). The hashing went on 2027-01-02: a block is checked in `O(log n)`
+  (`core/accumulator.ts → LogTree`; 64 ms at 16k blocks before, MEASURED), and only a tree not
+  asked about lately is made again. `/head-proof` and `/token` answer an address 300 times a minute (ASSUMED).
 - `/smoke-hub` + `RelayHub` (the libp2p-less fallback) has no caller; anyone may
   subscribe to `neuronchain/<net>/ws/<peerId>` and read offers (SDP/ICE, i.e. IP
   addresses) — fixing that means encrypting signalling to the target's key.

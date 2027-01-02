@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { AccountAccumulator, MerkleTree, segmentPath, segmentStarts, verifyInclusion, type ChainLeaf } from './accumulator.js';
+import { AccountAccumulator, LogTree, MerkleTree, merkleProof, merkleRoot, segmentPath, segmentStarts, verifyInclusion, type ChainLeaf } from './accumulator.js';
 import { hash, bytesToHex } from './hash.js';
 
 function leaf(i: number): Uint8Array {
@@ -59,6 +59,29 @@ describe('MerkleTree', () => {
     const proof = acc.proofHex(3);
     const wrongRoot = '00'.repeat(32);
     expect(verifyInclusion(wrongRoot, leaf(3), 3, 8, proof)).toBe(false);
+  });
+});
+
+describe('LogTree — the tree that runs, held to the reference', () => {
+  it('has the same root, next root and paths at every size', () => {
+    const t = new LogTree(), all: Uint8Array[] = [];
+    for (let n = 0; n <= 300; n++) {
+      expect(bytesToHex(t.root())).toBe(bytesToHex(merkleRoot(all)));
+      if (n > 0 && (n < 40 || n % 37 === 0)) for (let i = 0; i < n; i++) expect(t.prove(i).map(bytesToHex)).toEqual(merkleProof(all, i).map(bytesToHex));
+      const next = leaf(n), before = bytesToHex(t.rootAfter(next));
+      expect(t.size).toBe(n);   // asking changes nothing
+      t.append(next); all.push(next);
+      expect(before).toBe(bytesToHex(merkleRoot(all)));
+    }
+  });
+
+  it('checks a block on a long segment without walking it', () => {
+    const acc = new AccountAccumulator();
+    for (let i = 0; i < 16_384; i++) acc.append({ hash: bytesToHex(leaf(i)), type: 'send', timestamp: 0 });
+    const t0 = performance.now();
+    for (let i = 0; i < 300; i++) acc.rootWith({ hash: bytesToHex(leaf(20_000 + i)), type: 'send', timestamp: 0 });
+    // All hashes again each time: 300 × tens of ms (chain-retention.test.ts, H-R4).
+    expect(performance.now() - t0).toBeLessThan(2_000);
   });
 });
 

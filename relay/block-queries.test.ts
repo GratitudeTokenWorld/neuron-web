@@ -3,12 +3,13 @@ import { describe, it, expect } from 'vitest';
 import { createBlock, decodeBlock, encodeBlock } from '../src/engine/core/block.js';
 import type { Block } from '../src/engine/core/block.js';
 import { BlockCodecError, bytesToBase64 } from '../src/engine/core/block-codec.js';
-import { AccountAccumulator, MerkleTree } from '../src/engine/core/accumulator.js';
+import { AccountAccumulator, MerkleTree, segmentPath } from '../src/engine/core/accumulator.js';
+import { hashHex, utf8ToBytes } from '../src/engine/core/hash.js';
 import { selectDiscoveryBlocks } from '../src/engine/content/provider-discovery.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import {
-  buildEarlierAnswer, buildHeadProof, buildStartAnswer, buildTokenProof, deltaRows, findPendingSends, isContiguous, selectProviderBlocks, wholeThrough,
+  SegmentTrees, buildEarlierAnswer, buildHeadProof, buildStartAnswer, buildTokenProof, deltaRows, findPendingSends, isContiguous, selectProviderBlocks, wholeThrough,
 } from './block-queries.js';
 import { TestChain, b64Of } from './test-chains.js';
 import { generateKeyPair } from '../src/engine/core/keys.js';
@@ -417,6 +418,46 @@ describe('/checkpoint-start and /checkpoint-earlier, as the client reads them', 
     expect(buildStartAnswer(engineBlockStore, 'testnet', pub(alice), policy)).toBeNull();
     expect(buildEarlierAnswer(engineBlockStore, 'testnet', alice.blocks[0]!.hash, policy.periodMs)).toBeNull();
     clearEngineBlocks();
+  });
+});
+
+// ── Trees of long segments are kept (SCREENING §1: what bounds them) ─────────
+
+describe('the trees of long segments', () => {
+  const chainOf = (name: string, n: number) => Array.from({ length: n }, (_, i) => ({ hash: hashHex(utf8ToBytes(`${name} ${i}`)) }));
+  const fresh = (chain: { hash: string }[], from: number, to: number) => { const t = new MerkleTree(); for (const b of chain.slice(from, to)) t.add(b.hash); return t; };
+
+  it('a kept tree answers as a fresh one: again, for a longer chain, and for one that now shows another block', () => {
+    const trees = new SegmentTrees(), a = chainOf('a', 900);
+    const same = (chain: { hash: string }[], from = 0) => {
+      const kept = trees.over(chain, from, chain.length), want = fresh(chain, from, chain.length);
+      expect([kept.size, kept.rootHex(), kept.proofHex(3)]).toEqual([want.size, want.rootHex(), want.proofHex(3)]);
+      return kept;
+    };
+    const first = same(a.slice(0, 700));
+    expect(same(a.slice(0, 700))).toBe(first);
+    expect(same(a)).toBe(first);                        // grown by what is new
+    const other = [...a]; other[400] = chainOf('b', 1)[0]!;
+    expect(same(other)).not.toBe(first);                // one signed block of two at a height
+    same(other.slice(0, 600));                          // and a shorter one
+    same(a, 100);                                       // a later segment of the same chain
+    expect(segmentPath(a, [0], 5, trees.over)).toEqual(segmentPath(a, [0], 5));
+  });
+
+  it('keeps no more blocks than its limit, drops the longest unused, and leaves short segments out', () => {
+    const trees = new SegmentTrees(2_000), [a, b, c] = ['a', 'b', 'c'].map(n => chainOf(n, 900)) as [{ hash: string }[], { hash: string }[], { hash: string }[]];
+    trees.over(a, 0, 100);
+    expect(trees.size).toEqual({ segments: 0, blocks: 0 });
+    const ta = trees.over(a, 0, 900), tb = trees.over(b, 0, 900);
+    expect(trees.over(a, 0, 900)).toBe(ta);
+    trees.over(c, 0, 900);
+    expect(trees.size).toEqual({ segments: 2, blocks: 1_800 });
+    expect(trees.over(a, 0, 900)).toBe(ta);
+    expect(trees.over(b, 0, 900)).not.toBe(tb);
+    trees.over(chainOf('d', 2_001), 0, 2_001);          // longer than the limit alone: answered, not kept
+    expect(trees.size.blocks).toBeLessThanOrEqual(2_000);
+    for (let i = 0; i < 20; i++) trees.over(chainOf(`e${i}`, 600), 0, 600);
+    expect(trees.size).toEqual({ segments: 3, blocks: 1_800 });
   });
 });
 

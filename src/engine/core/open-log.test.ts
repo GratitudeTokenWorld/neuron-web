@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { merkleProof, merkleRoot } from './accumulator.js';
+import { LogTree, merkleProof, merkleRoot } from './accumulator.js';
 import { createAttestation, PERSONHOOD_JUDGED, PERSONHOOD_JUDGED_VERSION, PERSONHOOD_SPOTCHECK, PERSONHOOD_SPOTCHECK_VERSION } from './attestation.js';
 import type { BlockContent } from './block.js';
 import { bytesToHex, hash, utf8ToBytes } from './hash.js';
 import { generateKeyPair } from './keys.js';
-import { countFromHeads, headValid, inLog, judgeOf, LogTree, signHead } from './open-log.js';
+import { countFromHeads, headValid, inLog, judgeOf, signHead } from './open-log.js';
 import { testIdentityPolicy } from './test-identity.js';
 
 const leaf = (i: number) => hash(utf8ToBytes(`open-${i}`));

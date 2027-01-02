@@ -16,7 +16,7 @@ import { presencePayload, PRESENCE_MAX_SKEW_MS, type PresenceBeacon } from '../s
 import {
   acceptPresence, clearPresence, lookupPresence, sweepPresence, DISCOVERY_LISTED_MS, PRESENCE_TTL_MS,
 } from './presence.js';
-import { IP_LOG_SWEEP_MS } from './rate-limit.js';
+import { IP_LOG_SWEEP_MS, PROOF_IP_MAX, ipProofLog, sweepIpLogs } from './rate-limit.js';
 import { archiveFileRecord, clearFiles } from './files.js';
 import { acceptHolderList, clearHolderLists } from './holder-lists.js';
 import { holderListPayload, parseHolderList, MAX_LISTS_PER_ANSWER } from '../src/engine/content/holder-list.js';
@@ -35,6 +35,28 @@ function get(handler: (req: IncomingMessage, res: ServerResponse) => void, url: 
   handler({ url } as IncomingMessage, res);
   return { status, body: JSON.parse(body) as Record<string, unknown> };
 }
+
+describe('proofs are limited by address', () => {
+  it('counts both questions together, answers others, and forgets after a minute', () => {
+    vi.useFakeTimers();
+    try {
+      const from = (handler: typeof handleToken, url: string, remoteAddress: string) => {
+        let status = 0;
+        const res = { writeHead(s: number) { status = s; return res; }, end() {} } as unknown as ServerResponse;
+        handler({ url, headers: {}, socket: { remoteAddress } } as unknown as IncomingMessage, res);
+        return status;
+      };
+      const token = '/token?network=testnet&id=x', proof = '/head-proof?network=testnet&pub=x&send=x';
+      for (let i = 0; i < PROOF_IP_MAX; i++) expect(from(i % 2 ? handleToken : handleHeadProof, i % 2 ? token : proof, '203.0.113.7')).toBe(404);
+      expect([from(handleToken, token, '203.0.113.7'), from(handleHeadProof, proof, '203.0.113.7')]).toEqual([429, 429]);
+      expect(from(handleHeadProof, proof, '203.0.113.8')).toBe(404);
+      vi.advanceTimersByTime(61_000);
+      sweepIpLogs();
+      expect(ipProofLog.size).toBe(0);
+      expect(from(handleToken, token, '203.0.113.7')).toBe(404);
+    } finally { vi.useRealTimers(); ipProofLog.clear(); }
+  });
+});
 
 const ITERATORS = ['values', 'keys', 'entries', 'forEach', Symbol.iterator] as const;
 /** Make every way of walking `store` throw, so a per-request scan cannot pass unnoticed. */

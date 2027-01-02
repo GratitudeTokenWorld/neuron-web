@@ -11,8 +11,8 @@ import { checkpointPeriodMs, isPermanentCheckpoint } from './period.js';
  * blocks before the segment, and a node may start a chain at a permanent
  * checkpoint (ARCHITECTURE §4.6, prerequisite 1). RFC 6962 construction (0x00
  * leaf / 0x01 node prefixes stop second-preimage attacks).
- * Reference implementation: recomputes from all leaves (O(n) append and proof);
- * an MMR / CT history tree can replace it behind the same interface.
+ * `merkleRoot` and `merkleProof` are the reference, over all leaves; what runs
+ * is `LogTree`, which the tests hold to the same bytes.
  */
 
 const LEAF_PREFIX = Uint8Array.of(0x00);
@@ -29,7 +29,7 @@ function nodeHash(left: Uint8Array, right: Uint8Array): Uint8Array {
 /** Largest power of two strictly less than n (n > 1). */
 function splitPoint(n: number): number {
   let k = 1;
-  while (k << 1 < n) k <<= 1;
+  while (k * 2 < n) k *= 2;
   return k;
 }
 
@@ -98,25 +98,74 @@ function toBytes(leaf: Uint8Array | Hex): Uint8Array {
   return typeof leaf === 'string' ? hexToBytes(leaf) : leaf;
 }
 
+/** The same tree with its whole subtrees kept: appending and the root take log n steps, and the root of any earlier size can be made again. */
+export class LogTree {
+  /** `levels[h][i]`: the root over the leaves from i·2^h on, whole subtrees only. Twice the leaves in all. */
+  readonly #levels: Uint8Array[][] = [[]];
+
+  get size(): number { return this.#levels[0]!.length; }
+
+  append(leaf: Uint8Array): number {
+    const at = this.size;
+    this.#levels[0]!.push(leafHash(leaf));
+    for (let h = 0; this.#levels[h]!.length % 2 === 0; h++) {
+      const l = this.#levels[h]!;
+      (this.#levels[h + 1] ??= []).push(nodeHash(l[l.length - 2]!, l[l.length - 1]!));
+    }
+    return at;
+  }
+
+  root(size = this.size): Uint8Array {
+    if (!Number.isSafeInteger(size) || size < 0 || size > this.size) throw new RangeError(`size ${size} of ${this.size}`);
+    return size === 0 ? merkleRoot([]) : this.#over(0, size);
+  }
+
+  /** The root there would be with `leaf` appended: the whole subtrees joined to it from the smallest up. */
+  rootAfter(leaf: Uint8Array): Uint8Array {
+    let r = leafHash(leaf);
+    for (let h = 0, n = this.size; n > 0; h++, n = Math.floor(n / 2)) if (n % 2 === 1) r = nodeHash(this.#levels[h]![n - 1]!, r);
+    return r;
+  }
+
+  /** The audit path of leaf `index` in the log as it was at `size`. */
+  prove(index: number, size = this.size): Uint8Array[] {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= size || size > this.size) throw new RangeError(`leaf ${index} of ${size}`);
+    const path: Uint8Array[] = [];
+    for (let from = 0, n = size; n > 1;) {
+      const k = splitPoint(n);
+      if (index < from + k) { path.push(this.#over(from + k, n - k)); n = k; } else { path.push(this.#over(from, k)); from += k; n -= k; }
+    }
+    return path.reverse();
+  }
+
+  /** Over `n` leaves from `from` on, which is a multiple of the largest power of two in n. */
+  #over(from: number, n: number): Uint8Array {
+    const h = Math.log2(n);
+    if (Number.isInteger(h)) return this.#levels[h]![from / n]!;
+    const k = splitPoint(n);
+    return nodeHash(this.#over(from, k), this.#over(from + k, n - k));
+  }
+}
+
 /** A plain append-only RFC-6962 tree (a checkpoint's token list; the segment tree below). */
 export class MerkleTree {
-  protected leaves: Uint8Array[] = [];
+  protected tree = new LogTree();
 
   get size(): number {
-    return this.leaves.length;
+    return this.tree.size;
   }
 
   add(leaf: Uint8Array | Hex): void {
-    this.leaves.push(toBytes(leaf));
+    this.tree.append(toBytes(leaf));
   }
 
   rootHex(): Hex {
-    return bytesToHex(merkleRoot(this.leaves));
+    return bytesToHex(this.tree.root());
   }
 
   /** Audit path of the leaf at `position` in this tree. */
   proofHex(position: number): Hex[] {
-    return merkleProof(this.leaves, position).map(bytesToHex);
+    return this.tree.prove(position).map(bytesToHex);
   }
 }
 
@@ -157,13 +206,13 @@ export class AccountAccumulator extends MerkleTree {
 
   /** The root `b` must carry as the chain's next block, without mutating — checked before committing it. */
   rootWith(b: ChainLeaf): Hex {
-    return bytesToHex(merkleRoot(this.#restarts(b) ? [toBytes(b.hash)] : [...this.leaves, toBytes(b.hash)]));
+    return bytesToHex(this.#restarts(b) ? leafHash(toBytes(b.hash)) : this.tree.rootAfter(toBytes(b.hash)));
   }
 
   append(b: ChainLeaf): void {
     if (this.#restarts(b)) {
-      this.#start += this.leaves.length;
-      this.leaves = [];
+      this.#start += this.tree.size;
+      this.tree = new LogTree();
       this.#last = { timestamp: b.timestamp };
     }
     this.#openTs ??= b.timestamp;
@@ -186,13 +235,20 @@ export function segmentStarts(chain: readonly ChainLeaf[], periodMs = checkpoint
 /** Where a block is committed: the audit path in its segment, and the checkpoint that closed it (absent: the head's own segment). */
 export interface SegmentPath { start: number; proof: Hex[]; closedAt?: number }
 
+/** The tree over `chain[from..to)`. */
+export type TreeOver = (chain: readonly { hash: Hex }[], from: number, to: number) => MerkleTree;
+const freshTree: TreeOver = (chain, from, to) => {
+  const tree = new MerkleTree();
+  for (let i = from; i < to; i++) tree.add(chain[i]!.hash);
+  return tree;
+};
+
 /** The path of `chain[position]` in its segment; `starts` from {@link segmentStarts} over the same complete chain. */
-export function segmentPath(chain: readonly { hash: Hex }[], starts: readonly number[], position: number): SegmentPath {
+export function segmentPath(chain: readonly { hash: Hex }[], starts: readonly number[], position: number, treeOver: TreeOver = freshTree): SegmentPath {
   let s = starts.length - 1;
   while (s > 0 && starts[s]! > position) s--;
   const start = starts[s]!, closedAt = starts[s + 1];
-  const tree = new MerkleTree();
-  for (let i = start; i < (closedAt ?? chain.length); i++) tree.add(chain[i]!.hash);
+  const tree = treeOver(chain, start, closedAt ?? chain.length);
   return { start, proof: tree.proofHex(position - start), ...(closedAt !== undefined ? { closedAt } : {}) };
 }
 

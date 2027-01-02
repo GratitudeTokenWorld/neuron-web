@@ -7,7 +7,7 @@
  */
 
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
-import { segmentPath, segmentStarts } from '../src/engine/core/accumulator.js';
+import { MerkleTree, segmentPath, segmentStarts, type TreeOver } from '../src/engine/core/accumulator.js';
 import { anchorCustody, MAX_PACKET_HISTORY } from '../src/engine/core/counterparty-proof.js';
 import { decodeBlock } from '../src/engine/core/block.js';
 import type { CustodyProof } from '../src/engine/core/nft.js';
@@ -62,18 +62,57 @@ export function isContiguous(rows: EngineRow[]) {
 interface ChainProofBody { open: string; head: string; base?: string; openProof: string[] }
 interface ClosedBody { checkpoint: string; start: number }
 
+/** Blocks of long segments whose trees are kept, in all: about 20 MB (DERIVED, 200 bytes a hash in memory, two a block). */
+export const TREE_BLOCKS_KEPT = 50_000;
+/** Below this a tree is made in a few ms. */
+const LONG_SEGMENT = 512;
+
+/**
+ * The trees of long segments asked about lately, longest unused first. A tree is used again only over exactly the blocks it was made of, compared
+ * one by one: the archive keeps what is signed, so a chain may show another block at a height it already answered for.
+ */
+export class SegmentTrees {
+  readonly #kept = new Map<string, { hashes: string[]; tree: MerkleTree }>();
+  #blocks = 0;
+
+  constructor(private readonly max = TREE_BLOCKS_KEPT) {}
+
+  readonly over: TreeOver = (chain, from, to) => {
+    const first = chain[from]!.hash, kept = this.#kept.get(first);
+    let hashes: string[] = [], tree = new MerkleTree();
+    if (kept) {
+      this.#kept.delete(first);
+      this.#blocks -= kept.hashes.length;
+      if (kept.hashes.length <= to - from && kept.hashes.every((h, i) => h === chain[from + i]!.hash)) ({ hashes, tree } = kept);
+    }
+    for (let i = from + hashes.length; i < to; i++) { tree.add(chain[i]!.hash); hashes.push(chain[i]!.hash); }
+    if (hashes.length < LONG_SEGMENT || hashes.length > this.max) return tree;
+    this.#kept.set(first, { hashes, tree });
+    this.#blocks += hashes.length;
+    for (const [key, t] of this.#kept) {
+      if (this.#blocks <= this.max) break;
+      this.#kept.delete(key);
+      this.#blocks -= t.hashes.length;
+    }
+    return tree;
+  };
+
+  get size(): { segments: number; blocks: number } { return { segments: this.#kept.size, blocks: this.#blocks }; }
+}
+const trees = new SegmentTrees();
+
 /** The chain part of a proof over a contiguous archived chain, and row `index`'s path in its segment. */
 function chainProof(chain: EngineRow[], index: number): { body: ChainProofBody; proof: string[]; closed?: ClosedBody } {
   // Only the open and the checkpoints are dated by the segment rule: nothing else is decoded.
   const leaves = chain.map((r, i) => ({ hash: r.hash, type: r.type ?? '', timestamp: i === 0 || r.type === 'checkpoint' ? decodeBlock(r.block).timestamp : 0 }));
   const starts = segmentStarts(leaves);
   const base = starts[starts.length - 1]!;
-  const p = segmentPath(leaves, starts, index);
+  const p = segmentPath(leaves, starts, index, trees.over);
   return {
     body: {
       open: b64(chain[0]), head: b64(chain[chain.length - 1]),
       ...(base > 0 ? { base: b64(chain[base]) } : {}),
-      openProof: segmentPath(leaves, starts, base).proof,
+      openProof: segmentPath(leaves, starts, base, trees.over).proof,
     },
     proof: p.proof,
     ...(p.closedAt !== undefined ? { closed: { checkpoint: b64(chain[p.closedAt]), start: p.start } } : {}),

@@ -88,6 +88,9 @@ export const ipCheckpointLog = new Map<string, WindowEntry>();      // per PRESE
 /** `GET /judge/held` per IP per minute: a peer's release sweep asks ≤ 16 a minute (face-slots.ts). */
 export const HELD_IP_MAX = 60;
 export const ipHeldLog = new Map<string, WindowEntry>();            // per PRESENCE_IP_WINDOW_MS
+/** `GET /head-proof` and `GET /token` together: one for each payment taken, so a shop's till asks a few a second at most (ASSUMED). Each walks a whole chain. */
+export const PROOF_IP_MAX = 300;
+export const ipProofLog = new Map<string, WindowEntry>();           // per PRESENCE_IP_WINDOW_MS
 /** `GET /outcome` per IP per minute: each costs a signature; a peer's reconcile sweep asks ≤ 64 per 5 min (send-outcomes.ts). */
 export const OUTCOME_IP_MAX = 120;
 export const ipOutcomeLog = new Map<string, WindowEntry>();         // per PRESENCE_IP_WINDOW_MS
@@ -121,7 +124,8 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipHolderListPostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCheckpointLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipHeldLog, PRESENCE_IP_WINDOW_MS)
-    + sweepExpiredWindows(ipOutcomeLog, PRESENCE_IP_WINDOW_MS);
+    + sweepExpiredWindows(ipOutcomeLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipProofLog, PRESENCE_IP_WINDOW_MS);
   if (dropped > 0) {
     dlog(`[Limits] swept ${dropped} expired IP window(s) — `
       + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipJudgeTicketLog.size

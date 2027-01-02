@@ -50,11 +50,11 @@
  */
 
 import { generateKeyPair, sign, type KeyPair } from '../core/keys.js';
-import { AccountAccumulator, MerkleTree } from '../core/accumulator.js';
+import { AccountAccumulator, MerkleTree, merkleRoot } from '../core/accumulator.js';
 import { createBlock, createOpenBlock, encodeBlock, decodeBlock, computeContentHash, type Block, type BlockContent, type StoragePayload } from '../core/block.js';
 import { encodeBlockMessage } from '../core/block-codec.js';
 import { deriveCommitment } from '../core/identity.js';
-import { bytesToHex, canonicalJson, hashHex, hashJson, utf8ToBytes, type Hex } from '../core/hash.js';
+import { bytesToHex, canonicalJson, hash, hashHex, hashJson, utf8ToBytes, type Hex } from '../core/hash.js';
 import { buildPacketFromChain, verifyPacket } from '../core/counterparty-proof.js';
 import { AccountStore } from '../node/account-store.js';
 import { ProviderLedger, STORAGE_EPOCH_MS } from '../content/provider-ledger.js';
@@ -574,21 +574,19 @@ export function shardSubscriptionBytesPerYear(accounts: number, perAccountDevice
 
 export interface AccumulatorTiming {
   leaves: number;
-  /** ms for one root over the segment (what addBlock/AccountStore run per block) at this size. */
+  /** ms for one root over the segment (what addBlock/AccountStore ran per block) at this size. */
   msPerAppendCheck: number;
   /** DERIVED: µs per SHA-256 compression, from 2n+1 hashes per root. */
   usPerHash: number;
 }
 
-/** Times the shipping reference accumulator (RFC-6962, recompute-from-leaves). */
+/** Times the reference tree (RFC 6962, recomputed from all leaves): what ran until 2027-01-02. Since then `LogTree` keeps the whole subtrees (core/accumulator.ts). */
 export function measureAccumulator(sizes: readonly number[], reps = 3): AccumulatorTiming[] {
   return sizes.map((n) => {
-    const acc = new AccountAccumulator();
-    for (let i = 0; i < n; i++) acc.append({ hash: hashHex(utf8ToBytes(`leaf ${i}`)), type: 'send', timestamp: 0 });
-    const leaf = { hash: hashHex(utf8ToBytes('next')), type: 'send', timestamp: 0 };
-    acc.rootWith(leaf); // warm
+    const leaves = Array.from({ length: n }, (_, i) => hash(utf8ToBytes(`leaf ${i}`))), next = hash(utf8ToBytes('next'));
+    merkleRoot([...leaves, next]); // warm
     const t0 = performance.now();
-    for (let r = 0; r < reps; r++) acc.rootWith(leaf);
+    for (let r = 0; r < reps; r++) merkleRoot([...leaves, next]);
     const ms = (performance.now() - t0) / reps;
     return { leaves: n, msPerAppendCheck: ms, usPerHash: (ms * 1000) / (2 * n + 1) };
   });

@@ -20,7 +20,7 @@ import { fileStore } from './files.js';
 import { holderListsFor } from './holder-lists.js';
 import { accountStore, resolveAccount } from './accounts.js';
 import { relayCheckpointPolicy } from './checkpoints.js';
-import { CHECKPOINT_IP_MAX, PRESENCE_IP_WINDOW_MS, checkAndRecordIp, getClientIp, ipCheckpointLog } from './rate-limit.js';
+import { CHECKPOINT_IP_MAX, PRESENCE_IP_WINDOW_MS, PROOF_IP_MAX, checkAndRecordIp, getClientIp, ipBucket, ipCheckpointLog, ipProofLog } from './rate-limit.js';
 import { usernameRegistry } from './usernames.js';
 import { requestArchiveBackfill, requestInboundBackfill, requestRecordBackfill } from './backfill.js';
 
@@ -123,7 +123,15 @@ export function handleBlock(req: IncomingMessage, res: ServerResponse) {
   res.end(JSON.stringify(row ? { block: bytesToBase64(row.block) } : { error: 'not found' }));
 }
 
+function tooManyProofs(req: IncomingMessage, res: ServerResponse): boolean {
+  if (checkAndRecordIp(ipProofLog, ipBucket(getClientIp(req)), PROOF_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) return false;
+  res.writeHead(429, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  res.end(JSON.stringify({ error: 'too many requests' }));
+  return true;
+}
+
 export function handleHeadProof(req: IncomingMessage, res: ServerResponse) {
+  if (tooManyProofs(req, res)) return;
   // G2 proof packet for one transfer (block-queries.ts → buildHeadProof).
   // O(log n) proofs; the client verifies everything, so a bad packet just fails.
   const q = query(req);
@@ -154,6 +162,7 @@ export function handleHeadProof(req: IncomingMessage, res: ServerResponse) {
 }
 
 export function handleToken(req: IncomingMessage, res: ServerResponse) {
+  if (tooManyProofs(req, res)) return;
   // G2 for NFTs: prove the token's nft-mint against the MINTER's chain, as
   // /head-proof does (the transfer packet proves only the send).
   const q = query(req);

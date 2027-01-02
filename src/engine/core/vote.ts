@@ -9,7 +9,7 @@
  */
 import { hash, hashHex, hexToBytes, bytesToHex, utf8ToBytes, type Hex } from './hash.js';
 import { sign, verify, type KeyPair } from './keys.js';
-import { LogTree } from './open-log.js';
+import { LogTree } from './accumulator.js';
 import { verifyMerkleProof } from './accumulator.js';
 
 export const VOTE_DAYS = 30, USED_DAYS = 10;
