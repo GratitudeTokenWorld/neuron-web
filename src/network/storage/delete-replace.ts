@@ -191,9 +191,9 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
       uploaderPub: req.ownerPub, publishedAt: req.timestamp,
       attested: attestedClaimant(req.ownerOpen, req.ownerPub, deps.ledger.identityPolicy),
     };
-    let whole = false;
+    let whole = false, noted: string[] = [];
     try {
-      await store.taking(req.newCid, req.ownerPub, newCids);
+      noted = await store.taking(req.newCid, req.ownerPub, newCids);
       for (const cid of newCids) {
         await store.cache(cid, 600_000, req.uploaderSmokeAddr as string | undefined, owner);
         if (refused()) throw new Error('refused on this device');
@@ -213,7 +213,7 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[StorageManager] Failed to cache replacement ${req.newCid.slice(0, 16)}…: ${msg}`);
     } finally {
-      await store.tookIn(req.newCid, req.ownerPub, newCids, whole);
+      await store.tookIn(req.newCid, req.ownerPub, newCids, whole, deps.isOwnUpload, noted).catch(err => console.warn(`[StorageManager] ${req.newCid.slice(0, 16)}…: what came of it is not filed:`, err));
       if (refused()) await deps.dropRefused?.();
     }
   }

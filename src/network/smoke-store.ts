@@ -44,7 +44,7 @@ import { localShelfWord, shelfAnswerer, SHELF_WAIT_MS, SHELF_WORD, shelfWords, t
 import { bytesToHex, randomBytes } from '@noble/hashes/utils';
 import { MAX_WALK_BYTES } from '../engine/content/day-check';
 import { answerTimed, isTimedId, parseReady, TIMED_PIECE, TIMED_STEPS, TIMED_WORK_MS, TimedHolder, type TimedQuestion, type TimedShelf, type Walk } from './smoke/timed';
-import { admitClaim, withdrawClaim, withList, claimOf, coveredBy, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
+import { admitClaim, withdrawClaim, withList, claimOf, coveredBy, heldForSomeone, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
 import type { ShelfPass } from './storage/shelf-gate';
 import type { HolderList } from '../engine/content/holder-list';
 import { MAX_REQUEST_CIDS } from './storage/payloads';
@@ -490,7 +490,9 @@ export class SmokeStore {
   async dropFromGroup(root: string, members: readonly string[]): Promise<void> {
     const group = await this.loadCacheGroup(root), before = await this.reachedBy(root);
     if (!group?.some(c => members.includes(c))) return;
-    await this.writes.write(`/cache-groups/${root}`, new TextEncoder().encode(JSON.stringify(group.filter(c => !members.includes(c)))));
+    const left = group.filter(c => !members.includes(c));
+    if (left.length === 0) await this.fs.delete(`/cache-groups/${root}`);
+    else await this.writes.write(`/cache-groups/${root}`, new TextEncoder().encode(JSON.stringify(left)));
     await this.relist(root, before);
   }
 
@@ -1215,29 +1217,50 @@ export class SmokeStore {
 
   /**
    * What is being taken in of a file for an owner, written down before it comes: a file that never came whole has no group, and its parts would be found by nobody who wants
-   * them gone. Ends with {@link tookIn}.
+   * them gone. Not what is held for the owner already: that may be a file of its own. Returns what it wrote; throws on a name no file can have. Ends with {@link tookIn}.
    */
-  taking(root: string, owner: string, cids: readonly string[]): Promise<void> {
+  async taking(root: string, owner: string, cids: readonly string[]): Promise<string[]> {
+    if (![root, ...cids].every(c => /^[a-zA-Z0-9]{1,128}$/.test(c))) throw new Error('names what is no address of a file');
+    const named = new Set(await this.takenFor(root, owner));
+    for (const c of cids) if (c !== root && !claimOf(await this.getClaims(c), owner)) named.add(c);
+    if (named.size > 0) await this.noteTaken(root, owner, [...named]);
+    return [...named];
+  }
+  private noteTaken(root: string, owner: string, cids: readonly string[]): Promise<void> {
     return this.notes.write('taking', `${root}-${owner}`, new TextEncoder().encode(JSON.stringify(cids)));
   }
-  /** It is over. Not whole: what came is filed under the root, or stays written down while the root itself is missing. */
-  async tookIn(root: string, owner: string, cids: readonly string[], whole: boolean): Promise<void> {
-    if (!whole) {
-      const here: string[] = [];
-      for (const c of cids) if (c !== root && claimOf(await this.getClaims(c), owner) && !await this.listedByAnotherRoot(c, root, owner)) here.push(c);
-      if (claimOf(await this.getClaims(root), owner)) await this.saveCacheGroup(root, here); else if (here.length > 0) return this.taking(root, owner, here);
+  private async takenFor(root: string, owner: string): Promise<string[]> {
+    try {
+      const cids: unknown = JSON.parse(new TextDecoder().decode(await this.notes.read('taking', `${root}-${owner}`)));
+      return Array.isArray(cids) ? cids.filter((c): c is string => typeof c === 'string') : [];
+    } catch { return []; }
+  }
+  /**
+   * It is over. What came is filed under the root, if that is held for the owner. What a file here already does not have stays written down until the rest comes: the group is
+   * what the holder's line says of it (line-book.ts). Everything else goes, so no note outlives its root. `noted`: what {@link taking} wrote, for a withdrawal or a refusal in between took the note away.
+   */
+  async tookIn(root: string, owner: string, cids: readonly string[], whole: boolean, keep: (cid: string) => boolean, noted: readonly string[] = []): Promise<void> {
+    const here: string[] = [], asked = new Set(cids), held = async () => !!claimOf(await this.readClaims(root), owner);
+    for (const c of new Set([...noted, ...await this.takenFor(root, owner)])) if (claimOf(await this.getClaims(c), owner) && !await this.listedByAnotherRoot(c, root, owner)) here.push(c);
+    let group = await this.loadCacheGroup(root) ?? [];
+    if (!whole && group.length === 0 && here.length > 0 && await held()) { await this.saveCacheGroup(root, here); group = here; }
+    // Looked at after filing: a withdrawal may have come in between, and a group without a root would protect its members from every other one.
+    const mine = await held(), filed = new Set(group);
+    if (!mine && group.length > 0 && !heldForSomeone(await this.readClaims(root))) await this.dropFromGroup(root, group);
+    const waits: string[] = [];
+    for (const c of here) {
+      if (keep(c) || (mine && (filed.has(c) || (whole && asked.has(c))))) continue;
+      if (mine && asked.has(c)) waits.push(c);
+      else if (await this.releaseClaim(c, owner)) await this.deleteHeld(c);
     }
-    await this.notes.drop('taking', `${root}-${owner}`);
+    if (waits.length > 0) await this.noteTaken(root, owner, waits); else await this.notes.drop('taking', `${root}-${owner}`);
   }
   /** What is written down so: of one file, or all there is. */
   async takings(of?: string): Promise<Array<{ root: string; owner: string; cids: string[] }>> {
     const out: Array<{ root: string; owner: string; cids: string[] }> = [];
     for (const name of await this.notes.list('taking')) {
       const [root = '', owner = ''] = name.split('-');
-      if (of !== undefined && root !== of) continue;
-      let cids: unknown;
-      try { cids = JSON.parse(new TextDecoder().decode(await this.notes.read('taking', name))); } catch { cids = []; }
-      out.push({ root, owner, cids: Array.isArray(cids) ? cids.filter((c): c is string => typeof c === 'string') : [] });
+      if (of === undefined || root === of) out.push({ root, owner, cids: await this.takenFor(root, owner) });
     }
     return out;
   }
@@ -1265,6 +1288,7 @@ export class SmokeStore {
       const r = withdrawClaim(await this.getClaims(cid), owner);
       if (r.removed && !r.bytesGo) await this.writes.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
       if (r.bytesGo) await this.fs.delete(`/cached-meta/${cid}`).catch(() => { /* already gone */ });
+      if (r.removed) await this.notes.drop('taking', `${cid}-${owner}`);
       return r.bytesGo;
     });
   }
@@ -1608,14 +1632,14 @@ export class SmokeStore {
   }
 
   /**
-   * The CIDs deleting this root would reach: its cache group and chunk index,
-   * less any another root still lists (the same bytes published as another
+   * The CIDs deleting this root would reach: its cache group and chunk index, and
+   * what is being taken in of it for `owner`, less any another root still lists (the same bytes published as another
    * file) — of `owner`'s, when the withdrawal is one claimant's (listedByAnotherRoot).
    */
   async cascadeOf(cidStr: string, owner?: string): Promise<string[]> {
     this.assertStarted();
     const out: string[] = [];
-    for (const c of await this.reachedBy(cidStr)) {
+    for (const c of new Set([...await this.reachedBy(cidStr), ...owner === undefined ? [] : await this.takenFor(cidStr, owner)])) {
       if (c !== cidStr && !(await this.listedByAnotherRoot(c, cidStr, owner))) out.push(c);
     }
     return out;

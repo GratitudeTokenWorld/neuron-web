@@ -73,7 +73,7 @@ export class RefusedFiles {
     // Opened here and held for nobody.
     for (const c of opened) if (c !== cid && !isOwnUpload(c) && !heldForSomeone(await store.getClaims(c)) && !await store.listedByAnotherRoot(c, cid)) await store.deleteHeld(c);
     await store.deleteHeld(cid);
-    for (const t of taking) await store.tookIn(cid, t.owner, t.cids, false);
+    for (const t of taking) await store.tookIn(cid, t.owner, t.cids, false, isOwnUpload);
     this.deps.dropped(cid);
   }
 }

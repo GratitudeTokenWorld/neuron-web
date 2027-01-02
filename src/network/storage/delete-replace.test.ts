@@ -138,7 +138,7 @@ function node(
     markCached: async (c: string, owner?: string) => { held.add(c); if (owner) meta.set(c, { claims: [{ uploaderPub: owner, publishedAt: 0 }] }); },
     recordOwner,
     releaseClaim,
-    saveCacheGroup: async () => {}, partsOf: async () => [], taking: async () => {}, tookIn: async () => {}, takings: async () => [],
+    saveCacheGroup: async () => {}, partsOf: async () => [], taking: async () => [], tookIn: async () => {}, takings: async () => [],
     storageUsedBytes: async () => 0,
     notes: { list: async () => [], read: async () => undefined, write: async () => {}, drop: async () => {} },
     deleteBlock: async (c: string) => { held.delete(c); meta.delete(c); },
@@ -663,24 +663,38 @@ describe('holder: custody is confirmed only for a whole file held for the owner 
     expect(h.receipts).toHaveLength(1);
   });
 
-  it('a pull that failed fast, then a push before the request ends: the request records the owner and confirms', async () => {
-    const h = node({ pub: holderPub, keys: holder });
-    let release!: () => void, pulling = false;
-    const gate = new Promise<void>(r => { release = r; });
-    const st = (h.sm as unknown as { store: Record<string, unknown> }).store;
-    st.cache = async (c: string, _t: number, _addr?: string, owner?: Owner) => {
-      if (c === 'meta') throw new Error('pull failed');      // a dead address fails at once…
-      pulling = true;
-      await gate;                                            // …the next CID's pull takes its time
+  const slow = (h: ReturnType<typeof node>, dead: string) => {
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; }), pulled: string[] = [];
+    (h.sm as unknown as { store: Record<string, unknown> }).store.cache = async (c: string, _t: number, _addr?: string, owner?: Owner) => {
+      pulled.push(c);
+      if (c === dead) throw new Error('pull failed');        // a dead address fails at once…
+      if (c === 'c2') await gate;                            // …the next CID's pull takes its time
       h.held.add(c);
       if (owner) h.meta.set(c, { claims: [{ ...owner }] });
     };
-    const req = h.cacheRequest(cacheReq(['meta', 'chunk'], alice, alicePub, 1_000));
-    await vi.waitFor(() => expect(pulling).toBe(true));
-    await h.push('meta');                                    // no claim awaits it any more: held for no one
-    expect(h.claims('meta')).toBeUndefined();
+    return { pulled, release };
+  };
+
+  it('a pull that failed fast, then a push before the request ends: the request records the owner and confirms', async () => {
+    const h = node({ pub: holderPub, keys: holder }), { pulled, release } = slow(h, 'c1');
+    const req = h.cacheRequest(cacheReq(['meta', 'c1', 'c2'], alice, alicePub, 1_000));
+    await vi.waitFor(() => expect(pulled).toContain('c2'));
+    await h.push('c1');                                      // no claim awaits it any more: held for no one
+    expect(h.claims('c1')).toBeUndefined();
     release();
     await req;
+    expect(h.claims('c1')).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
+    expect(h.receipts).toHaveLength(1);
+  });
+
+  it('a file whose own block cannot be pulled: no part is fetched; once that was pushed, her next request brings the rest', async () => {
+    const h = node({ pub: holderPub, keys: holder }), { pulled } = slow(h, 'meta');
+    await h.cacheRequest(cacheReq(['meta', 'chunk'], alice, alicePub, 1_000));
+    expect([pulled, h.receipts]).toEqual([['meta'], []]);
+    await h.push('meta');                                    // no claim awaits it: held for no one
+    expect(h.claims('meta')).toBeUndefined();
+    await h.cacheRequest(cacheReq(['meta', 'chunk'], alice, alicePub, 1_000));
     expect(h.claims('meta')).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
     expect(h.receipts).toHaveLength(1);
     expect(h.receipts[0]).toMatchObject({ cid: 'meta', ownerPub: alicePub });
@@ -699,9 +713,9 @@ describe('holder: custody is confirmed only for a whole file held for the owner 
   it('the receipt names whom the copy is held for, and the owner admits only a copy held for itself', async () => {
     const h = node({ pub: holderPub, keys: holder });
     await h.cacheRequest(cacheReq(['meta', 'content'], mallory, malloryPub, 1_000));   // Mallory claimed it first
-    await h.cacheRequest(cacheReq(['m-alice'], alice, alicePub, 1_500));
+    await h.cacheRequest(cacheReq(['mAlice'], alice, alicePub, 1_500));
     expect(receiptsFor(h, 'meta')[0].ownerPub).toBe(malloryPub);
-    expect(receiptsFor(h, 'm-alice')[0].ownerPub).toBe(alicePub);
+    expect(receiptsFor(h, 'mAlice')[0].ownerPub).toBe(alicePub);
     // Alice tracks `meta` as her own (identical bytes): the holder's receipt for
     // Mallory's copy must not count for her — Mallory can delete that copy.
     const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
@@ -845,15 +859,15 @@ describe('holder: a cache group never carries a delete past the per-CID checks (
   });
 
   it('two owners of the same bytes: the second owner\'s delete or replace leaves the first owner\'s copy', async () => {
-    const { store } = realStore(['m-alice', 'm-bob', 'm-bob-2', 'm-bob-3', 'content']);
+    const { store } = realStore(['mAlice', 'mBob', 'mBob2', 'mBob3', 'content']);
     const h = node({ pub: holderPub, keys: holder }, [], { store });
-    await h.cacheRequest(cacheReq(['m-alice', 'content'], alice, alicePub, 1_000));
-    await h.cacheRequest(cacheReq(['m-bob', 'content'], bob, bobPub, 2_000));
-    await h.del(deleteReq(['m-bob'], bob, bobPub, 3_000));
-    expect(await store.isCached('m-bob')).toBe(false);
+    await h.cacheRequest(cacheReq(['mAlice', 'content'], alice, alicePub, 1_000));
+    await h.cacheRequest(cacheReq(['mBob', 'content'], bob, bobPub, 2_000));
+    await h.del(deleteReq(['mBob'], bob, bobPub, 3_000));
+    expect(await store.isCached('mBob')).toBe(false);
     expect(await store.isCached('content')).toBe(true);
-    await h.cacheRequest(cacheReq(['m-bob-2', 'content'], bob, bobPub, 4_000));
-    await h.replace(replaceReq(['m-bob-2'], ['m-bob-3'], bob, bobPub, 5_000));
+    await h.cacheRequest(cacheReq(['mBob2', 'content'], bob, bobPub, 4_000));
+    await h.replace(replaceReq(['mBob2'], ['mBob3'], bob, bobPub, 5_000));
     expect(await store.isCached('content')).toBe(true);
     expect((await store.getClaims('content'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
   });
@@ -982,13 +996,13 @@ describe('owner\'s own node: its own upload is its own, inner CIDs included', ()
   });
 
   it('nor by a replace that names it as new content — first making a file of her own here, so the node counts as its holder', async () => {
-    const { store, files } = realStore(['meta', 'content', 'm-old']);
+    const { store, files } = realStore(['meta', 'content', 'mOld']);
     const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }], { store });
     await o.sm.distributeContent('meta', alicePub, alice, ['content']);
     const t0 = Date.now();
-    await o.cacheRequest(cacheReq(['m-old'], mallory, malloryPub, t0, [alicePub]));
-    expect((await store.getClaims('m-old'))?.claims.map(c => c.uploaderPub)).toEqual([malloryPub]);   // the node holds m-old for her
-    await o.replace(replaceReq(['m-old'], ['content'], mallory, malloryPub, t0 + 1));
+    await o.cacheRequest(cacheReq(['mOld'], mallory, malloryPub, t0, [alicePub]));
+    expect((await store.getClaims('mOld'))?.claims.map(c => c.uploaderPub)).toEqual([malloryPub]);   // the node holds m-old for her
+    await o.replace(replaceReq(['mOld'], ['content'], mallory, malloryPub, t0 + 1));
     expect(await store.getClaims('content')).toBeNull();
     expect(await store.isCached('content')).toBe(false);
     expect(o.receipts.filter(r => r.cid === 'content')).toEqual([]);

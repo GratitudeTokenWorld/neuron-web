@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { HOUR, world, type World } from './test-world';
 import { MAX_REFUSED } from '../../engine/core/label';
 import type { CacheIntake } from './cache-intake';
-import { handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
-import { cachePayload, replacePayload } from './payloads';
+import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
+import { cachePayload, deletePayload, replacePayload } from './payloads';
 import { computeCID } from '../smoke/cid';
 import { signStorageMsg } from '../storage-signing';
 import { RefusedFiles, type RefusedDeps } from './refused';
@@ -107,6 +107,49 @@ describe('whoever publishes the file says what its parts are', () => {
     expect((await no.store.takings()).map(t => t.root)).toEqual([bad]);
     await no.sm.refused.add(bad);
     expect([await here(bad, part), await no.store.takings()]).toEqual([[false, false], []]);
+  }, 60_000);
+
+  it('nothing is fetched or written down for a file whose root nobody has, nor for what is no address', async () => {
+    const { no, other, blocks: [bad, part], ask, here } = await start();
+    for (const n of [1, 2, 3]) await ask(other, [await computeCID(new Uint8Array([n])), bad, part]);
+    for (const root of ['a-b', '../cached/planted', 'x/y']) { await ask(other, [root, bad]); await ask(other, [bad, root]); }
+    expect([await here(bad, part), await no.store.takings(), await no.store.notes.list('taking')]).toEqual([[false, false], [], []]);
+  }, 60_000);
+
+  it('a newer request that comes short does not change a file that is whole; what came of it goes with the file, or once it is asked for without it', async () => {
+    const { w, no, other, blocks: [bad, part], ask, here } = await start(), missing = await computeCID(new Uint8Array([7])), third = await other.store.store(new Uint8Array(700).fill(5));
+    await ask(other, [bad, part]);
+    await ask(other, [bad, part, third, missing]);
+    expect([await no.store.partsOf(bad), await here(third), (await no.store.takings()).map(t => t.cids)]).toEqual([[part], [true], [[third]]]);
+    await ask(other, [bad, part]);
+    expect([await no.store.partsOf(bad), await here(part, third), await no.store.takings()]).toEqual([[part], [true, false], []]);
+    await ask(other, [bad, part, third, missing]);
+    const gone = { cids: [bad], ownerPub: other.pub, timestamp: Date.now() + 1 };
+    await handleDeleteRequest({ ...gone, signature: signStorageMsg(deletePayload('testnet', gone.cids, gone.ownerPub, gone.timestamp), other.app) }, (no.sm as unknown as { withdrawal: WithdrawalDeps }).withdrawal);
+    expect([await here(bad, part, third), await no.store.notes.list('taking')]).toEqual([[false, false, false], []]);
+    expect(await no.store.hasLocalBlock(w.root)).toBe(false);
+  }, 60_000);
+
+  it('a withdrawal that lands while it is being filed leaves no group behind, and nothing of the file', async () => {
+    const { no, other, blocks: [bad, part], withdrawal, ask, here } = await start(), missing = await computeCID(new Uint8Array([7]));
+    const save = no.store.saveCacheGroup.bind(no.store), at = Date.now() + 1;
+    vi.spyOn(no.store, 'saveCacheGroup').mockImplementation(async (root, cids) => {
+      await handleDeleteRequest({ cids: [bad], ownerPub: other.pub, timestamp: at, signature: signStorageMsg(deletePayload('testnet', [bad], other.pub, at), other.app) }, withdrawal);
+      await save(root, cids);
+    });
+    for (const cids of [[bad, part, missing], [bad, part]]) {
+      await ask(other, cids);
+      expect([await here(bad, part), await no.store.partsOf(bad), await no.store.takings()]).toEqual([[false, false], [], []]);
+    }
+  }, 60_000);
+
+  it('a file of the owner\'s own that a request lists as a part stays when that request comes to nothing', async () => {
+    const { no, other, blocks: [bad, part], ask, here } = await start(), missing = await computeCID(new Uint8Array([7]));
+    await ask(other, [part]);
+    await ask(other, [missing, part]);
+    await ask(other, [bad, part, missing]);
+    await no.sm.refused.add(bad);
+    expect([await here(bad, part), (await no.store.getClaims(part))?.claims.length]).toEqual([[false, true], 1]);
   }, 60_000);
 
   it('a replacement under way, refused, leaves nothing; nor does the refused address come back as a part of another file', async () => {

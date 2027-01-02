@@ -246,7 +246,10 @@ export class CacheIntake {
   async adoptUnclaimed(now = Date.now()): Promise<void> {
     const { store } = this.deps;
     // What was being taken in when the last visit ended.
-    for (const t of await store.takings()) if (!this.takingIn.get(t.owner)?.has(t.root)) await store.tookIn(t.root, t.owner, t.cids, false);
+    for (const t of await store.takings()) {
+      if (this.takingIn.get(t.owner)?.has(t.root)) continue;
+      await store.tookIn(t.root, t.owner, t.cids, false, this.deps.isOwnUpload).catch(err => console.warn(`[StorageManager] ${t.root.slice(0, 16)}…: what had come of it is not filed: ${errStr(err)}`));
+    }
     for (const cid of await store.listCached()) {
       if (this.deps.isOwnUpload(cid) || this.unclaimed.has(cid)) continue;
       if (heldForSomeone(await store.getClaims(cid).catch(() => null))) continue;
@@ -448,7 +451,7 @@ export class CacheIntake {
       console.warn('[StorageManager] Rejected cache request - invalid signature');
       return;
     }
-    // Under another file's root too; the same content with an address of its own is not known here.
+    // Under another file's root too, though that keeps the file out if it is an honest one: whoever refuses an address does not want its bytes, whoever asks.
     if (this.refusesAny(allCids)) {
       console.log(`[StorageManager] Not taking in ${req.cid.slice(0, 16)}…: refused on this device`);
       return;
@@ -544,8 +547,8 @@ export class CacheIntake {
       .filter(a => a !== myProviderSmokeAddr && a !== req.uploaderSmokeAddr);
     console.log(`[StorageManager] handleCacheRequest: starting cache of ${allCids.length} CID(s) via smokeAddr=${req.uploaderSmokeAddr ?? '(none)'}${providedFallbacks.length ? ` + ${providedFallbacks.length} fallback(s)` : ''}`);
 
-    let noted = false, whole = false;
-    const note = async (): Promise<void> => { if (!noted) { noted = true; await store.taking(req.cid, owner.uploaderPub, allCids); } };
+    let noted: string[] | undefined, whole = false;
+    const note = async (): Promise<void> => { noted ??= await store.taking(req.cid, owner.uploaderPub, allCids); };
     try {
       const start = Date.now();
       // Each CID is independent and held ones are skipped, so retries converge.
@@ -575,6 +578,12 @@ export class CacheIntake {
         // check before the fetch is not enough — chunks take minutes each.
         const withdrawn = gone();
         if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return false; }
+        // Nothing without its root: parts of a file that does not exist are found by nobody, and asking for another such file costs a signature.
+        if (c === req.cid && !await this.rootIsHere(c, owner)) {
+          console.warn(`[StorageManager] handleCacheRequest: ${c.slice(0, 16)}… ${await store.isCached(c).catch(() => false)
+            ? `is held for ${MAX_CLAIMANTS_PER_CID} other claimants already, none displaceable (DECISIONS.md D18)` : 'itself did not come'}: its parts are not fetched. No receipt; will retry`);
+          return false;
+        }
       }
 
       if (ownUploads.length > 0) {
@@ -618,10 +627,21 @@ export class CacheIntake {
       console.warn(`[StorageManager] Failed to cache ${req.cid.slice(0, 16)}...: ${errStr(err)}`);
       return false;
     } finally {
-      if (noted) await store.tookIn(req.cid, owner.uploaderPub, allCids, whole).catch(err => console.warn(`[StorageManager] ${req.cid.slice(0, 16)}…: what came of it is not filed: ${errStr(err)}`));
+      await store.tookIn(req.cid, owner.uploaderPub, allCids, whole, this.deps.isOwnUpload, noted).catch(err => console.warn(`[StorageManager] ${req.cid.slice(0, 16)}…: what came of it is not filed: ${errStr(err)}`));
       mine.delete(req.cid);
       if (mine.size === 0 && this.takingIn.get(req.uploaderPub) === mine) this.takingIn.delete(req.uploaderPub);
     }
+  }
+
+  /** Is a file's own block held for `owner`? A push may have brought it after its pull failed, for no one. */
+  private async rootIsHere(root: string, owner: CachedOwner): Promise<boolean> {
+    const { store } = this.deps, mine = async () => !!claimOf(await store.getClaims(root).catch(() => null), owner.uploaderPub);
+    if (await mine()) return true;
+    if (!await store.isCached(root).catch(() => false)) return false;
+    await store.recordOwner(root, owner);
+    await this.notePublished(root, owner);
+    this.releaseUnclaimed(root);
+    return mine();
   }
 
   /**

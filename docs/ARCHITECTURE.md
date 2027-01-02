@@ -3528,8 +3528,12 @@ a publisher says of itself is blurred from the start.
   file. Nobody is told: to its owner this is a holder that does not have it, and a
   repair follows. What a request lists under a root may be anybody's, so its parts go
   only for those who had that file kept here; somebody else's claim on them stays.
+  The refused block itself goes whoever it is held for, and a file that has it as a
+  part is not taken in: whoever publishes a block of another's file as a file of its
+  own, and has it refused, keeps that other file off the devices that refuse it.
   What is being taken in is written down first (`SmokeStore.taking`), or the parts of
-  a file that never came whole would stay. By address only: the same content
+  a file that never came whole would stay; of a file whose own block does not come
+  nothing is fetched, so nobody can pile such notes up. By address only: the same content
   published anew is another file, and a small part its owner pushes without a request
   that awaits it can lie here for ten minutes. The price: the owner's line there no longer fits what is here, so
   until their app asks again the holder is not paid for their other files.
