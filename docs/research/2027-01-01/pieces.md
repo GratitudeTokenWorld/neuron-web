@@ -297,7 +297,7 @@ owner's signed request to each holder and in its signed list of holders, where a
 
 **How a holder gets its slice.** It asks for the block by its name, as today, and adds where it is from: `/block/<name>?of=<slice list>.<part>.<number>`. Who has the block answers as always; the storer, who has the part, makes it then.
 
-**Built so far** (the same night, used by nothing): 1; 2, with a list for every 256 parts (2 GB), for the names of a large file would fill a phone's memory; the storer's side of 3 (`smoke/slice-maker.ts`, `slice-source.ts`): naming takes 3.2 s
+**Built first** (the same night; in use since generation 14): 1; 2, with a list for every 256 parts (2 GB), for the names of a large file would fill a phone's memory; the storer's side of 3 (`smoke/slice-maker.ts`, `slice-source.ts`): naming takes 3.2 s
 of a laptop for 8 MB (MEASURED, in Node) and goes on after a restart, making four slices 0.14 s; 4, reading: a part is put together from ten holders, others are asked when some are slow or silent, and a whole copy is the way back (`smoke/slice-reads.ts`; 98 ms to put 8 MB together, MEASURED, in Node); of 5 the formats: the request to a holder carries its
 number (`cache-v3`), the signed list of holders everybody's (`holders-v3`), and a holder fetches its slices by it; and the owner's side of 5 (`storage/slice-files.ts`, `engine/content/slice-plan.ts`): it names the slices, gives
 fifty people a number each, asks a new holder for one of its own slices before it counts, makes up for lost ones once ten are gone, and gives each holder a pay line over its own blocks; and the owner's half of 6 (`storage/slice-checks.ts`): in the hourly question everybody is asked for the same range of its own slice of one drawn part. The answers must fit each other as slices of one part do, so the owner needs no whole copy to judge them. The data check fetches from each holder a slice of its own; and the rest of 6, and 7:
@@ -346,7 +346,7 @@ Tested between 56 whole devices and two relays' own code
 | 8 | The price: bytes really kept in place of ten times the file; the free gigabyte as 10 GB kept. Built on the branch `price-by-kept` | **yes** |
 | 9 | Old files change over, and back when there are too few people | no |
 
-Until step 8 is live the switch stays off, for a file in slices would be charged as ten copies.
+Step 8 and the switch went on together, with generation 14 (2027-01-02): without the price a file in slices would be charged as ten copies.
 
 **8, the price** (2027-01-02, branch `price-by-kept`). `storedBytes` on the chain is now what others keep, ten times the file in copies and 5.03 times in slices, at 1 UNIT for a GB and month with ten free. So every rule that said "ten times" says "no more than", and for
 copies every amount stays what it was to the milli: all tests of the fee pass with their old amounts once the sizes in them are ten times as large. Each file's record says in which way it is kept, signed by the owner (`slices`, `formAt`); the
