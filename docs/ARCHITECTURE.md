@@ -1420,6 +1420,13 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   service has been observed, and excluding live providers on stale state is
   the worse error. Discovery (`GET /providers`) usually refreshes sooner.
 
+**Who is still taking a file in is waited for** (`network/storage/coming.ts`). A device that was asked tells the owner after 15 seconds, and then
+every minute, how many of the file's parts it has, signed and point to point. While that number rises (another part within 15 minutes, a day at
+most) the owner asks nobody else in its place. Before, ten new people were asked after 25 seconds, and again, and all of them shared one line:
+MEASURED in `still-coming.test.ts` with a slow line, 36 people were asked where ten suffice. The word makes nobody a holder and is believed only
+from who was asked. Without an own copy and with fewer than five live ones nobody is waited for. A slice that a busy storer cannot make just now (503)
+is asked for again for half a minute by the one who needs it.
+
 **Repair triggers.** Repair fires on USE (a failed read calls
 `repairOnReadFailure` — a read is the cheapest liveness check there is, because
 it was going to happen anyway) and on consecutive spot-check failures —

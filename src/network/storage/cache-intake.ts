@@ -11,8 +11,9 @@ import type { KeyPair } from '../../core/crypto';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { Libp2pNetwork } from '../libp2p-network';
 import type { CachedOwner, SmokeStore } from '../smoke-store';
-import { verifyStorageMsg } from '../storage-signing';
+import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 import { STREAM_CHUNK_SIZE } from '../smoke/manifest';
+import { comingPayload, type ComingWord } from './coming';
 import { askedRedundancyTarget, signReceipt } from './receipts';
 import { cachePayload, cacheRequestExpired, requestCids, sliceRefs } from './payloads';
 import { sliceLength } from '../../engine/content/slices';
@@ -32,6 +33,10 @@ export interface IntakeDeps {
   ledger: Pick<EngineLedger, 'storageProviders' | 'identityPolicy' | 'network'>;
   net: Pick<Libp2pNetwork, 'running'>;
   sendReceipt: SendReceipt;
+  /** Tell the owner that its file is still coming (coming.ts). */
+  tell?: (to: string, word: ComingWord) => void;
+  /** Tests only. */
+  tellEveryMs?: number;
   store: SmokeStore;
   localKeys: Map<string, KeyPair>;
   servesFromThisDevice: (pub: string) => boolean;
@@ -96,6 +101,9 @@ export const MAX_UNCLAIMED_BYTES = 64 * 1_048_576;
  * retryUnconfirmedDistributions), so the owner's re-sent request lands first.
  */
 export const UNCLAIMED_TTL_MS = 10 * 60_000;
+
+/** When the owner is told how much has come: first before its repair loop would ask others (25 s), then at every fourth of these. */
+const TELL_EVERY_MS = 15_000;
 
 /** Who a verified request asked us to hold a CID for, and — when short — the whole request. */
 interface Claim {
@@ -547,6 +555,13 @@ export class CacheIntake {
 
     let noted: string[] | undefined, whole = false;
     const note = async (): Promise<void> => { noted ??= await store.taking(req.cid, owner.uploaderPub, allCids); };
+    let have = 0, ticks = 0;
+    const telling = spare ? undefined : setInterval(() => {
+      const keys = localKeys.get(myProviderPub);
+      if (ticks++ % 4 !== 0 || !entry.replyAddr || !keys) return;
+      const word = { cid: req.cid, ownerPub: req.uploaderPub, providerPub: myProviderPub, have, timestamp: Date.now() };
+      this.deps.tell?.(entry.replyAddr, { ...word, signature: signStorageMsg(comingPayload(this.deps.ledger.network, word), keys) });
+    }, this.deps.tellEveryMs ?? TELL_EVERY_MS);
     try {
       const start = Date.now();
       // Each CID is independent and held ones are skipped, so retries converge.
@@ -572,6 +587,7 @@ export class CacheIntake {
         } else {
           failed.push(c);                              // the next chunk may well succeed
         }
+        if (failed.at(-1) !== c) have++;
         // A withdrawal that landed while this CID was being taken in: one
         // check before the fetch is not enough — chunks take minutes each.
         const withdrawn = gone();
@@ -625,6 +641,7 @@ export class CacheIntake {
       console.warn(`[StorageManager] Failed to cache ${req.cid.slice(0, 16)}...: ${errStr(err)}`);
       return false;
     } finally {
+      clearInterval(telling);
       await store.tookIn(req.cid, owner.uploaderPub, allCids, whole, this.deps.isOwnUpload, noted).catch(err => console.warn(`[StorageManager] ${req.cid.slice(0, 16)}…: what came of it is not filed: ${errStr(err)}`));
       mine.delete(req.cid);
       if (mine.size === 0 && this.takingIn.get(req.uploaderPub) === mine) this.takingIn.delete(req.uploaderPub);

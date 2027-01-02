@@ -126,9 +126,9 @@ export class SliceFiles {
   /** Is it time to give more of them out? */
   isShort(s: SlicedFile, live: number): boolean { return live < (s.placed ? SLICES_REPAIR_AT + 1 : SLICES_AIM); }
 
-  /** Asked before, and not shown to have it yet: they may still be fetching. Nobody is waited for after {@link PATIENT_ROUNDS}. */
-  pending(t: TrackedCid & { slices: SlicedFile }, rounds: number): string[] {
-    return rounds >= PATIENT_ROUNDS ? [] : [...t.slices.numbers.keys()].filter(p => !t.confirmedProviders.has(p)).reverse();
+  /** Asked before, and not shown to have it yet: they may still be fetching. After {@link PATIENT_ROUNDS} only those are waited for who are getting on with it (coming.ts). */
+  pending(t: TrackedCid & { slices: SlicedFile }, rounds: number, coming: readonly string[]): string[] {
+    return [...t.slices.numbers.keys()].filter(p => !t.confirmedProviders.has(p) && (rounds < PATIENT_ROUNDS || coming.includes(p))).reverse();
   }
 
   plan(t: TrackedCid & { slices: SlicedFile }, candidates: readonly string[], isLive: (pub: string) => boolean, domainOf: (pub: string) => string | undefined): SlicePlan {

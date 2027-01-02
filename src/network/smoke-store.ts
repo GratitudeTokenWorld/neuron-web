@@ -161,6 +161,8 @@ export interface TimedAnswer { shelf: TimedShelf; nonce: string; hash: Uint8Arra
 export class PeerRefusal extends Error {}
 /** The peer replied, and will not answer this question, or not now: it is there. */
 export class PeerBusy extends Error {}
+/** How often a slice is asked for again at a storer that is busy, and how long after. ASSUMED: half a minute, and making four takes 0.15 s, or some seconds when it has to bring the part back first. */
+const BUSY_TRIES = 15, BUSY_WAIT_MS = 2_000;
 
 export class SmokeStore {
   private network!: Network;
@@ -738,10 +740,16 @@ export class SmokeStore {
       await accept(peer, data);
       return data;
     };
-    const ask = async (peer: string, init?: RequestInit): Promise<Response> => {
+    const ask = async (peer: string, init?: RequestInit, tries = of ? BUSY_TRIES : 0): Promise<Response> => {
       let resp: Response;
       try { resp = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cid}${of ? sliceQuery(of) : ''}`, init); }
       catch (e) { throw new Error(`peer ${peer.slice(0, 8)}: ${smokeErrStr(e)}`); }
+      // A storer makes slices for so many at a time (slice-source.ts): without asking again, the rest of fifty would wait for its next round, minutes later.
+      if (resp.status === 503 && tries > 0) {
+        unread(resp);
+        await new Promise(r => setTimeout(r, BUSY_WAIT_MS * (0.5 + Math.random())));
+        return ask(peer, init, tries - 1);
+      }
       if (!resp.ok && !isEmptyBlock(resp)) { unread(resp); throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`); }
       return resp;
     };

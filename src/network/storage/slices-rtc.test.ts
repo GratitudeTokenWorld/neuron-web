@@ -4,11 +4,12 @@ import { expect, it, vi } from 'vitest';
 
 import { net, world } from './test-world';
 import { hashHex } from '../../engine/core/hash';
+import { SLICES_REPAIR_AT } from '../../engine/content/slices';
 import { isSliced, type SliceFiles } from './slice-files';
 
 const PART = 8 * 1024 * 1024;
 
-it('over real connections: fifty get their slices of 16 MB, ten lost ones are made again without the storer\'s copy, and a stranger reads it with the storer gone', async () => {
+it('over real connections: fifty get their slices of 16 MB, lost ones are made again without the storer\'s copy, and a stranger reads it with the storer gone', async () => {
   const { RTCPeerConnection } = await import('node-datachannel/polyfill');
   const { installRtcGlobals } = await import('../../storage-node/rtc-adapter');
   installRtcGlobals(RTCPeerConnection as never);
@@ -19,20 +20,20 @@ it('over real connections: fifty get their slices of 16 MB, ten lost ones are ma
   Object.assign(owner.inner.intakes, { isSteady: () => true });
   const live = () => owner.sm.holderCounts(w.root).live;
   // Some dials fail while all these devices share one thread; who did not get it is asked again by the owner's rounds, as in the app.
-  const untilFifty = async () => {
-    for (let round = 0; round < 12 && live() < 50; round++) {
+  const until = async (enough: number) => {
+    for (let round = 0; round < 12 && live() < enough; round++) {
       await vi.waitFor(() => expect(live()).toBe(50), { timeout: 10_000, interval: 250 }).catch(() => {});
-      if (live() === 50) break;
+      if (live() >= enough) break;
       vi.setSystemTime(Date.now() + 60_000);
       await owner.inner.retryUnconfirmedDistributions();
     }
-    expect(live()).toBe(50);
+    expect(live()).toBeGreaterThanOrEqual(enough);
   };
   const hangUp = (pubs: readonly string[]) => { for (const d of [owner, ...w.others]) if (pubs.includes(d.pub)) { net.off.add(d.addr); net.hangUp.get(d.addr)!(); } };
   const sent = await Promise.all(w.cids.slice(1).map(c => owner.store.getBlock(c)));
 
   await owner.sm.distributeContent(w.root, owner.pub, owner.app, w.cids.slice(1));
-  await untilFifty();
+  await until(50);
   const t = owner.inner.trackedCids.get(w.root)!;
   if (!isSliced(t)) throw new Error('not in slices');
   expect(await w.having()).toHaveLength(0);
@@ -47,9 +48,9 @@ it('over real connections: fifty get their slices of 16 MB, ten lost ones are ma
   expect(live()).toBe(40);
   t.lastDistributed = 0;
   await owner.inner.retryUnconfirmedDistributions();
-  await untilFifty();
+  await until(SLICES_REPAIR_AT + 1);      // above it nobody is asked again, so who was slow stays out
   const now = [...t.confirmedProviders].filter(p => !lost.includes(p));
-  expect(new Set(now.map(p => t.slices.numbers.get(p))).size).toBe(50);
+  expect(new Set(now.map(p => t.slices.numbers.get(p))).size).toBeGreaterThan(SLICES_REPAIR_AT);
 
   vi.setSystemTime(Date.now() + 3_600_000);
   t.lastDistributed = 0;

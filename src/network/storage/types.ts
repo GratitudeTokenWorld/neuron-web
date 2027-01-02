@@ -169,11 +169,11 @@ export const sharedParts = (t: TrackedCid): readonly string[] => (t.slices ? t.s
 /**
  * Storage messages, delivered POINT TO POINT to the parties they name
  * (DECISIONS.md D8): a cache, delete or replace request to its holders, a
- * receipt to the owner, a holder list to those it names, a call to a stand-in
+ * receipt to the owner, or that the file is still coming (coming.ts), a holder list to those it names, a call to a stand-in
  * (watch.ts, stand-in.ts) — over smoke at the recipient's presence address
  * (smoke/storage-channel.ts: the signalling channel), never on a topic.
  */
-export type StorageMessageKind = 'cache' | 'delete' | 'replace' | 'receipt' | 'list' | 'stand-in';
+export type StorageMessageKind = 'cache' | 'delete' | 'replace' | 'receipt' | 'coming' | 'list' | 'stand-in';
 
 // Shape checks only, before a handler that verifies the signature.
 type Rec = Record<string, unknown>;

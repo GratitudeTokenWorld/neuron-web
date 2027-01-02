@@ -6,6 +6,7 @@ import { HOUR, net, world, type World } from './test-world';
 import { holderListPayload, numbersIn, partsHash } from '../../engine/content/holder-list';
 import { verifyStorageMsg } from '../storage-signing';
 import { giveNumbers } from '../../engine/content/slice-plan';
+import { SLICES_REPAIR_AT } from '../../engine/content/slices';
 import { isChanging, type ChangeOver } from './change-over';
 import type { OwnerLinesDeps } from './owner-lines';
 import { isSliced, type SlicedFile, type SliceFiles } from './slice-files';
@@ -279,6 +280,7 @@ describe('a file in slices', () => {
     expect(await owner.store.getBlock(part)).toEqual(bad);
   }, 120_000);
 
+  // Above SLICES_REPAIR_AT nobody is asked again: who was slow stays out, so not always fifty.
   it('the owner drops its copy, or loses a list: lost slices are still made again', async () => {
     const w = await placed(64), t = fileOf(w), { owner } = w, list = t.slices.lists[0]!.cid, first = [...t.confirmedProviders];
     for (const c of owner.sm.dropsHere(w.root)) await owner.store.deleteBlock(c);
@@ -289,7 +291,7 @@ describe('a file in slices', () => {
     for (const p of first.slice(0, 11)) net.off.add(w.others.find(d => d.pub === p)!.addr);
     vi.spyOn((owner.sm as unknown as { ledger: { isProviderLive(p: string): boolean } }).ledger, 'isProviderLive').mockImplementation(p => !first.slice(0, 11).includes(p));
     t.lastDistributed = 0;
-    await vi.waitFor(async () => { await owner.inner.retryUnconfirmedDistributions(); vi.setSystemTime(Date.now() + 60_000); expect(live(w)).toBe(50); }, { timeout: 90_000, interval: 1_000 });
+    await vi.waitFor(async () => { await owner.inner.retryUnconfirmedDistributions(); vi.setSystemTime(Date.now() + 60_000); expect(live(w)).toBeGreaterThan(SLICES_REPAIR_AT); }, { timeout: 90_000, interval: 1_000 });
     expect(t.letGo).toBeUndefined();                                            // it has brought the parts back for them
   }, 180_000);
 
@@ -301,7 +303,7 @@ describe('a file in slices', () => {
     for (const p of lost) net.off.add(w.others.find(d => d.pub === p)!.addr);
     vi.spyOn((owner.sm as unknown as { ledger: { isProviderLive(p: string): boolean } }).ledger, 'isProviderLive').mockImplementation(p => !lost.includes(p));
     t.lastDistributed = 0;
-    await vi.waitFor(async () => { await owner.inner.retryUnconfirmedDistributions(); vi.setSystemTime(Date.now() + 60_000); expect(live(w)).toBe(50); }, { timeout: 90_000, interval: 1_000 });
+    await vi.waitFor(async () => { await owner.inner.retryUnconfirmedDistributions(); vi.setSystemTime(Date.now() + 60_000); expect(live(w)).toBeGreaterThan(SLICES_REPAIR_AT); }, { timeout: 90_000, interval: 1_000 });
     expect(await hereOf(owner, parts)).toBe(0);
   }, 180_000);
 

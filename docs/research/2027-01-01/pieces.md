@@ -332,6 +332,10 @@ Tested between 56 whole devices and two relays' own code
 
 **The slice list is open** because a stand-in must make slices of a private file while its owner is away, and cannot read the manifest. It says how large the file is and nothing else, which the holders know anyway.
 
+**Over real connections** (MEASURED 2027-01-02, `network/storage/slices-rtc.test.ts`: 68 devices in one process on a laptop, joined by real WebRTC, a file of two 8 MB parts). Fifty have their slices after about 30 seconds. With the storer's own copy gone and ten holders hung up, lost slices are made again. With the storer gone too, a stranger reads the 16 MB in under a second. One process on one computer says nothing of slow lines or of browsers.
+
+It showed two faults, both mended: a storer that could not keep the part it had brought back (a full disk) made no slices from it, and holders who found the storer busy waited for its next round, minutes later.
+
 **The storer keeps no slices.** Fifty slices of a film would take five times its room. Its device works them out once for their names and again, a part at a time, when a holder fetches one.
 
 | Step | What | Needs a reset |
