@@ -49,13 +49,6 @@ export async function readStoredList<T>(file: string): Promise<T[]> {
   return (v ?? []) as T[];
 }
 
-/** {@link writeDurably} for state a later save repairs: a failure is logged, not thrown. */
-export async function atomicWrite(file: string, data: string | Uint8Array, mode = 0o600) {
-  try { await writeDurably(file, data, mode); } catch (e) {
-    console.error(`[Relay] FAILED to persist ${file}: ${(e as { message?: unknown } | null | undefined)?.message ?? e}`);
-  }
-}
-
 /** `job`, one run at a time: a call's run begins after those before it ended, and only its caller sees it fail. */
 export function oneAtATime<A extends unknown[]>(job: (...args: A) => Promise<void>): (...args: A) => Promise<void> {
   let last: Promise<void> = Promise.resolve();

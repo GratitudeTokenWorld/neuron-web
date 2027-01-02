@@ -574,7 +574,7 @@ probes needs the ops ssh key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`).
 - `[Backfill] healed …` / `asked peers for …` / `a peer knows N sender(s) …` — a miss was repaired from a peer.
 - `[Archive] Retired N expired tombstone(s)` (60 s sweep) and `[Archive] File store at cap — dropped N oldest record(s)`.
 - `[SmokeHub] Refused register for … (address in use or invalid)`.
-- `[Relay] FAILED to persist <file>`, `[Relay] <what> not persisted, tried again` — a store write failed; look at once (disk full?). Meanwhile
+- `[Relay] <what> not persisted, tried again` — a store write failed; look at once (disk full?). Meanwhile
   `[Attester] NOT attested…`, `[Rebind] NOT added…` and `… NOT stored…` say what this relay refused because it could not write it down.
 - `[Relay] HTTP error: …` — a route handler threw; the request got a 500.
 - `[Archive] testnet WIPED by … → generation N` — an operator reset, or the follower
@@ -611,7 +611,7 @@ which holds biometrics. Treat both like the identity keys.
   checks held, so the software is wrong. An opening that today's attester set does not vouch for is not
   loaded, never served, and stays in the file (`Loaded N engine block(s) (X refused by today's rules, kept in the file)`).
 - **Every relay state file is written `0o600`** (owner-only) — the default of
-  `atomicWrite` (`relay/persist.ts`).
+  `writeDurably` (`relay/persist.ts`).
   The attester key is consensus-critical (it signs personhood) — guard it, and
   let the **2-attester quorum** (`REQUIRED_ATTESTERS`, floored at 2 in any
   build) be the structural defense so one stolen key isn't enough.

@@ -294,8 +294,8 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
 - A from-scratch re-derivation files everything before it judges anything
   (`PendingCredits.rebuild`, SCREENING §32).
 - Only blocks a replay VALIDATED count under a signature: the archive stores
-  what is signed, not what is valid (SCREENING §30). A referee persists with
-  `durableSaver` (it rejects); `atomicWrite` swallows failures.
+  what is signed, not what is valid (SCREENING §30). Relay stores persist with
+  `durableSaver` (it rejects): what an answer rests on is awaited before the answer leaves.
 - A client holds its own and followed chains only, never its shard's (`network/node/interest.ts`, asked before the
   signature check). A foreign device's chain needs its main's attested open shown, at BOTH doors (gossip, checkpoint
   start), and is counted again in the step that holds it: any free key can sign itself a device. A rule of the node,

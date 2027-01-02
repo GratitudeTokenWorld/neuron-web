@@ -10,7 +10,7 @@
  * of mutable state has exactly one owner module:
  *
  *   config.ts          every env var and shared constant
- *   persist.ts         atomicWrite (crash-safe JSON persistence)
+ *   persist.ts         durableSaver (crash-safe files, each written by one save at a time)
  *   append-log.ts      a file that only grows, for the block archive
  *   identity-keys.ts   peer / signing / attester keys
  *   rate-limit.ts      client IP, loopback exemption, per-IP windows

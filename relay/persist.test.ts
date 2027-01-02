@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { syncDir } from '../src/storage/sync-dir.js';
-import { atomicWrite, durableSaver, writeDurably } from './persist.js';
+import { durableSaver, writeDurably } from './persist.js';
 import * as config from './config.js';
 import { loadAccounts } from './accounts.js';
 import { loadEngineBlocks } from './engine-blocks.js';
@@ -24,7 +24,7 @@ import { loadUsernames } from './usernames.js';
 
 vi.mock('../src/storage/sync-dir.js', () => ({ syncDir: vi.fn(async () => {}) }));
 
-describe('atomicWrite', () => {
+describe('writeDurably', () => {
   it('flushes the directory once the new file has its name, and fails if that fails', async () => {
     const f = join(TEST_DATA_DIR, 'named.json');
     vi.mocked(syncDir).mockImplementationOnce(async dir => { expect(dir).toBe(TEST_DATA_DIR); expect(readFileSync(f, 'utf8')).toBe('1'); });
@@ -37,19 +37,13 @@ describe('atomicWrite', () => {
 
   it('writes the file, keeps the previous copy as .bak, and leaves no .tmp behind', async () => {
     const f = join(TEST_DATA_DIR, 'store.json');
-    await atomicWrite(f, '{"v":1}');
+    await writeDurably(f, '{"v":1}');
     expect(readFileSync(f, 'utf8')).toBe('{"v":1}');
     expect(existsSync(`${f}.bak`)).toBe(false);   // first write: nothing to roll back to
-    await atomicWrite(f, '{"v":2}');
+    await writeDurably(f, '{"v":2}');
     expect(readFileSync(f, 'utf8')).toBe('{"v":2}');
     expect(readFileSync(`${f}.bak`, 'utf8')).toBe('{"v":1}');
     expect(existsSync(`${f}.tmp`)).toBe(false);
-  });
-
-  it('logs and swallows a failure rather than throwing into a timer', async () => {
-    const f = join(TEST_DATA_DIR, 'no-such-dir', 'x.json');
-    await expect(atomicWrite(f, '{}')).resolves.toBeUndefined();
-    expect(existsSync(f)).toBe(false);
   });
 });
 
