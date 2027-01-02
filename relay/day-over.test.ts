@@ -11,7 +11,7 @@ import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { postCheckResult } from '../src/network/account-resolver.js';
 import { attendanceTick, clearAttendance, handleDay, loadAttendance, noteHeard, ringOf, saveAttendance } from './attendance.js';
 import { acceptResult, clearDayChecks, dayFailed, dayPassed, handleCheckResult, loadDayChecks, saveDayChecks } from './day-checks.js';
-import { mayCloseYesterday, setStartedAt } from './day-over.js';
+import { mayCloseYesterday, noteReached, setStartedAt } from './day-over.js';
 import { acceptLines, acceptShelf, clearDayPay, closeDayPay, handleDayPay, loadDayPay, setOwnKey, shownNow, type Archive, type Closing } from './day-pay.js';
 import { dayOverTick } from './day-pay-archive.js';
 import { archiveEngineBlock, clearEngineBlocks, setOpenAdmissionPolicy } from './engine-blocks.js';
@@ -81,6 +81,61 @@ describe('when a relay may close yesterday', () => {
     expect([may(-9, 0, HOUR), may(-9, 0.99, HOUR), may(-9, 1.99, HOUR), may(-9, 2, HOUR), may(3, 5.49, HOUR), may(3, 5.5, HOUR)]).toEqual([false, false, false, true, false, true]);
     // The clock was set back after the start: it waits, and not for ever.
     expect([may(30, 5), may(30, 22.5)]).toEqual([false, true]);
+  });
+});
+
+describe('a relay that stays up and is cut off', () => {
+  /** An app asks each minute, from one hour to another, both counted from midnight. */
+  const asked = (from: number, to: number) => { for (let m = Math.round(from * 60); m <= to * 60; m++) noteReached(NEXT + m * MINUTE); };
+  const may = (hour: number) => mayCloseYesterday(N, NEXT + hour * HOUR);
+
+  it('does not state the day while nobody can reach it, and then waits for the results told again', async () => {
+    const by = drawn();
+    asked(-30, -4);
+    for (let m = -4 * 60; m < 3 * 60; m += 10) await minute(NEXT + m * MINUTE);
+    expect([stated(), shownNow(N, archive, NEXT + 3 * HOUR).size]).toEqual([undefined, 0]);
+    asked(3, 3.5);
+    for (const p of by.slice(0, 2)) expect(acceptResult(N, result(p), NEXT + 3.5 * HOUR, me.pub)).toBe('stored');
+    asked(3.5, 4.5);
+    await minute(NEXT + 4.5 * HOUR - 1);
+    expect(stated()).toBeUndefined();
+    await minute(NEXT + 4.5 * HOUR);
+    expect([stated(), shownNow(N, archive, NEXT + 5 * HOUR).get(holder.pub)]).toEqual([[holder.pub], KEPT]);
+  });
+
+  it('closes the day before the next one begins though the line never comes back', async () => {
+    asked(-30, -4);
+    await minute(NEXT + 22.5 * HOUR - 1);
+    expect(stated()).toBeUndefined();
+    await minute(NEXT + 22.5 * HOUR);
+    expect(stated()).toEqual([]);
+  });
+
+  it('waits also after a cut that ended before one, after each new one, and after a start with the line down', () => {
+    asked(-30, -2);
+    asked(0.5, 1.99);
+    expect([may(1), may(1.99)]).toEqual([false, false]);
+    asked(2, 2);
+    expect(may(2)).toBe(true);
+    asked(3, 4.4);
+    expect(may(4.4)).toBe(false);
+    asked(4.4, 4.5);
+    expect(may(4.5)).toBe(true);
+    setStartedAt(NEXT - 3 * HOUR);
+    noteReached(NEXT - 3 * HOUR);
+    expect(may(1)).toBe(false);
+    asked(5, 6.49);
+    expect(may(6.49)).toBe(false);
+    asked(6.5, 6.5);
+    expect(may(6.5)).toBe(true);
+  });
+
+  it('is not one that misses a few minutes, and a cut before yesterday began is long over: closed at one, without a ring too', () => {
+    clearAttendance();
+    asked(-60, -40);
+    asked(-30, 0.5);
+    asked(0.5 + 5 / 60, 1);
+    expect([may(0.99), may(1)]).toEqual([false, true]);
   });
 });
 
@@ -205,6 +260,7 @@ describe('the wait while another referee is away', () => {
     await tick(NEXT + MINUTE);
     expect(ringOf(N, D)).toBeUndefined();
     expect(acceptResult(N, result(all[2]!), NEXT + MINUTE, me.pub)).toBe('not-yet');
+    for (let m = -25 * 60; m <= 60; m++) noteReached(NEXT + m * MINUTE);   // the other referee is away, the apps are not
     await minute(NEXT + HOUR - 1);
     expect(stated()).toBeUndefined();
     await minute(NEXT + HOUR);

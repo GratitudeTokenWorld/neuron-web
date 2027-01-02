@@ -4,7 +4,11 @@ import { createServer } from 'http';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import { readFileSync } from 'node:fs';
+import { noteReached } from './day-over.js';
 import { createRelayHttpServer, listenOrExit, openDoor, shutDoor } from './http.js';
+
+vi.mock('./config.js', async (original) => ({ ...(await original<typeof import('./config.js')>()), PEER_RELAYS: ['/ip4/198.51.100.9/tcp/9091/p2p/x'] }));
+vi.mock('./day-over.js', async (original) => ({ ...(await original<typeof import('./day-over.js')>()), noteReached: vi.fn() }));
 
 const servers: Server[] = [];
 const make = () => { const s = createServer(); servers.push(s); return s; };
@@ -76,5 +80,19 @@ describe('a browser may post to every relay, not only the one its page came from
       if (pre.status !== 204 || !/Content-Type/.test(pre.headers.get('access-control-allow-headers') ?? '')) no.push(r);
     }
     expect(no).toEqual([]);
+  });
+});
+
+describe('who shows that this relay can be reached (day-over.ts)', () => {
+  it('an app, whatever it asks; not another relay', async () => {
+    const s = createRelayHttpServer({} as Parameters<typeof createRelayHttpServer>[0]), noted = vi.mocked(noteReached);
+    servers.push(s);
+    await new Promise<void>(r => s.listen(0, '127.0.0.1', r));
+    const from = async (ip?: string, path = '/none') => {
+      noted.mockClear();
+      await (await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}${path}`, { headers: ip ? { 'x-forwarded-for': ip } : {} })).arrayBuffer();
+      return noted.mock.calls.length;
+    };
+    expect([await from('203.0.113.5'), await from('203.0.113.5', '/check-result'), await from('198.51.100.9'), await from()]).toEqual([1, 1, 0, 1]);
   });
 });

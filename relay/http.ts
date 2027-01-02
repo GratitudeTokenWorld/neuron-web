@@ -27,6 +27,8 @@ import type { AttesterKey } from './identity-keys.js';
 import { dayOf } from '../src/engine/content/checker-draw.js';
 import { handleDay, handleDayFirst, humansOn, isPeerRelay, refereesOf } from './attendance.js';
 import { DRAWN_FROM, handleCheckResult, handleSeats } from './day-checks.js';
+import { noteReached } from './day-over.js';
+import { getClientIp, isLoopbackIp } from './rate-limit.js';
 import { handleOpenLog } from './open-log.js';
 import { handleLinkGet, handleLinkPost } from './link.js';
 import { handleVote, handleVotes, handleVoteSync } from './votes.js';
@@ -118,6 +120,7 @@ const isPostedAcross = (url: string): boolean => POSTED_EXACTLY.has(url) || POST
 /** `server`: one that already holds the port (server.ts takes it before it opens a store). */
 export function createRelayHttpServer(ctx: RelayHttpContext, server: Server = createServer()): Server {
   return server.on('request', async (req: IncomingMessage, res: ServerResponse) => {
+    if (isLoopbackIp(getClientIp(req)) || !isPeerRelay(req)) noteReached();
     // CORS preflight for the JSON-POST endpoints; the judge's are its own. GET endpoints stay preflight-free by using query params only.
     if (isPostedAcross(req.url ?? '')) {
       res.setHeader('Access-Control-Allow-Origin', '*');
