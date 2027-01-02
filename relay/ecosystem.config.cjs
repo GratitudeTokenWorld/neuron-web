@@ -34,6 +34,9 @@ module.exports = {
       restart_delay: 2000,
       exp_backoff_restart_delay: 200,
 
+      // Time to write the stores on a stop, before pm2 kills the relay. ASSUMED: no large store was measured.
+      kill_timeout: 15_000,
+
       // Logs (rotation itself is handled by the pm2-logrotate module — see
       // docs/SUPERNODE.md → Operational hardening).
       merge_logs: true,

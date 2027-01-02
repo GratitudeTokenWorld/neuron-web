@@ -605,7 +605,7 @@ which holds biometrics. Treat both like the identity keys.
   An attestation, a rebind, and a yes to a posted share or key blob leave only once what they rest on is on disk;
   if it cannot be written they are refused, and a face, a name or a share that was noted for them is taken back.
   The same holds for a posted holder list. Account and file records come by gossip, which is not answered: they are
-  written within 5 s, and one lost in a crash is told again by its owner. The `.tmp`/`.bak` sidecars are gitignored.
+  written within 5 s, and one lost in a crash is told again by its owner. A clean stop writes them all. The `.tmp`/`.bak` sidecars are gitignored.
 - **Verify-on-load.** The engine-block archive re-decodes + hash/signature-checks
   every entry on boot. One that fails stops the relay (`[Relay] FATAL: not started: …`, exit 1): the file's own
   checks held, so the software is wrong. An opening that today's attester set does not vouch for is not
@@ -662,6 +662,9 @@ pm2 jlist    # confirm pm2_env.PEER_RELAYS survived
 The archive lives in RAM today, so the real fix for memory-at-scale is the
 on-disk LSM store (Tier 3 / *Scaling*), not a tighter cap. The same file sets
 the crash policy: up to 15 restarts, and a start counts as healthy after 30 s.
+Told to stop (`SIGINT`, `SIGTERM`), the relay hangs up on callers, stops libp2p (5 s at most) and then writes every store.
+The file gives it 15 s for that (`kill_timeout`; ASSUMED, no large store was measured) before pm2 kills it. A
+box whose relay was started from an older copy of the file has pm2's own, shorter limit until `pm2 delete` and `pm2 start`.
 
 **3. Raise the file-descriptor limit** (this *helps* scaling — libp2p opens many
 fds; the default 1024 is exhausted as connections grow):

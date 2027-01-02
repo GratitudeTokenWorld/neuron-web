@@ -1,13 +1,20 @@
 import { TEST_DATA_DIR } from './test-data-dir.js';
 import { spawn } from 'child_process';
-import { createServer } from 'net';
+import { createServer, type Server } from 'net';
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { afterEach, expect, it } from 'vitest';
 
-// Windows has no SIGTERM to send: a line on stdin stands for it, and the last step, the exit itself, is only said.
-const STOPPABLE = `data:text/javascript,${encodeURIComponent("process.stdin.once('data', () => { process.exit = () => console.log('STORES WRITTEN'); process.emit('SIGTERM'); })")}`;
+// Windows has no SIGTERM to send: a line on stdin stands for it, twice, and the last step, the exit itself, is only said.
+// A name is taken just before, in no file yet; the timer that writes it otherwise is set never to come.
+const STOPPABLE = `data:text/javascript,${encodeURIComponent(`
+  const every = setInterval; globalThis.setInterval = (f, ms, ...a) => every(f, ms === 5000 ? 2 ** 30 : ms, ...a);
+  process.stdin.once('data', async () => {
+    const names = await import('${new URL('./usernames.ts', import.meta.url).href}');
+    names.usernameRegistry.set('testnet:late', { accountId: 'key-late', nid: 'n' }); names.markUsernamesDirty();
+    process.exit = () => console.log('STORES WRITTEN'); process.emit('SIGTERM'); process.emit('SIGINT');
+  })`)}`;
 const started: { kill: () => void; ended: Promise<unknown> }[] = [];
 /** The real relay program on `dir`; `ended` gives its exit code. */
 function relay(dir: string) {
@@ -62,4 +69,18 @@ it('a relay told to stop keeps the port until its stores are written: one starte
     const s = createServer().once('error', (e: NodeJS.ErrnoException) => ok(e.code)).listen(39392, '127.0.0.1', () => s.close(() => ok('free')));
   });
   expect(taken).toBe('EADDRINUSE');
+  expect(readFileSync(names, 'utf8')).toContain('key-late');
+  await new Promise(ok => setTimeout(ok, 1_000));
+  expect(r.said.match(/STORES WRITTEN/g)).toHaveLength(1);
+}, 150_000);
+
+it('a relay without libp2p writes its stores too when it is told to stop', async () => {
+  const held = await Promise.all([39390, 39391].map(port => new Promise<Server>(ok => { const s = createServer().listen(port, '127.0.0.1', () => ok(s)); })));
+  try {
+    const dir = dirOf('alone'), r = relay(dir);
+    await until(() => r.said.includes('libp2p failed to start'));
+    r.stop();
+    await until(() => r.said.includes('STORES WRITTEN'));
+    expect(readFileSync(join(dir, '.relay-usernames.json'), 'utf8')).toContain('key-late');
+  } finally { await Promise.all(held.map(s => new Promise(ok => s.close(ok)))); }
 }, 150_000);

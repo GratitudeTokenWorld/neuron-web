@@ -55,7 +55,7 @@ import { pickSet } from './judge/tickets.js';
 import { peerAbleAsker } from './judge/absence.js';
 import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { loadUsernames, saveUsernames } from './usernames.js';
-import { continueWipe, loadGeneration, loadOperators, saveOperators, wipeUnfinished } from './generation.js';
+import { continueWipe, loadGeneration, loadOperators, saveOperators, saveStores, wipeUnfinished } from './generation.js';
 import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
 import { admissionPolicyFor, engineBlockStore, loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy, judgedBy } from './engine-blocks.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
@@ -74,21 +74,21 @@ import { loadSendOutcomes, reconcileTentative, saveSendOutcomes } from './send-o
 import { loadSubCuts, saveSubCuts } from './sub-cuts.js';
 import { loadUnseen, saveUnseen, sweepUnseen } from './unseen-locks.js';
 import { loadUbiPot, saveUbiPot, potEventsOf } from './ubi-pot.js';
-import { loadDayChecks, saveDayChecks } from './day-checks.js';
+import { loadDayChecks } from './day-checks.js';
 import { closeDayPay, loadDayPay, MAX_ANSWER, setOwnKey } from './day-pay.js';
 import { closingOf, dayOverTick, givesDepsOf } from './day-pay-archive.js';
-import { loadGives, saveGives } from './gives.js';
-import { loadVotes, saveVotes, votesTick } from './votes.js';
-import { labelsTick, loadLabels, saveLabels } from './labels.js';
+import { loadGives } from './gives.js';
+import { loadVotes, votesTick } from './votes.js';
+import { labelsTick, loadLabels } from './labels.js';
 import { labelDepsOf } from './label-archive.js';
 import { voteDepsOf } from './vote-archive.js';
-import { loadOpenLog, openLogTick, saveOpenLog, setLogKey } from './open-log.js';
-import { loadOwnChecks, saveOwnChecks } from './own-checks.js';
-import { loadPresenceHistory, presenceHistoryTick, savePresenceHistory } from './presence-history.js';
+import { loadOpenLog, openLogTick, setLogKey } from './open-log.js';
+import { loadOwnChecks } from './own-checks.js';
+import { loadPresenceHistory, presenceHistoryTick } from './presence-history.js';
 import { attendanceTick, heardOn, loadAttendance, isRevoked, noteHeard, personsOf, refereesOf, saveAttendance } from './attendance.js';
 import { relayCheckpointPolicy, setD21Overrides } from './checkpoints.js';
 import { attachSmokeHub } from './smoke-hub.js';
-import { startP2P } from './p2p.js';
+import { startP2P, type RelayNode } from './p2p.js';
 
 // gossipsub 14.x ↔ libp2p 3.x interop shims, shared with the browser build
 // (src/network/gossipsub-compat.ts).
@@ -120,6 +120,9 @@ function startTimers() {
   every(5_000, continueWipe, 'the testnet wipe');
   every(5_000, async () => { await Promise.all([saveSendOutcomes(), saveSubCuts(), saveUnseen(), saveUbiPot()]); }, 'referee state');
 }
+
+/** Well within the time pm2 gives a relay to stop (ecosystem.config.cjs → kill_timeout). */
+const NODE_STOP_MS = 5_000;
 
 /** Once HTTP is up it goes on serving, whatever fails after it. */
 let serving = false;
@@ -167,6 +170,22 @@ async function main() {
   // Cut off by a crash or a stop: done from this disk, with no other relay asked, and before anybody is answered.
   await continueWipe();
   startTimers();
+
+  // Not only once libp2p runs: without it the relay serves too, and has as much to write.
+  let node: RelayNode | null = null, stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;   // npm and pm2 may both send the signal
+    stopping = true;
+    shutDoor(httpServer);   // not closed: the port stays ours while the stores are written
+    // Nothing more comes in, then all is written. Should libp2p hang, it must not take the stores with it.
+    await Promise.race([Promise.resolve(node?.stop()).catch((e) => console.error('[Relay] libp2p did not stop:', e)), new Promise(r => setTimeout(r, NODE_STOP_MS))]);
+    await saveStores().catch(() => {});   // each failure is logged there
+    try { closeDayPay(); } catch (e) { console.error('[Relay] the day\'s pay was not closed:', e); }
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
   if (ARCHIVE_ENABLED) retireExpiredTombstones();
@@ -257,30 +276,10 @@ async function main() {
 
   // ── Start libp2p node ────────────────────────────────────────────────────────
   // If libp2p fails (e.g. EADDRINUSE) the HTTP server stays up.
-  const node = await startP2P(privKey);
+  node = await startP2P(privKey);
   if (!node) return; // main() resolves normally; httpServer keeps the process alive
 
   relayAddrs = node.getMultiaddrs().map(a => a.toString());
-
-  // ── Graceful shutdown ─────────────────────────────────────────────────────
-
-  const shutdown = async () => {
-    shutDoor(httpServer);   // not closed: the port stays ours while the stores are written
-    await saveAttendance().catch(() => {});
-    await savePresenceHistory().catch(() => {});
-    await saveGives().catch(() => {});
-    await saveOpenLog().catch(() => {});
-    await saveVotes().catch(() => {});
-    await saveLabels().catch(() => {});
-    await saveDayChecks().catch(() => {});
-    closeDayPay();
-    await saveOwnChecks().catch(() => {});
-    await node.stop();
-    process.exit(0);
-  };
-
-  process.on('SIGINT',  shutdown);
-  process.on('SIGTERM', shutdown);
 }
 
 main().catch(err => {
