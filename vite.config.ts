@@ -82,10 +82,6 @@ export default defineConfig(({ command }) => {
         timeout: 0,
         proxyTimeout: 0,
       },
-      '/smoke-hub': {
-        target: 'ws://localhost:9092',
-        ws: true,
-      },
       // NOTE: /log-reload is handled by a dev middleware in libp2pRelay() (not
       // proxied here) so a not-yet-started relay doesn't spam ECONNREFUSED.
       // D14 judge: tickets over HTTP, the judged session and the spot-check over websockets.

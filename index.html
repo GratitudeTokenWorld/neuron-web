@@ -2163,7 +2163,6 @@
               <li><strong>Identity attester</strong> - judges a live face check or spot-checks one judged by another relay, matches the face against the faces it has seen and signs a personhood attestation; holds one piece of each account's recovery share</li>
               <li><strong>Cosigner and referee</strong> - cosigns checkpoints after replaying the chain, and referees recalls and device revocations (more than half of the relays must sign)</li>
               <li><strong>STUN / TURN</strong> - coturn on port 3478 of each relay. No third-party ICE servers are used</li>
-              <li><strong>Smoke hub fallback</strong> (<code>/smoke-hub</code>) - WebSocket signaling for smoke WebRTC when GossipSub is unavailable</li>
             </ul>
             <h3>Developer commands</h3>
             <ul>
@@ -3008,7 +3007,7 @@ interface Person {
                   <tr><td>Consensus</td><td>Optimistic application + fraud proofs (5 s challenge window); VRF committee finality (64 seats per shard, 2/3)</td></tr>
                   <tr><td>P2P</td><td>libp2p - WebRTC, WebSocket, circuit relay v2, GossipSub (Kademlia DHT client-mode, not used for content)</td></tr>
                 <tr><td>Content storage</td><td>@sinclair/smoke - SHA-256 CIDs, AES-256-GCM, HTTP-over-WebRTC</td></tr>
-                <tr><td>Smoke signaling</td><td>GossipSub topics (primary); relay /smoke-hub WebSocket (fallback)</td></tr>
+                <tr><td>Smoke signaling</td><td>GossipSub topics, one per device</td></tr>
                 <tr><td>Storage scoring</td><td>Latency &#215; spot-check pass rate, from this node's own observations (selection only, never pay)</td></tr>
                   <tr><td>Local persistence</td><td>IndexedDB + OPFS - held chains, account records, key blobs, content</td></tr>
                   <tr><td>Contracts</td><td>None - no contract VM by design; NFTs are native block types</td></tr>

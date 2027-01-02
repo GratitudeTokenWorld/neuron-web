@@ -1,8 +1,8 @@
 /**
  * Storage messages (cache and delete requests, custody receipts) ride the
  * smoke signalling channel to the one peer they name (DECISIONS.md D8): the
- * per-peer topic `neuronchain/{network}/ws/{peerId}` through the relays, or
- * the relay's /smoke-hub without libp2p. Only the addressee subscribes.
+ * per-peer topic `neuronchain/{network}/ws/{peerId}` through the relays. Only
+ * the addressee is meant to subscribe.
  *
  * Not a WebRTC dial: a request that needs one fails whenever the dial does,
  * and a dial that once failed stays failed (smoke keeps the dead

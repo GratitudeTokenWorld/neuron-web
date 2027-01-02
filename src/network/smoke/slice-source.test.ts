@@ -21,7 +21,7 @@ function node(fetch: (url: string, init?: RequestInit) => Promise<Response> = as
     has: async (c: string) => files.has(`/blocks/${c}`), read: async (c: string) => files.get(`/blocks/${c}`) ?? null,
     write: async (c: string, d: Uint8Array) => { files.set(`/blocks/${c}`, d); }, delete: async (c: string) => { files.delete(`/blocks/${c}`); },
   };
-  const store = new SmokeStore('ws://unused');
+  const store = new SmokeStore();
   Object.assign(store as unknown as Record<string, unknown>, { fs, blocks, started: true, writes: fs, network: { Http: { fetch }, WebRtc: { terminate: async () => {} } } });
   const serve = createBlockHandler({ fs: fs as never, opfs: { available: true, read: async () => undefined } as never, blocks: blocks as never, onBlockPush: () => undefined, slice: ref => store.slices.serve(ref) });
   return { store, files, serve };

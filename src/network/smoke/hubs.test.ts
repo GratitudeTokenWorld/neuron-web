@@ -1,9 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  GossipSubHub, RelayHub, webrtcSignalTopic, SIGNAL_GAP_MS, MAX_HELD_SIGNALS, SUBSCRIBER_WAIT_MS, MAX_WAITING_TARGETS, MAX_WAITING_SIGNALS, MAX_WAITING_BYTES,
+  GossipSubHub, webrtcSignalTopic, SIGNAL_GAP_MS, MAX_HELD_SIGNALS, SUBSCRIBER_WAIT_MS, MAX_WAITING_TARGETS, MAX_WAITING_SIGNALS, MAX_WAITING_BYTES,
   type GossipSubAdapter,
 } from './hubs';
-import { verifyHubRegister } from './hub-register';
 
 function fakeAdapter(peerId: string) {
   const target = new EventTarget();
@@ -200,60 +199,6 @@ describe('GossipSubHub — the sender\'s order survives gossip reordering', () =
 });
 
 const flush = () => new Promise(r => setTimeout(r, 0));
-
-/** The relay's /smoke-hub as the client sees it (relay/smoke-hub.test.ts drives the real one). */
-class FakeHubSocket {
-  static readonly OPEN = 1;
-  static last: FakeHubSocket | null = null;
-  readyState = 0;
-  readonly sent: string[] = [];
-  onopen: (() => void) | null = null;
-  onmessage: ((e: { data: string }) => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor(readonly url: string) {
-    FakeHubSocket.last = this;
-    queueMicrotask(() => { this.readyState = 1; this.onopen?.(); });
-  }
-  send(data: string) { this.sent.push(data); }
-  close() { this.readyState = 3; }
-  /** A frame from the hub. */
-  deliver(msg: unknown) { this.onmessage?.({ data: JSON.stringify(msg) }); }
-}
-
-describe('RelayHub — proving its address to /smoke-hub', () => {
-  afterEach(() => { vi.unstubAllGlobals(); });
-
-  it("registers only in answer to the hub's challenge, signed by the address's own key over that nonce", async () => {
-    vi.stubGlobal('WebSocket', FakeHubSocket);
-    const hub = new RelayHub('ws://hub/smoke-hub');
-    const sock = FakeHubSocket.last!;
-    await new Promise(r => setTimeout(r, 0));          // open fired
-    sock.deliver({ type: 'challenge', nonce: 'nonce-1' });
-    const address = await hub.address();
-    expect(address).toMatch(/^0[23][0-9a-f]{64}$/);
-    expect(sock.sent).toHaveLength(1);
-    const reg = JSON.parse(sock.sent[0]) as { type: string; address: string; signature: string };
-    expect(reg).toMatchObject({ type: 'register', address });
-    expect(verifyHubRegister(address, 'nonce-1', reg.signature)).toBe(true);
-    expect(verifyHubRegister(address, 'nonce-2', reg.signature)).toBe(false);
-
-    const got: unknown[] = [];
-    hub.receive(m => got.push(m.data));
-    sock.deliver({ to: address, from: 'peer', data: 'offer' });
-    expect(got).toEqual(['offer']);
-  });
-
-  it('mints a fresh address per connection', async () => {
-    vi.stubGlobal('WebSocket', FakeHubSocket);
-    const addrs: string[] = [];
-    for (let i = 0; i < 2; i++) {
-      const hub = new RelayHub('ws://hub/smoke-hub');
-      FakeHubSocket.last!.deliver({ type: 'challenge', nonce: `n${i}` });
-      addrs.push(await hub.address());
-    }
-    expect(addrs[0]).not.toBe(addrs[1]);
-  });
-});
 
 describe('the signal topic crosses the relays', () => {
   it('is one the relay mirrors — since D8 deleted the peer dials it has no other path', async () => {

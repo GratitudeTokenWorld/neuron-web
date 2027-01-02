@@ -128,8 +128,8 @@ fresh identities and new IPs. Earlier boxes' addresses are in HISTORY.md → §1
 | `neuron-relay-3` | 185.104.181.42 | 2a06:1fc0:0:1::811 | `185-104-181-42.nip.io` | `12D3KooWKkBQZpjpP3wMd8TX7Kh5vC5JNBLZLpX6bwRQQVoTDTqg` |
 
 **TLS (since 2026-12-19).** Each box runs Caddy on 443 for its hostname:
-`https://<host>/…` → the HTTP API (9092, including the `/smoke-hub`
-WebSocket) and `wss://<host>/relay-ws` → libp2p WebSocket (9090). Clients bake
+`https://<host>/…` → the HTTP API (9092, including the judge's
+WebSockets) and `wss://<host>/relay-ws` → libp2p WebSocket (9090). Clients bake
 `/dns4/<host>/tcp/443/wss/http-path/relay-ws/p2p/<peerId>` and derive the API
 base `https://<host>` from it; `PEER_RELAYS` federation stays on
 `/ip4/<ip>/tcp/9091`. Port 80 serves only the ACME challenge and a redirect.

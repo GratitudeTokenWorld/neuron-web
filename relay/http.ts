@@ -50,7 +50,7 @@ export interface RelayHttpContext {
   attester: AttesterKey;
   /** Empty until libp2p has started (relay-info's `ready: false`). */
   relayAddrs: () => string[];
-  /** D14: `/judge/*` (tickets, status; the sockets are upgrades, see smoke-hub.ts). */
+  /** D14: `/judge/*` (tickets, status; the sockets are upgrades, see server.ts). */
   judge?: JudgeService;
 }
 

@@ -11,7 +11,7 @@ export function refreshNode() {
   const s = api.getStats();
   const uptime = fmtUptime(s.uptime);
   $('#nodeStats').innerHTML = `
-    <div class="stat-item"><div class="stat-label">Status</div><div class="stat-value small" style="color:${s.status === 'stopped' ? 'var(--danger)' : s.status === 'validating' ? 'var(--success)' : 'var(--accent)'}">${s.status.toUpperCase()}</div></div>
+    <div class="stat-item"><div class="stat-label">Status</div><div class="stat-value small" style="color:${s.status === 'stopped' ? 'var(--danger)' : 'var(--accent)'}">${s.status.toUpperCase()}</div></div>
     <div class="stat-item"><div class="stat-label">Uptime</div><div class="stat-value">${uptime}</div></div>
     <div class="stat-item"><div class="stat-label">Peer ID</div><div class="stat-value small">${escHtml(trunc(s.peerId, 16))}</div></div>
     <div class="stat-item"><div class="stat-label">Network</div><div class="stat-value small">${s.network}</div></div>

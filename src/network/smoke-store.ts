@@ -22,7 +22,7 @@ import {
   ContentMeta, StreamChunk, FullMeta, STREAM_CHUNK_SIZE,
   isChunked, splitChunks, chunksForRange, sliceChunk, manifestSubCids,
 } from './smoke/manifest';
-import { GossipSubAdapter, GossipSubHub, RelayHub } from './smoke/hubs';
+import { GossipSubAdapter, GossipSubHub } from './smoke/hubs';
 import { readBody } from './smoke/read-body';
 import { withStorageChannel, storageSignal, type SignalHub } from './smoke/storage-channel';
 import { PeerFallbacks, planFetch, fetchInStages, PROBE_BYTES, type BlockSource } from './smoke/peer-fetch';
@@ -53,8 +53,6 @@ export type { ContentMeta, StreamChunk, GossipSubAdapter, LocalBlocks, RecordFs 
 
 /** What a node off the browser gives: none is guessed there. The browser's defaults stay its own. */
 export interface SmokeStoreOptions {
-  /** The relay's `/smoke-hub`; needed only when `start()` is given no gossip adapter. */
-  hubUrl?: string;
   /** Block bytes; default the browser's smoke FS + OPFS. */
   blocks?: LocalBlocks;
   /** The record files; default the browser's IndexedDB. Given, `blocks` must be too. */
@@ -167,7 +165,6 @@ export class SmokeStore {
   /** The signalling hub smoke uses, with the storage channel split off it. */
   private hub?: SignalHub;
   private fs!: RecordFs;
-  private hubUrl: string | undefined;
   private readonly records?: RecordFs;
   private started = false;
   /** Set by StorageManager; every app read path reports through `readBlock`. */
@@ -269,10 +266,8 @@ export class SmokeStore {
   /** Called when a block arrives via push (POST); StorageManager issues a receipt. */
   private blockPushHandler?: BlockPushHandler;
 
-  constructor(options?: string | SmokeStoreOptions) {
-    const o = typeof options === 'string' ? { hubUrl: options } : options ?? {};
+  constructor(o: SmokeStoreOptions = {}) {
     if (o.records && !o.blocks) throw new Error('SmokeStore: records given without blocks');
-    this.hubUrl = o.hubUrl ?? SmokeStore.defaultHubUrl();
     this.records = o.records;
     this.filler = o.filler ?? (o.blocks ? undefined : new OpfsFiller());
     this.blocks = o.blocks ?? new BrowserBlocks({
@@ -322,19 +317,10 @@ export class SmokeStore {
     if (missing.length) await this.lostWithBlocks(missing);
   }
 
-  /** The page's own relay; off a page there is none to guess. */
-  private static defaultHubUrl(): string | undefined {
-    if (typeof window === 'undefined') return undefined;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${window.location.host}/smoke-hub`;
-  }
-
-  async start(gsAdapter?: GossipSubAdapter): Promise<void> {
+  async start(gsAdapter: GossipSubAdapter): Promise<void> {
     if (this.started) return;
-    if (!gsAdapter && !this.hubUrl) throw new Error('SmokeStore: no signalling hub given');
 
-    const raw = gsAdapter ? new GossipSubHub(gsAdapter) : new RelayHub(this.hubUrl!);
-    this.hub = withStorageChannel(raw as unknown as SignalHub, () => this.onStorageMessage);
+    this.hub = withStorageChannel(new GossipSubHub(gsAdapter) as unknown as SignalHub, () => this.onStorageMessage);
     this.network = new Network({ hub: this.hub as never });
     this.fs = this.records ?? await FileSystem.open('neuronchain-smoke-blocks');
     await this.fs.mkdir('/blocks');
@@ -380,7 +366,7 @@ export class SmokeStore {
     this.started = true;
     const early = this.goneBeforeStart.splice(0);
     if (early.length) await this.lostWithBlocks(early);
-    console.log('[SmokeStore] Started, hub:', gsAdapter ? 'GossipSub' : this.hubUrl);
+    console.log('[SmokeStore] Started');
   }
 
   async stop(): Promise<void> {

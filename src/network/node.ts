@@ -49,7 +49,7 @@ import { FutureDeferrals } from '../engine/net/future-deferrals';
 import { discoveryRetryDelay, discoveryPollMs } from './node/discovery';
 
 export interface NodeStats {
-  status: 'stopped' | 'running' | 'validating';
+  status: 'stopped' | 'running';
   uptime: number;
   network: NetworkType;
   peerId: string;
@@ -92,7 +92,7 @@ export class NeuronNode extends EventEmitter {
   /** A server's rule for its own chain (node/own-writes.ts); never set in the browser. */
   private ownWriteGate: OwnWriteGate | undefined;
 
-  private status: 'stopped' | 'running' | 'validating' = 'stopped';
+  private status: 'stopped' | 'running' = 'stopped';
   private startTime: number | null = null;
   private resyncInterval: ReturnType<typeof setInterval> | null = null;
   private publishInterval: ReturnType<typeof setInterval> | null = null;
@@ -728,7 +728,6 @@ export class NeuronNode extends EventEmitter {
   }
 
   async stop(): Promise<void> {
-    this.stopValidating();
     if (this.resyncInterval) { clearInterval(this.resyncInterval); this.resyncInterval = null; }
     if (this.publishInterval) { clearInterval(this.publishInterval); this.publishInterval = null; }
     if (this.relayLivenessInterval) { clearInterval(this.relayLivenessInterval); this.relayLivenessInterval = null; }
@@ -754,16 +753,6 @@ export class NeuronNode extends EventEmitter {
     this.status = 'stopped';
     this.startTime = null;
     this.emit('node:stopped');
-  }
-
-  startValidating(): void {
-    if (this.status === 'stopped') return;
-    this.status = 'validating';
-    this.emit('validating:started');
-  }
-
-  stopValidating(): void {
-    if (this.status === 'validating') { this.status = 'running'; this.emit('validating:stopped'); }
   }
 
   // ── Public API ────────────────────────────────────────────────────────────

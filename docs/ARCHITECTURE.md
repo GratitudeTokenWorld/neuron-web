@@ -2130,7 +2130,7 @@ still fill the disk; `bytesUsed` counts data, not headers, so very small blocks
 cost more disk than it says.
 
 A browser page can read and push blocks to such a server over WebRTC
-(`src/storage-node/rtc-adapter.ts`, driven by `scripts/storage-node-proof/`;
+(`src/storage-node/rtc-adapter.ts`;
 research/2026-12-26/storage-node-browser-proof.md) — a proof, used by nothing in
 the app.
 
@@ -3401,7 +3401,7 @@ Not security findings, recorded so they are not lost:
   public ones; nothing reads them).
 - **Built, with no caller** (`git grep` before believing any of them is wired):
   `EngineLedger.createUpdate` (profile updates travel in the signed account
-  record, not on chain); `NeuronNode.startValidating`; and
+  record, not on chain); and
   the post-quantum keys, which are generated and sealed with
   every account while nothing signs or encapsulates with them.
 - Dev and test only: `e2e/device.ts` → `RELAY_BASES` defaults to localhost
@@ -3442,7 +3442,7 @@ Not security findings, recorded so they are not lost:
   blocks in all). The hashing went on 2027-01-02: a block is checked in `O(log n)`
   (`core/accumulator.ts → LogTree`; 64 ms at 16k blocks before, MEASURED), and only a tree not
   asked about lately is made again. `/head-proof` and `/token` answer an address 300 times a minute (ASSUMED).
-- `/smoke-hub` + `RelayHub` (the libp2p-less fallback) has no caller; anyone may
+- Anyone may
   subscribe to `neuronchain/<net>/ws/<peerId>` and read offers (SDP/ICE, i.e. IP
   addresses) — fixing that means encrypting signalling to the target's key.
 

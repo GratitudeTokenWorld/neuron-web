@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 /** Every route the relay answers is in the table of docs/SUPERNODE.md, and nothing there is made up. */
 describe('the relay API and its table', () => {
   const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
-  const code = ['./http.ts', './judge/service.ts', './server.ts', './smoke-hub.ts'].map(read).join('\n');
+  const code = ['./http.ts', './judge/service.ts', './server.ts'].map(read).join('\n');
   const answered = new Set([...code.matchAll(/(?:url|pathname)(?:\?\.|\.)?(?:startsWith\(| === )'(\/[a-z/-]+)/g)].map(m => m[1]!.replace(/[/-]$/, '')));
   const written = new Set([...read('../docs/SUPERNODE.md').matchAll(/`(?:GET|POST|WS) (\/[a-z/-]+)/g)].map(m => m[1]!.replace(/[/-]$/, '')));
 

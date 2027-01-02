@@ -42,7 +42,7 @@ function storeOverMemoryFs() {
     delete: async (p: string) => { files.delete(p); },
     readdir: async (dir: string) => [...files.keys()].filter(p => p.startsWith(`${dir}/`)).map(p => p.slice(dir.length + 1)),
   };
-  const store = new SmokeStore('ws://unused');
+  const store = new SmokeStore();
   Object.assign(store as unknown as Record<string, unknown>, { fs, started: true });
   return { store, files };
 }
@@ -221,7 +221,7 @@ describe('SmokeStore — a browser with no more room', () => {
 describe('SmokeStore.sendStorageMessage — to the party, on the signalling channel (D8)', () => {
   function sender(started = true) {
     const sent: Array<{ to: string; data: unknown }> = [];
-    const store = new SmokeStore('ws://unused');
+    const store = new SmokeStore();
     Object.assign(store as unknown as Record<string, unknown>, { started, hub: { send: (m: { to: string; data: unknown }) => sent.push(m) } });
     return { store, sent };
   }
@@ -247,7 +247,7 @@ describe('SmokeStore.sendStorageMessage — to the party, on the signalling chan
 
 /** A started store whose smoke network is `http` + a terminate spy — no WebRTC. */
 function storeWith(fetch: (url: string, init?: RequestInit) => Promise<Response>) {
-  const store = new SmokeStore('ws://unused');
+  const store = new SmokeStore();
   const terminate = vi.fn(async (_peer: string) => {});
   const fake = store as unknown as { network: unknown; started: boolean };
   fake.network = { Http: { fetch }, WebRtc: { terminate } };
@@ -548,8 +548,7 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
   }
   const gossip = { peerId: 'me', networkId: 'testnet', publish: () => {}, subscribe: () => {}, addEventListener: () => {}, removeEventListener: () => {} };
 
-  it('no hub is guessed off a page: start without one and without gossip refuses', async () => {
-    await expect(new SmokeStore().start()).rejects.toThrow(/no signalling hub given/);
+  it('records without blocks are refused', () => {
     expect(() => new SmokeStore({ records: injected().records })).toThrow(/records given without blocks/);
   });
 
@@ -596,7 +595,7 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
   });
 
   it('a browser store leases nothing and has nothing to lapse', async () => {
-    const store = new SmokeStore('ws://unused');
+    const store = new SmokeStore();
     Object.assign(store as unknown as Record<string, unknown>, { started: true });
     expect(await store.noteLease('root', ['root'])).toEqual([]);
     await store.noteLapsed();

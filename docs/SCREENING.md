@@ -91,7 +91,7 @@ what a lie does to others, not only to its teller.
 Same family, 2026-10-17: the relay's smoke hub let any client register any
 address, taking another peer's messages (first live holder wins since then, and
 since 2026-12-19 a register must be signed by the address's own key over the
-socket's nonce — `relay/smoke-hub.ts`), and the handler of replace requests (gone since 2027-01-02) read a provider
+socket's nonce; the hub itself went 2027-01-02), and the handler of replace requests (gone since 2027-01-02) read a provider
 with **no** `deviceId` as "this device" and could publish a custody
 self-receipt it had no right to. An absent identifier must fail closed —
 `servesFromThisDevice` (`network/storage/ownership.ts`).

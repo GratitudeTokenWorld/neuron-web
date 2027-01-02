@@ -245,7 +245,7 @@ function realStore(present: string[] = []) {
     delete: async (p: string) => { files.delete(p); },
     readdir: async (dir: string) => [...files.keys()].filter(k => k.startsWith(`${dir}/`)).map(k => k.slice(dir.length + 1)),
   };
-  const store = new SmokeStore('ws://unused');
+  const store = new SmokeStore();
   // No network here: a push would only fail, leaving its timeout timer behind.
   Object.assign(store as unknown as Record<string, unknown>, { fs, started: true, pushBlock: async () => {} });
   return { store, files };

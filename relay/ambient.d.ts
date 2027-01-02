@@ -9,7 +9,7 @@ declare module 'ws' {
   export type RawData = Buffer | ArrayBuffer | Buffer[];
 
   export class WebSocket {
-    /** Client side (smoke-hub.test.ts, judge/service.test.ts). */
+    /** Client side (judge/service.test.ts). */
     constructor(url: string);
     readonly readyState: number;
     ping(): void;

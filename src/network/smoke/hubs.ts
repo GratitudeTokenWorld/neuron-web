@@ -1,12 +1,6 @@
-/**
- * WebRTC signalling hubs for smoke's Network: GossipSub (the libp2p node's
- * pubsub, one topic per target peer) or, without libp2p, the relay's
- * `/smoke-hub` WebSocket (relay/smoke-hub.ts).
- */
+/** WebRTC signalling for smoke's Network over GossipSub: the libp2p node's pubsub, one topic per target peer. */
 
 import { iceServers } from './ice';
-import { generateKeyPair } from '../../engine/core/keys';
-import { signHubRegister } from './hub-register';
 
 export interface GossipSubAdapter {
   peerId: string;
@@ -252,59 +246,5 @@ export class GossipSubHub {
     for (const o of this.#order.values()) if (o.timer) clearTimeout(o.timer);
     this.#order.clear();
     this.#held = 0;
-  }
-}
-
-/**
- * WebSocket fallback when no libp2p node is available. The address is a key
- * minted per connection, proven by signing the hub's challenge (hub-register.ts).
- */
-export class RelayHub {
-  #ws: WebSocket;
-  #myAddress: string;
-  #handler: ((msg: { to: string; from: string; data: unknown }) => void) | null = null;
-  #ready: Promise<void>;
-
-  constructor(wsUrl: string) {
-    const key = generateKeyPair();
-    this.#myAddress = key.pub;
-    this.#ws = new WebSocket(wsUrl);
-    let registered = false;
-    this.#ready = new Promise<void>((resolve, reject) => {
-      this.#ws.onerror = () => reject(new Error(`SmokeHub WS error: ${wsUrl}`));
-      this.#ws.onmessage = (e: MessageEvent) => {
-        try {
-          const msg = JSON.parse(e.data as string) as { type?: unknown; nonce?: unknown; to: string; from: string; data: unknown };
-          if (registered) { this.#handler?.(msg); return; }
-          if (msg.type !== 'challenge' || typeof msg.nonce !== 'string') return;
-          this.#ws.send(JSON.stringify({ type: 'register', address: key.pub, signature: signHubRegister(msg.nonce, key.priv) }));
-          registered = true;
-          resolve();
-        } catch { /* ignore malformed */ }
-      };
-    });
-  }
-
-  async configuration(): Promise<RTCConfiguration> {
-    return { iceServers: await iceServers() };
-  }
-
-  async address(): Promise<string> {
-    await this.#ready;
-    return this.#myAddress;
-  }
-
-  send(message: { to: string; data: unknown }): void {
-    if (this.#ws.readyState === WebSocket.OPEN) {
-      this.#ws.send(JSON.stringify({ from: this.#myAddress, ...message }));
-    }
-  }
-
-  receive(callback: (message: { to: string; from: string; data: unknown }) => void): void {
-    this.#handler = callback;
-  }
-
-  dispose(): void {
-    this.#ws.close();
   }
 }

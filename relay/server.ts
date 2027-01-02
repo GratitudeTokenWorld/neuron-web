@@ -33,7 +33,6 @@
  *   http*.ts, routes-*.ts   the HTTP API
  *   attest.ts          the gates every personhood attestation passes
  *   judge/             D14: tickets, the judged session, the spot-check, the worker pool
- *   smoke-hub.ts       /smoke-hub WebSocket signalling (and the upgrade router)
  *   p2p.ts             libp2p node, mesh, gossip handlers
  *
  * ⚠ relay/ is typechecked (tsconfig.relay.json) and the pure parts are pinned by
@@ -87,7 +86,6 @@ import { loadOwnChecks } from './own-checks.js';
 import { loadPresenceHistory, presenceHistoryTick } from './presence-history.js';
 import { attendanceTick, heardOn, loadAttendance, isRevoked, noteHeard, personsOf, refereesOf, saveAttendance } from './attendance.js';
 import { relayCheckpointPolicy, setD21Overrides } from './checkpoints.js';
-import { attachSmokeHub } from './smoke-hub.js';
 import { startP2P, type RelayNode } from './p2p.js';
 
 // gossipsub 14.x ↔ libp2p 3.x interop shims, shared with the browser build
@@ -247,7 +245,8 @@ async function main() {
     relayAddrs: () => relayAddrs,
     judge,
   }, httpServer);
-  attachSmokeHub(httpServer, judge.handleUpgrade);
+  // The judge's are the only sockets here; any other upgrade is hung up on.
+  httpServer.on('upgrade', (req, socket, head) => { if (!judge.handleUpgrade(req, socket, head)) socket.destroy(); });
   // Give back a face slot whose attempt provably never became an account (face-slots.ts).
   const askHeld = peerHeldAsker(PEER_RELAYS.map(peerRelayHttpBase).filter((b): b is string => !!b));
   setInterval(() => {

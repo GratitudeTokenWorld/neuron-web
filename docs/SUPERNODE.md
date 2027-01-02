@@ -46,7 +46,7 @@ Where things live:
 | `attendance.ts` | which devices were there each day, and the day's number that will draw the checkers, `/day` (ARCHITECTURE §8.2; logged only) |
 | `day-checks.ts` | which holders a drawn person's device checks today, `/seats`; their signed results, `/check-result`; once a day, how many holders would have been paid (logged only) |
 | `calibration.ts` | probers' signed calibration results and their open blocks (in memory) and `/calibration` (D11) |
-| `p2p.ts`, `topic-mirror.ts`, `smoke-hub.ts`, `turn.ts` | libp2p node and gossip handlers, which peer topics are mirrored (and dropped), the `/smoke-hub` WebSocket, TURN credentials |
+| `p2p.ts`, `topic-mirror.ts`, `turn.ts` | libp2p node and gossip handlers, which peer topics are mirrored (and dropped), TURN credentials |
 | `persist.ts`, `identity-keys.ts` | crash-safe writes, peer / signing / attester keys |
 
 `relay/` is typechecked (`tsconfig.relay.json`, part of `npm run typecheck`) and
@@ -64,7 +64,7 @@ wiring are exercised only by the live probes (`scripts/g1-resolve-smoke.mts`,
 | `443/tcp` | Caddy: `https://<host>` → 9092, `wss://<host>/relay-ws` → 9090 — what browsers use | public | public |
 | `9090/tcp` (`PORT`) | libp2p **WebSocket** listener (plain `ws`) | public (only stale cached addrs use it) | localhost-only |
 | `9091/tcp` (`PORT+1`) | libp2p **plain TCP** listener — relay-to-relay federation (`PEER_RELAYS` = `/ip4/<ip>/tcp/9091/p2p/<peerId>`) | public (the other relays must reach it) | open to peer relays only, or federate over the `wss` path instead |
-| `9092/tcp` (`PORT+2`) | HTTP API (below) + the `/smoke-hub` WS | public — **peer relays still call it** (*TLS termination*) | localhost-only |
+| `9092/tcp` (`PORT+2`) | HTTP API (below) + the judge's WebSockets | public — **peer relays still call it** (*TLS termination*) | localhost-only |
 | `3478/udp+tcp` | **STUN + TURN** (coturn, a separate daemon installed by `setup-relay-box.sh`) | public | public |
 | `49160–49200/udp` | TURN relay ports | public | public |
 
@@ -153,7 +153,6 @@ network in an `x-network` header.
 | `GET /recovery-share/status?accountId=&network=` | `{has, x, ts}` — whether this relay holds a share, on disk, and from which split; 503 if it cannot write. **No secret material** | client-side only: feeds `planShareRefresh`, which decides whether custody redundancy has degraded |
 | `GET /turn-credentials` | time-limited TURN credentials, coturn REST scheme: `username = <unix-expiry>:neuron`, `credential = base64(HMAC-SHA1(secret, username))`, 1 h ttl, `urls` for udp + tcp on `TURN_PORT` at `PUBLIC_HOST` (default: the Host header the client used). **404** when this relay has no `.relay-turn-secret` | — the secret never leaves the box. Unauthenticated on purpose: coturn's `total-quota` caps allocations and the credential expires within the hour; gate it on an account signature if that stops being enough |
 | `POST /log-reload` | dev telemetry sink, appended to `reload.log`; always 204 | — |
-| `WS /smoke-hub` | signalling for the smoke-store content CDN: the address is a key the client mints per connection, and a register counts only signed by that key over this socket's nonce (else close 4401); messages are forwarded by address. **First holder wins** — a register for an address a live socket holds is refused and that socket closed (code 4409); an address over 128 chars is refused; a message over 16 MiB closes the socket (each socket has an `'error'` listener, S67). Any other upgrade path is destroyed | unauthenticated signalling only; content is verified by CID |
 
 ### Mixed versions: who counts as a copy (2026-12-26)
 
@@ -459,7 +458,7 @@ the relays at all: mixed content blocks `ws://` and `http://` from one.
 		try_files {path} {path}/index.html
 		file_server
 	}
-	handle {                     # everything else: the HTTP API, incl. the /smoke-hub WebSocket
+	handle {                     # everything else: the HTTP API, incl. the judge's WebSockets
 		reverse_proxy 127.0.0.1:9092
 	}
 }

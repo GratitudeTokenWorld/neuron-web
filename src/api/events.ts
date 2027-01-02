@@ -111,7 +111,7 @@ export const INTERNAL_EVENTS: Readonly<Record<string, string>> = {
   'storage:committed': 'the block itself is block:added',
   'nft:minted': 'the block itself is block:added', 'nft:transferred': 'the block itself is block:added', 'nft:burned': 'the block itself is block:added',
   'validator:slashed': 'validators are not run by apps', 'validator:bonded': 'validators are not run by apps',
-  'validating:started': 'validators are not run by apps', 'validating:stopped': 'validators are not run by apps', 'epoch:advanced': 'validators are not run by apps',
+  'epoch:advanced': 'validators are not run by apps',
 };
 
 export class ApiEventSource {

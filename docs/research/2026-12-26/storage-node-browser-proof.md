@@ -121,6 +121,8 @@ how many connections strangers may open either.
 
 ## Repeat it
 
+`run.mts` and the server beside it went 2027-01-02 with the relay's `/smoke-hub`, which they used; they are in git at `7704e32`.
+
 ```sh
 # Linux side, once
 mkdir ~/neuron-browser-proof && cd ~/neuron-browser-proof && npm init -y && npm i node-datachannel@0.32.3

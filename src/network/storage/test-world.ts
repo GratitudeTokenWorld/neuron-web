@@ -117,7 +117,7 @@ export async function world(size: number, partBytes = 75_000) {
         for (const l of topics.get(to)!) l({ detail: { topic, data, from: p.addr } } as unknown as Event);
       },
     } as unknown as GossipSubAdapter;
-    const store = new SmokeStore('ws://unused');
+    const store = new SmokeStore();
     await store.start(adapter);
     return boot(p, store);
   }));

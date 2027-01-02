@@ -113,7 +113,7 @@ fi
 
 # TLS (Caddy, official apt repo) — what lets an https page reach this relay at
 # all (mixed content blocks ws:// and http:// from one). One port, one hostname:
-#   https://<host>/…        → the HTTP API on PORT+2 (incl. the /smoke-hub WebSocket)
+#   https://<host>/…        → the HTTP API on PORT+2 (incl. the judge's WebSockets)
 #   wss://<host>/relay-ws   → libp2p WebSocket on PORT, dialled by browsers as
 #                             /dns4/<host>/tcp/443/wss/http-path/relay-ws/p2p/<peerId>
 # Caddy obtains and renews the certificate itself (Let's Encrypt, ZeroSSL as
