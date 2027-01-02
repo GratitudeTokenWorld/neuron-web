@@ -266,6 +266,8 @@ export interface MyStorageView {
   coveredUntil: number | null;
   lapsed: boolean;
   uncoveredFiles: number;
+  /** From when on less is free; `from` may have passed (StorageManager.storageAccount). */
+  lessFree?: { from: number; bytes: number; offerGB: number };
 }
 
 const GIB = 1024 * 1024 * 1024;
@@ -339,6 +341,10 @@ export function myStorageHtml(v: MyStorageView): string {
     + `<div style="font-weight:600;margin-bottom:6px;">${escHtml(v.username)}</div>`
     + row('Others keep for you, all copies together', fmtStoredBytes(v.storedBytes) + pending)
     + row('Free', fmtStoredBytes(v.freeBytes))
+    + (v.lessFree && v.lessFree.bytes < v.freeBytes
+      ? `<div class="storage-less-free" style="color:var(--warning);font-size:12px;padding:3px 0;">${v.lessFree.from > Date.now() ? `From ${escHtml(new Date(v.lessFree.from).toLocaleDateString())} on` : 'From tomorrow on'} `
+        + `only ${fmtStoredBytes(v.lessFree.bytes)} are free for you. To keep what you have, offer ${v.lessFree.offerGB} GB or more and leave the device on: most of that space must be seen on it each day. Nothing is deleted; files beyond what is free are paid for, or no longer repaired.</div>`
+      : '')
     + row('Charged beyond that', v.chargeableBytes > 0
       ? `${fmtStoredBytes(v.chargeableBytes)} × ${unit(v.milliPerGBPeriod)} UNIT per GB per ${fmtPeriod(v.periodMs)} = ${unit(perPeriodMilli)} UNIT per ${fmtPeriod(v.periodMs)}`
       : 'nothing')

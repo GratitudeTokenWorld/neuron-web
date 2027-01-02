@@ -114,7 +114,8 @@ docs/                        see above
   counts toward redundancy only while its holder's lease is live, and a lease
   is renewed by *observed service*, not self-report; one human's devices count
   as one copy; repair is triggered by use; storing is free while others
-  keep no more than 10 GB for you (1 GB of files in ten copies), and beyond that it
+  keep no more than 10 GB for you (1 GB of files in ten copies; a tenth of that
+  for a person who gives the network less than 12.5 GB of space), and beyond that it
   costs a fee, set aside on the storer's own chain and paid to the people who
   keep the copies for every day a check finds them there. Durability
   under churn is measured in `src/engine/sim/` (index: ARCHITECTURE.md §12.2).

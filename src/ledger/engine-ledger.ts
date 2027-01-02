@@ -53,7 +53,7 @@ import {
   anchorBefore, balanceAfter, checkpointFromHex, checkpointPolicyFrom, checkpointToHex, cosignaturesError, refereeQuorumError,
   type CheckpointPolicy, type CheckpointStatement, type Cosignature, type OwnChainView,
 } from '../engine/core/checkpoint.js';
-import { coveredUntil, lockLeft, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
+import { coveredUntil, lockLeft, storageLockOf, whenFree, type LockWish } from '../engine/core/storage-lock.js';
 import { raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
 import { anchorStateHash, anchorStateOf, encodeAnchorState } from '../engine/core/anchor-state.js';
@@ -667,18 +667,21 @@ export class EngineLedger extends EventEmitter {
    * never charged; a time in the past = lapsed (custody follows coverage:
    * only the free prefix is kept at full redundancy).
    */
+  /** What is free for an account, as the relays say (content/gives.ts); `soon`: what will be, in time to pay for the rest. Set by the app; the chain itself knows only the first 10 GB. */
+  freeBytesOf: (pub: string, soon?: boolean) => number = () => FREE_TIER_BYTES;
+
   storageStatus(pub: string, now = Date.now()): {
     storedBytes: number; freeBytes: number; chargeableBytes: number;
     milliPerGBPeriod: number; periodMs: number; reservedBytes: number; lockedMilli: bigint;
     coveredUntil: number | null; lapsed: boolean;
   } | null {
-    const s = storageLockOf(this.getAccountChain(pub));
+    const s = storageLockOf(this.getAccountChain(pub)), free = this.freeBytesOf(pub);
     if (!s) return null;
-    const stored = s.stored, until = this.equivocated.has(pub) && stored > FREE_TIER_BYTES ? 0 : coveredUntil(s);
+    const stored = s.stored, until = this.equivocated.has(pub) && stored > free ? 0 : coveredUntil(whenFree(s, free));
     return {
-      storedBytes: stored, freeBytes: FREE_TIER_BYTES, chargeableBytes: chargeableBytes(stored),
+      storedBytes: stored, freeBytes: free, chargeableBytes: chargeableBytes(stored, free),
       milliPerGBPeriod: STORAGE_CHARGE_MILLI_PER_GB_PERIOD, periodMs: storageChargePeriodMs(),
-      reservedBytes: s.lock.bytes, lockedMilli: lockLeft(s.lock, dayOf(now)), coveredUntil: until, lapsed: until !== null && now >= until,
+      reservedBytes: s.lock.bytes > FREE_TIER_BYTES ? s.lock.bytes - FREE_TIER_BYTES + free : s.lock.bytes, lockedMilli: lockLeft(s.lock, dayOf(now)), coveredUntil: until, lapsed: until !== null && now >= until,
     };
   }
 

@@ -223,6 +223,14 @@ describe('myStorageHtml — your storage (D2)', () => {
     coveredUntil: Date.UTC(2100, 0, 1), lapsed: false, uncoveredFiles: 0,
   };
 
+  it('says from when on less is free, and what keeps it; nothing once it is so', () => {
+    const less = (from: number, freeBytes = 10 * GiB) => myStorageHtml({ ...base, freeBytes, lessFree: { from, bytes: GiB, offerGB: 12.5 } });
+    expect(less(Date.UTC(2100, 0, 15))).toMatch(/From [^ ]*(2100|00)[^ ]* on only 1\.00 GB are free for you\. To keep what you have, offer 12\.5 GB/);
+    expect(less(0)).toContain('From tomorrow on only 1.00 GB');
+    expect(less(0, GiB)).not.toContain('only 1.00 GB');
+    expect(myStorageHtml(base)).not.toContain('storage-less-free');
+  });
+
   it('states free tier, rate and covered-until, with the raw figures for assertions', () => {
     const html = myStorageHtml(base);
     expect(html).toContain('10.00 GB × 10 UNIT per GB per 30 days = 100 UNIT per 30 days');

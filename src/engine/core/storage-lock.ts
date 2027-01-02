@@ -20,6 +20,17 @@ export interface StorageLock {
    * its grace with credit no checkpoint has vouched for: that may be forged (D16), and three days bought with it, again and again, are storage for nothing.
    */
   overSince?: number;
+  /** Bytes in `stored` that nobody keeps ({@link whenFree}). */
+  extra?: number;
+}
+
+/**
+ * The same account when only `free` bytes are free for it (content/gives.ts; its person's other accounts may have used them too). The chain takes no fee for the first
+ * {@link FREE_TIER_BYTES}, so it pays for the rest by reserving that much more than it stores.
+ */
+export function whenFree(s: StorageLock, free: number): StorageLock {
+  const extra = s.stored > free ? Math.max(0, FREE_TIER_BYTES - free) : 0;
+  return extra > 0 ? { ...s, stored: s.stored + extra, extra } : s;
 }
 
 export function storageLockOf(chain: readonly Block[]): StorageLock | undefined {
@@ -71,7 +82,8 @@ const ROOM = 1.25, ROOM_STEP = 10 * GB_BYTES;
 /**
  * What a checkpoint written now should say, and whether it is worth a block of its own (`due`). Undefined: nothing to pay for and nothing to take back.
  * `spendable`: the balance less what is pending. With little to spend it locks fewer days, and without a day's fee it changes nothing.
- * `mine`: this device wrote the account's last commit; another one waits, for the one that did.
+ * `mine`: this device wrote the account's last commit; another one waits, for the one that did. When less became free for it all its devices learn that at once, and no
+ * commit says since when: then the others leave it to that one.
  */
 export function lockPlan(s: StorageLock, day: number, spendable: bigint, mine = true): { wish: LockWish; due: boolean } | undefined {
   const left = lockLeft(s.lock, day), funds = left + (spendable > 0n ? spendable : 0n);
@@ -81,11 +93,13 @@ export function lockPlan(s: StorageLock, day: number, spendable: bigint, mine = 
   // Keeps what is reserved while it fits and is not far too much, as it is once the files went over to slices; no room when there is not even a period to pay for it.
   let reserved = short || s.lock.bytes > 1.5 * roomy ? roomy : s.lock.bytes;
   if (funds < BigInt(PERIOD_DAYS) * dayFee(reserved)) reserved = s.stored;
+  // More than is stored can be reserved with a period's fee only (escrow.ts `lockError`).
+  if (s.extra && short && funds < BigInt(PERIOD_DAYS) * dayFee(reserved)) return undefined;
   const fee = dayFee(reserved), days = funds / fee;
   if (days < 1n) return undefined;
   const target = fee * (days < BigInt(LOCK_DAYS) ? days : BigInt(LOCK_DAYS));
   // Never takes back on its own what still pays: only a smaller store does.
   const locked = target > left || (reserved < s.lock.bytes && days >= BigInt(PERIOD_DAYS)) ? target : left;
   const lasts = s.lock.bytes > 0 && !short ? left / dayFee(s.lock.bytes) : 0n;
-  return { wish: { reserved, locked }, due: short ? mine || s.overSince === undefined || day > s.overSince : lasts < BigInt(mine ? REFILL_DAYS : OTHERS_REFILL_DAYS) && locked >= left + fee };
+  return { wish: { reserved, locked }, due: short ? mine || (s.overSince === undefined ? !s.extra : day > s.overSince) : lasts < BigInt(mine ? REFILL_DAYS : OTHERS_REFILL_DAYS) && locked >= left + fee };
 }

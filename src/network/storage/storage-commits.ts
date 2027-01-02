@@ -20,7 +20,6 @@ import { coveredFiles } from '../../engine/content/storage-charge';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { dayOf } from '../../engine/content/checker-draw';
 import { dayFee } from '../../engine/content/escrow';
-import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
 import { lockLeft, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf } from '../../engine/core/storage-lock';
 import { gated, type OwnWriteGate } from '../node/own-writes';
 import { kv } from '../kv';
@@ -46,7 +45,7 @@ const SETTLE_AGAIN_MS = () => STORAGE_EPOCH_MS / 24;
 const OTHERS_SPREAD_DAYS = 5;
 
 export interface CommitDeps {
-  ledger: Pick<EngineLedger, 'getAccountHead' | 'getAccountChain' | 'createStorageCommit' | 'storageStatus'>;
+  ledger: Pick<EngineLedger, 'getAccountHead' | 'getAccountChain' | 'createStorageCommit' | 'storageStatus' | 'freeBytesOf'>;
   localKeys: Map<string, KeyPair>;
   filesOf: (pub: string) => OwnedFile[];
   /** A server's rule for its own chain (node/own-writes.ts); none in the browser. */
@@ -140,8 +139,8 @@ export class StorageCommits {
     if (local > stated) return mine ? 'this' : 'another';
     // The same files, kept in less room. With fewer of them it is a deletion, and that device says so, or this one has not read its record yet.
     if (!mine || local === stated || last!.storage?.fileCount !== this.deps.filesOf(pub).length) return undefined;
-    const lock = storageLockOf(chain)?.lock;
-    return (local <= FREE_TIER_BYTES && stated > FREE_TIER_BYTES) || (lock && lock.bytes > 0 && lockLeft(lock, dayOf(now)) < BigInt(REFILL_DAYS + 1) * dayFee(lock.bytes)) ? 'this' : undefined;
+    const lock = storageLockOf(chain)?.lock, free = this.deps.ledger.freeBytesOf(pub);
+    return (local <= free && stated > free) || (lock && lock.bytes > 0 && lockLeft(lock, dayOf(now)) < BigInt(REFILL_DAYS + 1) * dayFee(lock.bytes)) ? 'this' : undefined;
   }
 
   /**

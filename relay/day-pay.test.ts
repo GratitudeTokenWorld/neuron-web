@@ -57,7 +57,7 @@ async function get(r: Relay, url: string): Promise<unknown> {
   (url.startsWith('/day-pay') ? r.mod.handleDayPay : r.mod.handleShelfDay)(req as never, res as never);
   return status === 200 ? JSON.parse(body) : null;
 }
-const archive = { personOf: (p: Hex) => p as Hex | undefined, humanOf: (p: Hex) => p as Hex | undefined, reservedOf: () => GB, paysOn: (_o: string, _d: number) => true };
+const archive = { personOf: (p: Hex) => p as Hex | undefined, humanOf: (p: Hex) => p as Hex | undefined, reservedOf: () => GB, paysOn: (_o: string, _d: number) => true, small: (_d: number, _p: Iterable<Hex>): Hex[] => [] };
 const tick = async (now: number, which: Relay[] = relays): Promise<void> => {
   for (const r of which) if (!r.down) {
     const peers = relays.filter(x => x !== r);
@@ -182,7 +182,7 @@ describe('two relays close a period', () => {
   });
 
   it('lines whose bytes no number adds up exactly hold up nobody\'s pay', async () => {
-    const big = 2 ** 49, huge = { ...archive, reservedOf: () => 10 * big }, sizes = [big, big - 1, big - 3, 7];
+    const big = 2 ** 49, huge = { ...archive, reservedOf: () => 10 * big }, had = archive.reservedOf, sizes = [big, big - 1, big - 3, 7];
     await tick(D * DAY); lines(D * DAY);
     const devices = sizes.map(() => generateKeyPair());
     for (const r of relays) {
@@ -190,8 +190,11 @@ describe('two relays close a period', () => {
       expect(r.mod.acceptLines(N, give(devices.map((d, i) => [d, sizes[i]!]), D * DAY, other), huge, D * DAY)).toBe('stored');
       expect(r.mod.acceptLines(N, give([[devices[0]!, big + 1]], D * DAY + 1, other), huge, D * DAY + 1)).toBe('malformed');
     }
-    await days(D, D + 30, day => { morning(day); morning(day, relays, devices); });
-    for (let i = 0; i < 3; i++) await tick(after(D + 30) + i * 60_000);
+    archive.reservedOf = huge.reservedOf;
+    try {
+      await days(D, D + 30, day => { morning(day); morning(day, relays, devices); });
+      for (let i = 0; i < 3; i++) await tick(after(D + 30) + i * 60_000);
+    } finally { archive.reservedOf = had; }
     for (const r of relays) expect(pay(r, h1)).toEqual({ paid: 2700n, paidThrough: P });
   });
 
@@ -360,6 +363,83 @@ describe('an owner\'s lines', () => {
     expect([shelve(D), shelve(D + 2), shelve(D + 3)]).toEqual(['stored', 'stored', 'unknown-line']);
     await tick((D + 4) * DAY);
     expect(relays[0].mod.linesFor(N, owner.pub, archive).given).toEqual([]);
+  });
+});
+
+describe('a person who gives too little space', () => {
+  const GiB = 1024 ** 3, second = generateKeyPair(), LESS = 1 * GiB;
+  /** By each relay: whom it counts so. What each account's lock pays for. */
+  let small: Hex[][], reserved: Map<Hex, number>;
+  const a = { ...archive, personOf: (p: Hex): Hex => (p === second.pub ? owner.pub : p), humanOf: (p: Hex): Hex => (p === second.pub ? owner.pub : p), reservedOf: (o: Hex) => reserved.get(o) ?? 0, paysOn: (o: Hex) => reserved.has(o), lessFrom: () => D + 60, offeredBy: () => 0 };
+  const post = (to: Array<[Key, number]>, at: number, of = owner, part = PART) => relays.map(r => r.mod.acceptLines(N,
+    signLines({ network: N, owner: of.pub, part, number: at, lines: to.map(([h, bytes]) => ({ holder: h.pub, filesRoot: root(h.pub + of.pub + part), bytes })) }, p => sign(p, of.priv)), a, at));
+  const day = async (d: number) => {
+    for (let i = 0; i < 2; i++) for (const [k, x] of relays.entries()) await x.mod.dayPayTick(N, { ...a, me: x.key, referees: relays.map(y => y.key.pub), passed: () => true, failed: () => false, there: () => true, storers: () => [], small: (_, people) => [...people].filter(p => small[k]!.includes(p)),
+      now: after(d) + i * 60_000, ask: async p => (await Promise.all(relays.filter(y => y !== x).map(y => get(y, p)))).filter(y => y !== null) });
+  };
+  const given = (of = owner) => relays.map(r => r.mod.linesFor(N, of.pub, a).given.filter(l => l.bytes > 0).map(l => `${l.holder === h1.pub ? 'h1' : 'h2'} ${l.part === PART ? 'first' : 'rest'}`).sort());
+  const both = (x: string) => [x, x];
+  beforeEach(() => { small = [[owner.pub], [owner.pub]]; reserved = new Map(); });
+
+  it('has 1 GB kept free and not 10, once both relays say so, also after a restart; one alone takes nothing', async () => {
+    small = [[owner.pub], []];
+    expect(post([[h1, 9 * GiB]], D * DAY)).toEqual(both('stored'));
+    await day(D);
+    expect(post([[h2, GiB]], (D + 1) * DAY + DAY / 2)).toEqual(both('stored'));
+    small = [[owner.pub], [owner.pub]];
+    expect(post([[h1, LESS], [h2, 0]], (D + 1) * DAY + DAY / 2 + 1)).toEqual(both('stored'));
+    await day(D + 1); await day(D + 2); await day(D + 3); await day(D + 4);
+    for (const r of relays) r.mod = await restart(r);
+    const at = (D + 5) * DAY + DAY / 2;
+    expect(post([[h2, 1]], at)).toEqual(both('more-than-reserved'));
+    small = [[], [owner.pub]];
+    await day(D + 5);
+    expect(post([[h2, 1]], at + DAY)).toEqual(both('stored'));
+  });
+
+  it('keeps all its lines for a week; then those of its later files go, and giving them back at once brings nothing', async () => {
+    const rest = `${PART}r`;
+    expect([post([[h1, LESS / 2], [h2, LESS / 2]], D * DAY), post([[h1, 4 * GiB], [h2, 4 * GiB]], D * DAY, owner, rest)]).toEqual([both('stored'), both('stored')]);
+    for (let d = D; d < D + 7; d++) await day(d);
+    expect(given()).toEqual(both('').map(() => ['h1 first', 'h1 rest', 'h2 first', 'h2 rest']));
+    await day(D + 7);
+    expect(given()).toEqual(both('').map(() => ['h1 first', 'h2 first']));
+    expect(post([[h1, 4 * GiB]], (D + 8) * DAY + DAY / 2, owner, rest)).toEqual(both('more-than-reserved'));
+    expect(post([[h1, LESS / 4]], (D + 8) * DAY + DAY / 2)).toEqual(both('stored'));               // less is always taken
+  });
+
+  it('who pays for the rest keeps it: only as much goes as is not paid for, the newest first', async () => {
+    const rest = `${PART}r`;
+    reserved.set(owner.pub, 15 * GiB);                                                            // pays for 5
+    expect(post([[h1, 4 * GiB]], D * DAY, owner, rest)).toEqual(both('stored'));
+    expect(post([[h2, 4 * GiB]], D * DAY + 1, owner, rest)).toEqual(both('stored'));
+    for (let d = D; d < D + 8; d++) await day(d);
+    expect(given()).toEqual(both('').map(() => ['h1 rest']));
+    reserved.set(owner.pub, 17 * GiB);
+    expect(post([[h2, 4 * GiB]], (D + 8) * DAY + DAY / 2, owner, rest)).toEqual(both('stored'));
+    await day(D + 8); await day(D + 9);
+    expect(given()).toEqual(both('').map(() => ['h1 rest', 'h2 rest']));
+  });
+
+  it('what is free is so once for all accounts of a person, and the app is told what is left of it', async () => {
+    small = [[], []];
+    expect(post([[h1, 7 * GiB]], D * DAY)).toEqual(both('stored'));
+    expect(post([[h1, 4 * GiB]], D * DAY + 1, second)).toEqual(both('more-than-reserved'));
+    expect(post([[h1, 3 * GiB]], D * DAY + 2, second)).toEqual(both('stored'));
+    const from = (r: Relay): typeof fetch => async url => {
+      let status = 0, headers = {}, body = '';
+      r.mod.handleMyPay({ url: String(url).slice(8), headers: {}, socket: { remoteAddress: '198.51.100.8' } } as never, { writeHead: (s: number, h: object) => { status = s; headers = h; }, end: (b: string) => { body = b; } } as never, () => a, () => relays.map(x => x.key.pub), r.key);
+      return new Response(body, { status, headers });
+    };
+    vi.spyOn(Date, 'now').mockReturnValue(D * DAY + DAY / 2);
+    const app = new PayRelays({ bases: () => ['http://0', 'http://1'], network: () => N, referees: () => new Set(relays.map(r => r.key.pub)), sign: p => sign(p, owner.priv), fetch: (url, init) => from(relays[Number(String(url)[7])]!)(url, init) });
+    expect(app.freeOf(owner.pub)).toEqual({ bytes: 10 * GiB });
+    await app.mine(owner.pub);
+    expect(app.freeOf(owner.pub)).toEqual({ bytes: 7 * GiB, less: { from: D + 60, free: 0 } });
+    expect([app.freeSoon(owner.pub, (D + 45) * DAY), app.freeSoon(owner.pub, (D + 46) * DAY)]).toEqual([7 * GiB, 0]);   // locked two weeks ahead
+    reserved.set(second.pub, 13 * GiB);                                                          // the other one pays for its own now
+    await app.mine(owner.pub);
+    expect(app.freeOf(owner.pub)).toEqual({ bytes: 10 * GiB, less: { from: D + 60, free: LESS } });
   });
 });
 

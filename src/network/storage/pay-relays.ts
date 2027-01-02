@@ -5,8 +5,15 @@
 
 import { hashHex, utf8ToBytes } from '../../engine/core/hash';
 import { myPayAnswerPayload, myPayPayload, parseMyPay, type LinesPost, type MyPay, type ShelfPost } from '../../engine/content/day-pay';
+import { LOCK_AHEAD_DAYS } from '../../engine/content/gives';
+import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
+import { kv } from '../kv';
 import { dayOf } from '../../engine/content/checker-draw';
 import { verify } from '../../engine/core/keys';
+
+/** Account → `free [from less]`, as the relays last said. Kept: a start before they answer would else take back what is locked for more than is free. */
+const FREE_KEY = 'neuronchain_free:';
+const AS_SAID = /^(\d+)(?: (\d+) (\d+))?$/;
 
 /** One relay, by its address. Each resolves with what it said, or undefined. */
 export interface OwnCheckTransport {
@@ -38,6 +45,27 @@ export class PayRelays implements OwnCheckTransport {
 
   /** Undefined: no more than its lock says, as far as is known. */
   mayKeep(pub: string): number | undefined { return this.may.get(pub); }
+
+  /** Account → what {@link FREE_KEY} holds. */
+  private readonly said = new Map<string, string>();
+  /** What is free for an account of its person, and from when on less. All referees must have said so; before they have said anything, all of it. */
+  freeOf(pub: string): { bytes: number; less?: { from: number; free: number } } {
+    let s = this.said.get(pub);
+    if (s === undefined) { try { s = kv().get(FREE_KEY + this.deps.network() + ':' + pub) ?? ''; } catch { s = ''; } this.said.set(pub, s); }
+    const m = AS_SAID.exec(s);
+    return m ? { bytes: Number(m[1]), ...(m[2] === undefined ? {} : { less: { from: Number(m[2]), free: Number(m[3]) } }) } : { bytes: FREE_TIER_BYTES };
+  }
+  /** The same, as far as it must be paid for by now. */
+  freeSoon(pub: string, now = Date.now()): number { const { bytes, less } = this.freeOf(pub); return less && dayOf(now) >= less.from - LOCK_AHEAD_DAYS ? Math.min(bytes, less.free) : bytes; }
+  /** The most any of them says: a relay that says less could make people pay for what is free, and its refusal of a line it can have anyway. */
+  private noteFree(pub: string, said: readonly MyPay[]): void {
+    const free = said.flatMap(a => a.free ?? []), less = said.flatMap(a => a.less ?? []);
+    if (free.length < said.length) return;
+    const is = `${Math.max(...free)}${less.length < said.length ? '' : ` ${Math.max(...less.map(l => l.from))} ${Math.max(...less.map(l => l.free))}`}`;
+    if (this.said.get(pub) === is) return;
+    this.said.set(pub, is);
+    try { kv().set(FREE_KEY + this.deps.network() + ':' + pub, is); } catch { /* no storage: known for this run */ }
+  }
 
   private free?: { pub: string; day: number; is: boolean };
   /** Is today the day of this holder's free files? Asked once; undefined: a relay did not answer, or does not know it yet. */
@@ -85,6 +113,7 @@ export class PayRelays implements OwnCheckTransport {
     }));
     if (referees.size === 0 || ![...referees].every(r => got.has(r))) return undefined;
     const said = [...got.values()].map(g => g.answer), may = said.flatMap(a => a.may ?? []);
+    this.noteFree(pub, said);
     if (may.length > 0) this.may.set(pub, Math.min(...may)); else this.may.delete(pub);   // only accounts whose keys are here
     if (held && said.every(a => a.freeDay !== undefined)) this.free = { pub, day: dayOf(ts), is: said.every(a => a.freeDay) };
     return said;

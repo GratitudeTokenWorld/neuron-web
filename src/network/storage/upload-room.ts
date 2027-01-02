@@ -7,7 +7,7 @@
  */
 import { REDUNDANCY_TARGET } from '../../engine/content/custody';
 import { SLICES_AIM } from '../../engine/content/slices';
-import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
+import { FREE_TIER_BYTES, GB_BYTES } from '../../engine/content/storage-price';
 import { keptBytes, shareBytes } from './kept';
 
 /** From here on only who gives space may store more. DERIVED in sim/upload-refusal.ts: a tenth of all devices may then leave at once and every file is whole again. */
@@ -43,22 +43,23 @@ export function spaceNow(offers: readonly Offer[]): SpaceNow {
   return { state: middle >= FULL_AT ? 'full' : middle >= SHORT_AT ? 'short' : 'open', middle, people };
 }
 
+const gb = (bytes: number): number => +(bytes / GB_BYTES).toFixed(2);
 const FULL = 'The network has no room for new files right now. Nothing was stored. Offering space helps; please try again later.';
 
 /**
  * Why a file of `size` bytes may not be stored now, or undefined. `slices`: it would be kept in slices. All else in bytes others keep (kept.ts). `grows`: how much more they then keep for the owner, of
  * `stores` today; one that takes the place of a file as large always may. `keeps`: what the owner's person keeps for others. `may`: what the relays list for it at most while
- * they take no more (relay/day-pay.ts): past that a file would be an unpaid spare.
+ * they take no more (relay/day-pay.ts): past that a file would be an unpaid spare. `free`: what is free for it (content/gives.ts).
  */
 export function whyNoRoom(offers: readonly Offer[], size: number,
-  { slices = false, grows = keptBytes(size, slices), stores, keeps, may }: { slices?: boolean; grows?: number; stores: number; keeps: number; may?: number }): string | undefined {
+  { slices = false, grows = keptBytes(size, slices), stores, keeps, may, free = FREE_TIER_BYTES }: { slices?: boolean; grows?: number; stores: number; keeps: number; may?: number; free?: number }): string | undefined {
   const { state, people } = spaceNow(offers);
   if (grows <= 0) return undefined;
-  if (may !== undefined && stores + grows > Math.max(FREE_TIER_BYTES, may)) return FULL;
+  if (may !== undefined && stores + grows > may) return FULL;
   if (state === 'unknown') return undefined;   // nobody known yet: it waits on this device, as ever
   if (state === 'full') return FULL;
-  if (state === 'short' && stores + grows > Math.max(FREE_TIER_BYTES, keeps)) {
-    return 'Storage space is short right now, so nothing was stored. Others can keep 10 GB for you (about 1 GB of files), or as much as you keep for them: offer space to store more.';
+  if (state === 'short' && stores + grows > Math.max(free, keeps)) {
+    return `Storage space is short right now, so nothing was stored. Others can keep ${gb(free)} GB for you (about ${gb(free / REDUNDANCY_TARGET)} GB of files), or as much as you keep for them: offer space to store more.`;
   }
   // Where fewer than twenty people offer space, ten with room cannot be asked for.
   const each = shareBytes(size, slices), fits = peopleOf(offers).filter(p => p.roomiest >= each).length;

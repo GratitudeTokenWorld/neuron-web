@@ -1,8 +1,6 @@
 /**
- * Who would lose the free gigabyte for offering space and keeping little (D36.4; docs/research/2027-01-01/space-check.md)? **Only counted, and logged once a day as
- * sums:** the rule takes something from people, and how many honest ones it would hit is a model's number until it is seen with real people.
- *
- * Each relay counts by itself. Before the rule is switched on, the numbers go into the relays' statements: nobody may lose anything by the word of one.
+ * Who has the free gigabyte (D36.4; docs/research/2027-01-01/space-check.md): who offers 12.5 GB and shows it, every day. Each relay counts by itself and states once a day whom it found
+ * without (day-pay.ts); only whom ALL of them name has less, so a relay that lost its disk, or lies, takes nothing from anybody. Logged as sums.
  */
 import { dayOf } from '../src/engine/content/checker-draw.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
@@ -78,7 +76,19 @@ function count(n: Net, day: number, t: GivesDeps): string | undefined {
   kept.sort((a, b) => a - b);
   const at = (part: number): string => (kept[Math.min(kept.length - 1, Math.floor(part * kept.length))] ?? 0).toFixed(1);
   return `${offers.size} ${offers.size === 1 ? 'person offers' : 'people offer'} space, ${givers.size} of them ${GIVES_GB} GB or more; shown to have, as files and empty, lower quarter / middle / upper quarter: ${at(0.25)} / ${at(0.5)} / ${at(0.75)} GB; `
-    + `${full === undefined ? 'too few people to say how full it is' : `the middle one is ${Math.round(100 * full)} % full`}; too little that day: ${today}; would be told: ${told}; would have 100 MB free and not 1 GB: ${lost}`;
+    + `${full === undefined ? 'too few people to say how full it is' : `the middle one is ${Math.round(100 * full)} % full`}; too little that day: ${today}; told: ${told}; notice over, 100 MB free and not 1 GB: ${lost}`;
+}
+
+/** Of these people, who has only the small free part on `day` by this relay's own count: who offers too little and never offered more, and whose notice is over. */
+export function smallOf(network: string, people: Iterable<Hex>, offers: GivesDeps['offers'], day: number): Hex[] {
+  const n = netOf(network), offered = new Map<Hex, number>();
+  for (const { person, bytes } of offers(day)) offered.set(person, (offered.get(person) ?? 0) + bytes);
+  return [...people].filter(p => { const g = n.people.get(p); return g ? g.told !== undefined && day - g.told >= NOTICE_DAYS : (offered.get(p) ?? 0) < GIVES_GB * GB_BYTES; });
+}
+/** What a person's app is told: the day from which less is free, 0 for one that never offered enough. Undefined: none, or nothing was counted here yet. */
+export function lessFrom(network: string, person: Hex, offersNow: boolean): number | undefined {
+  const n = nets.get(network), g = n?.people.get(person);
+  return g ? (g.told === undefined ? undefined : g.told + NOTICE_DAYS) : n?.through === undefined || offersNow ? undefined : 0;
 }
 
 /** For tests. */

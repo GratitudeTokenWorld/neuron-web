@@ -490,6 +490,9 @@ describe('who is on the lines', () => {
     expect([...planLines([sliced], 1000, who(all.join(''), '')).keys()].join('')).toBe(all.join(''));   // each of them has another part of it
     // Ten more than the fee counts, for they came back: the next file must not go without.
     const many = Array.from({ length: 60 }, (_, i) => `h${i}`), filed = (cid: string) => ({ file: { cid, holders: many, numbers: new Map(many.map((h, i) => [h, i])) }, bytes: 1 });
+    // Over what may be listed nothing grows, also not a line the relays ended and still count; the oldest files have the room there is.
+    const over = planLines([file('old', ['a', 'b'], 60), file('new', ['a', 'b'], 60)], -5, who('a', 'b'), new Map([['a', 200], ['b', 200]]), h => (h === 'a' ? 100 : 0));
+    expect([...over].map(([h, fs]) => `${h} ${fs.map(f => f.cid).join()}`)).toEqual(['a old']);
     const shared = [...planLines([filed('old'), filed('new')], 100, { lined: () => true, live: () => true, paid: () => true }).values()].flat().map(f => f.cid);
     expect(['old', 'new'].map(c => shared.filter(x => x === c).length)).toEqual([50, 50]);
     expect([...planLines([file('f', all)], 1000, who('defghijk', 'abc')).keys()].join('')).toBe('defghijkab');

@@ -9,7 +9,7 @@ import { lockOn } from '../src/engine/core/storage-lock.js';
 import { heardOn, humansOn, isRevoked, numberOf, personsOf, refereesOf } from './attendance.js';
 import { cosignerLedger } from './checkpoints.js';
 import { emptyShown, fullNow, shownNow, type Archive, type Closing } from './day-pay.js';
-import type { GivesDeps } from './gives.js';
+import { lessFrom, smallOf, type GivesDeps } from './gives.js';
 import { dayFailed, dayPassed } from './day-checks.js';
 import { unseenLocks } from './unseen-locks.js';
 
@@ -23,6 +23,7 @@ export const archiveOf = (network: string): Archive => ({
   freeDay: (holder, day) => { const number = numberOf(network, day); return number === undefined ? undefined : isFreeDay(number, holder); },
   collected: person => anchorBefore(cosignerLedger(network as Network).getAccountChain(person), Infinity)?.paidThrough,
   reservedOn: (owner, day) => { const l = lockOn(cosignerLedger(network as Network).getAccountChain(owner), day); return l ? paysFor(l, day) : 0; },
+  lessFrom: (person, offersNow) => lessFrom(network, person, offersNow),
   offeredBy: holder => (cosignerLedger(network as Network).storageProviders.get(holder)?.capacityGB ?? 0) * GB_BYTES,
   // From the last checkpoint alone: what `storageLockOf` works out besides reads every block since for each of them.
   reservedOf: owner => { const a = anchorBefore(cosignerLedger(network as Network).getAccountChain(owner), Infinity); return a ? paysFor(a.lock, dayOf(Date.now())) : 0; },
@@ -59,4 +60,5 @@ export const givesDepsOf = (network: string): GivesDeps => ({
 export const closingOf = (network: string, me: Closing['me'], ask: Closing['ask']): Closing => ({
   ...archiveOf(network), me, ask, referees: refereesOf(network), passed: (day, holder, root) => dayPassed(network, day, holder, root, humansOn(network, day)),
   failed: (day, holder) => dayFailed(network, day, holder), there: (day, holder) => (heardOn(network, day).get(holder)?.n ?? 0) >= SLOTS_NEEDED, storers: day => storersOn(network, day),
+  small: (day, people) => smallOf(network, people, givesDepsOf(network).offers, day),
 });

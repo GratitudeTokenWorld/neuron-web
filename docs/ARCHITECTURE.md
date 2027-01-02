@@ -1404,9 +1404,9 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   (`Intakes.shown`; of two, the lower; one silent for three days says nothing): with three relays one alone neither makes a friend believed nor an honest device doubted. Paid shelves rest on each relay's own checks (`notePassed`); the free day needs the
   day's number, and so all relays: one that is away for a month leaves those who keep only free files at the first step. It is a weight and never a refusal: where nobody else has room, a file goes to whoever offers. DERIVED in
   `sim/space-steps.ts`: with one liar in ten that states 10 TB and has 1 GB, 17 % of the files were lost when offers were believed as stated, and none in steps. The price: an honest server of 1 TB is half full after some 97 days in place of 58;
-  longer where few owners store, for which the model has no number. What remains: a person may have several accounts, each with 10 GB of lines for nothing, and so show more at friends than one could.
+  longer where few owners store, for which the model has no number. What is free is listed once per person, so several accounts show no more at friends than one.
 - **New files stop before the space for repair is gone** (`storage/upload-room.ts`, 2026-12-30). Asked by the storer's app before anything is stored, signed or paid. What counts is how full the person in
-  the middle is, of those whose devices this node knows, one voice a person: under 80 % anybody stores; from there others may keep the free 10 GB for a person, or as much as the person keeps for them; from 90 % nobody stores more. Lost copies are always made
+  the middle is, of those whose devices this node knows, one voice a person: under 80 % anybody stores; from there others may keep what is free for a person, or as much as the person keeps for them; from 90 % nobody stores more. Lost copies are always made
   again. Ten people must have room for the whole file, or fifty for a slice of it (of fewer than twice as many, half). DERIVED in `sim/upload-refusal.ts`: with nothing refused 1 % of the files were lost and three in four short of copies; with this none, also after a tenth of all
   devices left at once. A reserve on each device alone fails: newcomers' space goes to new files. An app can leave the question out: then the relays list no more for its owner than it paid for before the shortage, and what is on no line is an unpaid
   spare (§13 S86). They say how much that is (`MyPay.may`), so an honest app neither stores past it nor sends a message they refuse whole. A holder takes in no file larger than what it has left (`Room.hasRoom`).
@@ -2104,7 +2104,7 @@ escrow*), and so is until when it is paid for: `coveredUntil`
 pays for, or three days of grace for what was added since. Before that instant
 every committed file is covered; after it the account is *lapsed* and only its
 **free prefix** is: the files, oldest publish first, of which others keep no more
-than the free 10 GB in all (`coveredFiles`, the same positional prefix one Merkle-sum
+than is free for it in all (10 GB, or 1 GB for who gives no space, §9; `coveredFiles`, the same positional prefix one Merkle-sum
 proof shows).
 
 What lapsing does, and does not do:
@@ -2116,7 +2116,7 @@ What lapsing does, and does not do:
 - nothing is deleted, nothing is owed for the lapsed time, and nothing stops
   the account transacting;
 - a modified client can ignore this. What binds it is the lines (§9): the relays
-  take none past what the lock pays for or the free 10 GB, and a holder keeps
+  take none past what the lock pays for and what is free, and a holder keeps
   a file on no line only while there is room (§13 S36).
 
 ---
@@ -2131,7 +2131,7 @@ What lapsing does, and does not do:
 slices (`network/storage/kept.ts`). `storedBytes` on the chain is that sum, not the size of the files. It follows from each file's size and from one signed word in its record, `slices`, so two devices of an account find the same. Ten GiB kept are
 free, which is 1 GiB of files in copies and nearly 2 in slices. While a file changes over the larger of the two counts, for so much is kept (`storage-manager.ts` → `restate`). When the sum changes by itself, as
 when people leave and files go back to copies, only the device that wrote the account's last commit writes the next; another one waits two weeks and some days of its own, for two
-blocks at one place freeze the account (`storage/storage-commits.ts` → `settle`). Less than stated is said at once where it ends the fee, else just before the lock is refilled. As built that is per chain, not per human: each account and each device gets its own (`chargeableBytes`). It was chosen by fleet
+blocks at one place freeze the account (`storage/storage-commits.ts` → `settle`). Less than stated is said at once where it ends the fee, else just before the lock is refilled. On the chain that is per account; what the relays list is free once per person, and a tenth of it for who gives no space (*Empty space*, below). It was chosen by fleet
 footprint (1 GB of files is about 1.1 % of the world's storage at 10¹⁰ humans, against 11.4 % for 10 GB of files), and a floor can be raised later but not lowered
 without billing people for what they were told was free. Amounts are integers of milli-UNIT: the fee rounds up, pay rounds down.
 
@@ -2160,7 +2160,7 @@ list of holders for new files, when EVERY referee says so (`MISSED_DAYS`, `intak
 
 **The free files** were looked at by their owner alone. Since 2027-01-01 a holder lays a second shelf, over its free lines, one day a week, and the same people or relays walk it in the same way. The day is drawn from
 the day's number (`isFreeDay`), so it is known that morning and not before: whoever keeps them for that day only must fetch all of them again each week. `kind` is under every signature (`day-check.ts`), so no shelf
-passes for another. **Nothing is paid or lost by it:** each relay keeps the last one of each holder for 30 days and logs how much was shown (`countFree`). What passed is part of how far an offer of space is believed when files are placed (§8.2); with empty space (next) it is to become what the free gigabyte asks for, too.
+passes for another. **Nothing is paid or lost by it:** each relay keeps the last one of each holder for 30 days and logs how much was shown (`countFree`). What passed is part of how far an offer of space is believed when files are placed (§8.2); with empty space (next) it is what the free gigabyte asks for, too.
 
 **Empty space** (D36, 4; decided and built 2027-01-01; [space-check.md](research/2027-01-01/space-check.md)) is shown every day, however full the network is. A device fills what it offers and nobody uses, with its files for others up to nine tenths of 12.5 GB, with *filler*: blocks of 8 MB
 worked out from its own key by a chain that many cores do not make faster (`engine/content/filler.ts`). It signs a third shelf over them each morning, `kind` `filler`, which the same people and relays walk in the same way (`network/storage/filler-keeper.ts`, `signed-shelf.ts`).
@@ -2168,9 +2168,13 @@ worked out from its own key by a chain that many cores do not make faster (`engi
 - *It costs little.* Nothing is made in the app's first ten minutes; then half a processor in a worker, about an hour once. Nothing on the chain, nothing in gossip: one shelf a day to each relay.
 - *A lie proves itself.* Every block is under the signed root before the number is known. The checker makes one of the blocks it was led over again; one that is none is sent with the result, and each relay makes it itself before it believes that (`relay/day-checks.ts` → `lookAtLie`). Nobody can accuse anybody by word.
 - *The holder does not choose the moment*, or one disk would show the space of several people in turn: a shelf that comes, or is first asked about, with under three hours of its day left is not checked; who does not come for the number within 72 minutes of the moment drawn, or hangs up on a drawn person, has missed the day; and each day counts for itself. Left: some three accounts a disk, on alternate days.
-- *What follows* is only logged yet (`relay/gives.ts`, numbers in `engine/content/gives.ts`): who shows under 10 GB, files and filler of all their devices together, on 20 of 30 days, would be told, and have 100 MB free in place of a gigabyte 60 days later; a proven lie is told at once. It takes effect once the relays
-  say it together in their statements, for one alone must not take space from anybody.
-- *Open.* A node with an account behind its disk (§8.6) offers space that its disk cannot show, so it shows none. Who is on only in the last three hours of the day (UTC) can show nothing: before a short day costs anything, each holder's day must begin at its own hour. Free files of one owner count for 1 GB at most, paid ones in full. Beyond 12.5 GB nothing is shown but files.
+- *What follows* (D36, 4; `relay/gives.ts`, numbers in `engine/content/gives.ts`): who shows under 10 GB, files and filler of all their devices together, on 20 of 30 days is told, and 60 days later has 100 MB of files free in place of a gigabyte; a proven lie is told at once; who offers under 12.5 GB and
+  never offered more has 100 MB from the start. Each relay counts for itself and names those people in its statement of the day (`small`, `day-pay-v4`); only whom ALL of them name has less (`agreedSmall`), so one relay can take nothing from anybody, and one that lost its disk can only be generous.
+- *Where it bites.* Not on the chain, which takes no fee for the first 10 GB kept of any account and must not depend on what relays counted. The relays list less (`relay/day-pay.ts` → `mayHave`, `freeOf`): what the account's lock pays for, and what is free for its **person**, once for all their accounts. Who has less free
+  and wants more reserves the difference on top (`storage-lock.ts` → `whenFree`): 2 GB of files, 20 GB kept, with 1 GB kept free takes a lock of 29 GB and pays for 19. The app learns it with its daily question (`MyPay.free`, `less`), two weeks ahead for the lock, and says so on the storage page.
+- *What ends first.* Nothing for a week after all relays said so. Then the lines over what may be listed end, no more than must, newest first, and those of an owner's later files before the others: each device gives a holder two lines, one for its files within the first 100 MB and one for the rest (`restOf`).
+  A line that ended is not taken back while there is too much. Nothing is deleted: the files become spares.
+- *Open.* A node with an account behind its disk (§8.6) offers space that its disk cannot show, so it shows none. Somebody passes about the share of days that their device is on: on for under some two fifths of the time, they have less free (the app says: leave it on). A day of its own for each holder would only move that, and help who is on just in the last three hours of the day (UTC). When the device that wrote an account's last commit is lost between the day less is free and the lock that pays for it, no other writes that lock (two would fork the chain): a file added or deleted makes another device the writer. Free files of one owner count for 1 GB at most, paid ones in full. Beyond 12.5 GB nothing is shown but files.
 
 **How long devices are on** (`relay/presence-history.ts`, D36, 2027-01-01) is measured by each relay for itself, before anybody decides whether files can be kept in pieces in place of whole copies.
 For five weeks it keeps the half hours in which each device that offers space was heard, leaves out those in which the relay itself was down, and once a day logs sums: the share of time on by kind of
@@ -2205,7 +2209,7 @@ asked first and registered holders only on a miss, so popularity adds capacity.
 | The amount of `paid` | each referee, from the rows all of them signed (`relay/checkpoints.ts`) | **k referees** |
 | A block of a type with no rule is refused, whatever balance it names | `checkLinkedBlock`, `isBlockType` | **consensus** |
 | A `storage-commit` has a 64-hex Merkle-sum root, a file count, no bytes without files | `storageCommitError` (`ledger/engine/block-rules.ts`) | **consensus** (shape) |
-| Lines of an owner, those given up in the last two days included, say together no more than what its lock still pays for (from 90 % full until below 85 %: no more than it paid for when the relays learned of that), or the free 10 GB if that is more; a person changes 6,000 a day at most and has 4,000 | `relay/day-pay.ts` | **k referees** |
+| Lines of an owner, those given up in the last two days included, say together no more than what its lock still pays for (from 90 % full until below 85 %: no more than it paid for when the relays learned of that) and what is free for its person, once for all their accounts: 10 GB, or 1 GB for who does not give 12.5 GB of space by the word of all relays; a person changes 6,000 a day at most and has 4,000 | `relay/day-pay.ts` | **k referees** |
 | The committed `storedBytes` equals what the account has others keep | `storage-commit` (declared) | **declared**, limited by the lines (S36) |
 | Custody follows coverage: a lapsed account's files beyond the free prefix are not repaired | `StorageCommits.isCovered` | owner-side; a holder keeps what is on no line only while there is room (S36) |
 

@@ -66,7 +66,13 @@ describe('is there room for new files', () => {
     expect(whyNoRoom(o, GB + 1, { ...mine, may: 50 * GB })).toMatch(/no room/);
     expect(whyNoRoom([], GB + 1, { ...mine, may: 50 * GB })).toMatch(/no room/);
     expect(whyNoRoom(o, GB, { grows: 0, ...mine, may: 0 })).toBeUndefined();
-    expect(whyNoRoom(o, GB / 2, { stores: 0, keeps: 0, may: 0 })).toBeUndefined();
+    expect(whyNoRoom(o, GB / 2, { stores: 0, keeps: 0, may: 10 * GB })).toBeUndefined();
+  });
+
+  it('where space is short, who gives none has less that is free, and is told how much', () => {
+    const o = all(30, 0.85), mine = { stores: 0, keeps: 0, free: GB };
+    expect(whyNoRoom(o, GB / 10, mine)).toBeUndefined();
+    expect(whyNoRoom(o, GB / 5, mine)).toMatch(/keep 1 GB for you \(about 0\.1 GB of files\).*offer space/);
   });
 
   it('in slices fifty people need room for a slice, not ten for the file, and others keep half as much', () => {

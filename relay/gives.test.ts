@@ -3,7 +3,7 @@ import { promises as fs } from 'fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { GIVES_FILE } from './config.js';
-import { clearGives, giverOf, givesTick, loadGives, saveGives, type GivesDeps } from './gives.js';
+import { clearGives, giverOf, givesTick, lessFrom, loadGives, saveGives, smallOf, type GivesDeps } from './gives.js';
 
 const N = 'testnet', D = 20_000, GB = 1024 ** 3;
 /** The day over, two hours later. */
@@ -21,12 +21,12 @@ async function days(from: number, to: number, w: World): Promise<string[]> {
 const told = (p: string) => giverOf(N, p)?.told;
 beforeEach(() => { clearGives(); });
 
-describe('who would lose the free gigabyte', () => {
+describe('who loses the free gigabyte', () => {
   it('counts a day once, when its statements are in, and adds up a person\'s devices', async () => {
     const w: World = { offers: { a: 10, 'a-2': 5, b: 12, c: 100 }, shown: { a: 2, c: 7 } };
     expect(await givesTick(N, deps(w), after(D) - 1)).toBeUndefined();
     expect(await givesTick(N, deps(w), after(D))).toBe(`[Gives] ${N} ${D}: 3 people offer space, 2 of them 12.5 GB or more; shown to have, as files and empty, lower quarter / middle / upper quarter: 2.0 / 7.0 / 7.0 GB; `
-      + 'too few people to say how full it is; too little that day: 0; would be told: 0; would have 100 MB free and not 1 GB: 0');
+      + 'too few people to say how full it is; too little that day: 0; told: 0; notice over, 100 MB free and not 1 GB: 0');
     expect(await givesTick(N, deps(w), after(D) + 60_000)).toBeUndefined();
     expect(giverOf(N, 'b')).toBeUndefined();
   });
@@ -37,7 +37,7 @@ describe('who would lose the free gigabyte', () => {
     expect([told('empty'), told('half')]).toEqual([undefined, undefined]);
     const line = (await days(D + 49, D + 50, { offers, shown, full: 0.01 }))[0]!;
     expect([told('empty'), told('half'), told('good')]).toEqual([D + 49, D + 49, undefined]);
-    expect(line).toContain('the middle one is 1 % full; too little that day: 2; would be told: 2; would have 100 MB free and not 1 GB: 0');
+    expect(line).toContain('the middle one is 1 % full; too little that day: 2; told: 2; notice over, 100 MB free and not 1 GB: 0');
     const later = await days(D + 50, D + 110, { offers, shown });
     expect([later.at(-2)!.endsWith(': 0'), later.at(-1)!.endsWith(': 2')]).toEqual([true, true]);
     // Seven good days, and it is as if nothing had been.
@@ -79,6 +79,16 @@ describe('who would lose the free gigabyte', () => {
     await days(D + 47, D + 48, { offers: { a: 20, b: 20 }, shown: { a: 11, b: 11 } });
     expect(giverOf(N, 'a')).toMatchObject({ first: D, short: [] });
     expect(told('a')).toBeUndefined();
+  });
+
+  it('who never offered enough has less at once, who did only after 60 days\' notice, and both are told', async () => {
+    const w = { offers: { a: 20, b: 5, 'b-2': 5, c: 20 }, shown: { a: 11 } }, small = (day: number) => smallOf(N, ['a', 'b', 'c', 'none'], deps(w).offers, day);
+    expect([small(D), lessFrom(N, 'b', false)]).toEqual([['b', 'none'], undefined]);          // what it would say is not told before it has counted once
+    await days(D, D + 50, w);
+    expect(told('c')).toBe(D + 49);
+    expect(['a', 'b', 'c', 'none'].map(p => lessFrom(N, p, false))).toEqual([undefined, 0, D + 109, 0]);
+    expect(lessFrom(N, 'none', true)).toBeUndefined();                                        // it has just offered: counted tonight
+    expect([small(D + 108), small(D + 109)]).toEqual([['b', 'none'], ['b', 'c', 'none']]);
   });
 
   it('outlives a restart, and is forgotten 400 days after the last offer', async () => {

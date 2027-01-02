@@ -5,7 +5,7 @@ import { at, buildWorld, checkpointAt, DAY, random, worldLedger } from './test-w
 import { MINT } from './engine/types.js';
 import { attestAt, TEST_ATTESTERS, testIdentityPolicy } from '../engine/core/test-identity.js';
 import { balanceAfter, checkpointFromHex, checkpointToHex, cosign, lightBackingError, type CheckpointStatement } from '../engine/core/checkpoint.js';
-import { coveredUntil, lockOn, lockPlan, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
+import { coveredUntil, lockOn, lockPlan, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf, whenFree, type LockWish } from '../engine/core/storage-lock.js';
 import { dayFee, GRACE_DAYS, lockError as lockErrorOf, payPeriodOf, raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
 import { FREE_TIER_BYTES, GB_BYTES } from '../engine/content/storage-price.js';
@@ -296,6 +296,25 @@ describe('until when it is paid, and what the owner writes', () => {
     expect(lockPlan({ lock: { locked: 0n, bytes: 0, day: 100 }, stored: GB }, 100, 10n ** 9n)).toBeUndefined();
     const low = { lock: { locked: BigInt(REFILL_DAYS) * F31, bytes: 31 * GB, day: 100 }, stored: 31 * GB };
     expect([lockPlan(low, 100, 10n ** 9n)!.due, lockPlan(low, 101, 10n ** 9n)!.due, lockPlan(low, 101, 0n)!.due]).toEqual([false, true, false]);
+  });
+
+  it('with less free it pays for the rest by reserving more, every plan is one the rule accepts, and only the device that wrote the commit does it', () => {
+    const rnd = random(11), free = FREE_TIER_BYTES / 10;
+    let asked = 0;
+    for (let i = 0; i < 400; i++) {
+      const s = { lock: { locked: BigInt(rnd(400_000)), bytes: rnd(3) ? rnd(60) * GB : 0, day: 100 }, stored: rnd(60) * GB };
+      const spend = BigInt(rnd(500_000)), day = 100 + rnd(60), plan = lockPlan(whenFree(s, free), day, spend);
+      if (!plan) continue;
+      asked++;
+      expect(lockErrorOf(s.lock, { locked: plan.wish.locked, bytes: plan.wish.reserved, day }, spend, s.stored), JSON.stringify([s.stored, String(s.lock.locked), s.lock.bytes, day, String(spend)])).toBeNull();
+      if (s.stored > free) expect(plan.wish.reserved - FREE_TIER_BYTES).toBeGreaterThanOrEqual(s.stored - free);
+    }
+    expect(asked).toBeGreaterThan(200);
+    const s = { lock: { locked: 0n, bytes: 0, day: 100 }, stored: FREE_TIER_BYTES / 2 };
+    expect([coveredUntil(s), coveredUntil(whenFree(s, free))]).toEqual([null, 0]);
+    expect([lockPlan(whenFree(s, free), 100, 10n ** 9n)!.due, lockPlan(whenFree(s, free), 100, 10n ** 9n, false)!.due]).toEqual([true, false]);
+    expect(whenFree({ ...s, stored: free }, free).stored).toBe(free);
+    expect(whenFree(s, FREE_TIER_BYTES)).toBe(s);
   });
 
   it('the app\'s ledger writes both, refuses what cannot be paid for, and every block replays', async () => {

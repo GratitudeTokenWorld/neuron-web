@@ -2,7 +2,7 @@
 
 Question (Lucian, 2027-01-01): "The check for what people really keep should not happen only when the network reaches full capacity … unless there is
 some minimal check, nodes have to check themselves somehow." Status: **built 2027-01-01** (`engine/content/filler.ts`; ARCHITECTURE §9, *Empty space*), after an attack on the design had broken two
-earlier forms of it; a second attack, on the built code, found ten faults, all mended the same day (*The second attack*). What follows from a short day is still only logged.
+earlier forms of it; a second attack, on the built code, found ten faults, all mended the same day (*The second attack*). What follows from a short day counts since 2027-01-02 (ARCHITECTURE §9).
 
 ## The idea
 

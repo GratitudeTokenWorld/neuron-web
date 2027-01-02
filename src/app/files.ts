@@ -6,6 +6,7 @@
 import type { KeyPair } from '../core/crypto';
 import type { NeuronNode } from '../network/node';
 import { dayFee, PERIOD_DAYS, raiseFee } from '../engine/content/escrow';
+import { FREE_TIER_BYTES } from '../engine/content/storage-price';
 import { keysOf } from './accounts';
 import { NeuronError } from './errors';
 
@@ -51,7 +52,7 @@ export interface PublishEstimate {
   /** True: publishing it now would throw NO_PROVIDERS, for space is short in the network; `warning` says what helps. */
   refused?: true;
   warning?: string;
-  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 while others keep no more than 10 GB for the account: 1 GB of files in ten copies, nearly 2 GB in slices. */
+  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 while others keep no more for the account than is free: 10 GB (1 GB of files in ten copies, nearly 2 GB in slices) for a person who offers 12.5 GB of space and shows it, 1 GB for others. */
   burnedNow: bigint;
   feePer30Days: bigint;
 }
@@ -107,9 +108,11 @@ export class Files {
   estimate(size: number, owner: string): PublishEstimate {
     if (!Number.isSafeInteger(size) || size < 0) throw new NeuronError('INVALID_INPUT', 'A size in whole bytes is needed');
     const { ledger, storage } = this.node, account = storage.storageAccount(owner), now = account?.localStoredBytes ?? 0, then = now + storage.keptOfNew(size), { feasible, warning } = ledger.checkPublishFeasibility(storage.shareOfNew(size)), why = storage.noRoomFor(owner, size);
+    // What is free for it may be less than what the chain takes no fee for (core/storage-lock.ts `whenFree`).
+    const free = ledger.freeBytesOf(owner, true), fee = (kept: number): bigint => dayFee(kept > free ? kept + FREE_TIER_BYTES - free : 0);
     return {
       ...(why ? { canPlace: false, refused: true as const, warning: why } : { canPlace: feasible, ...(warning ? { warning } : {}) }),
-      burnedNow: raiseFee(Math.max(now, account?.storedBytes ?? 0), then), feePer30Days: BigInt(PERIOD_DAYS) * (dayFee(then) - dayFee(now)),
+      burnedNow: raiseFee(Math.max(now, account?.storedBytes ?? 0), then), feePer30Days: BigInt(PERIOD_DAYS) * (fee(then) - fee(now)),
     };
   }
 

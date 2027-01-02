@@ -21,7 +21,7 @@ import { base64ToBytes, bytesToBase64 } from '../../engine/core/block-codec';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { sign } from '../../engine/core/keys';
 import { dayOf } from '../../engine/content/checker-draw';
-import { lockPlan, storageLockOf, type LockWish } from '../../engine/core/storage-lock';
+import { lockPlan, storageLockOf, whenFree, type LockWish } from '../../engine/core/storage-lock';
 import { COLLECT_PERIODS, payPeriodOf } from '../../engine/content/escrow';
 import type { ReadyPay } from '../../engine/content/day-pay';
 import { kv } from '../kv';
@@ -123,7 +123,7 @@ export async function fetchCosignatures(
   return best;
 }
 
-type CheckpointLedger = Pick<EngineLedger, 'getAccountChain' | 'getAccountBalance' | 'network' | 'createCheckpoint' | 'checkpointCosignaturesError'>;
+type CheckpointLedger = Pick<EngineLedger, 'getAccountChain' | 'getAccountBalance' | 'network' | 'createCheckpoint' | 'checkpointCosignaturesError' | 'freeBytesOf'>;
 
 /**
  * Write a checkpoint over `pub`'s head if one is due before sending `amount`,
@@ -148,10 +148,10 @@ export async function checkpointBeforeSend(
 
 /** What `pub`'s next checkpoint should do about its storage lock (storage-lock.ts); undefined: nothing. */
 export function lockPlanOf(
-  ledger: Pick<EngineLedger, 'getAccountChain' | 'getAccountBalance'>, pub: string, now = Date.now(), keep = 0n, mine = true,
+  ledger: Pick<EngineLedger, 'getAccountChain' | 'getAccountBalance' | 'freeBytesOf'>, pub: string, now = Date.now(), keep = 0n, mine = true,
 ): ReturnType<typeof lockPlan> {
   const s = storageLockOf(ledger.getAccountChain(pub));
-  return s && lockPlan(s, dayOf(now), BigInt(ledger.getAccountBalance(pub)) - keep, mine);
+  return s && lockPlan(whenFree(s, ledger.freeBytesOf(pub, true)), dayOf(now), BigInt(ledger.getAccountBalance(pub)) - keep, mine);
 }
 
 /** Less than this is not worth a block: it comes in with the next one, or expires. ASSUMED; a tenth of a gigabyte kept for a month. */

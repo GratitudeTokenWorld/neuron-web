@@ -35,7 +35,7 @@ import { GENESIS_QUERY_MAX } from './account-resolver';
 import { deviceGroupKey, getDeviceId, getRegionHint } from './node/device';
 // Timing comes from the engine ONLY — a fixed-value copy elsewhere would ignore
 // the `fast` dev profile, and two clocks for one thing has bitten three times.
-import { STORAGE_TICK_MS, MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
+import { STORAGE_EPOCH_MS, STORAGE_TICK_MS, MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
 import {
   REDUNDANCY_TARGET, MAX_REPLICA_TARGET, MIN_REPLICAS, RELEASE_AT, mayReleasePublisherCopy,
   CustodySignals, planRepair, planRejoin, pollIntervalMs, liveHolders,
@@ -117,7 +117,8 @@ import { HolderListPublisher, type HolderListTransport } from './storage/holder-
 import { ListedHolders, pickAcrossLists } from './storage/listed-holders';
 import { numbersIn, type HolderList } from '../engine/content/holder-list';
 import { kv } from './kv';
-import { GB_BYTES } from '../engine/content/storage-price';
+import { GIVES_GB } from '../engine/content/gives';
+import { FREE_TIER_BYTES, GB_BYTES } from '../engine/content/storage-price';
 
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
@@ -497,6 +498,7 @@ export class StorageManager extends EventEmitter {
       referees: () => this.ledger.identityPolicy.trustedAttesters,
     };
     this.payRelays = new PayRelays({ ...drawn, bases: () => this.payBases() });
+    ledger.freeBytesOf = (pub, soon) => (soon ? this.payRelays.freeSoon(pub) : this.payRelays.freeOf(pub).bytes);
     const pieces = new PieceNotes(store), book = new LineBook({
       store, pieces, network: drawn.network,
       me: () => { const me = this.servingPub(), keys = me && this.localKeys.get(me); return keys ? engineKeysFromAppPrivate(keys.priv) : undefined; },
@@ -545,7 +547,10 @@ export class StorageManager extends EventEmitter {
     this.ownerLines = new OwnerLines({
       store, network: drawn.network, sign: drawn.sign,
       owners: () => [...this.localKeys.values()].map(k => engineKeysFromAppPrivate(k.priv)),
-      reservedOf: owner => { const l = storageLockOf(this.ledger.getAccountChain(owner))?.lock; return Math.min(l ? paysFor(l, dayOf(Date.now())) : 0, this.payRelays.mayKeep(owner) ?? Infinity); },
+      mayList: owner => {
+        const l = storageLockOf(this.ledger.getAccountChain(owner))?.lock, paid = Math.max(0, (l ? paysFor(l, dayOf(Date.now())) : 0) - FREE_TIER_BYTES);
+        return Math.min(paid + this.payRelays.freeOf(owner).bytes, this.payRelays.mayKeep(owner) ?? Infinity);
+      },
       deviceId: getDeviceId,
       isOwn: (owner, cid) => this.files.isOwn(cid, owner),
       inSlices: cid => this.files.inSlices(cid),
@@ -1812,7 +1817,7 @@ export class StorageManager extends EventEmitter {
     const person = this.proofs.humanOf(owner);
     const keeps = person === undefined ? 0 : this.ledger.getStorageProviders().reduce((n, p) => n + (this.proofs.humanOf(p.pub) === person ? p.lastActualStoredBytes : 0), 0);
     const slices = this.sliceFiles.wantsSize(size);
-    return whyNoRoom(this.offers(), size, { slices, grows: keptBytes(size, slices) - instead, stores: this.commits.localStoredBytes(owner), keeps, may: this.payRelays.mayKeep(owner) });
+    return whyNoRoom(this.offers(), size, { slices, grows: keptBytes(size, slices) - instead, stores: this.commits.localStoredBytes(owner), keeps, may: this.payRelays.mayKeep(owner), free: this.payRelays.freeSoon(owner) });
   }
 
   /** The same, after asking who is there. */
@@ -2724,12 +2729,14 @@ export class StorageManager extends EventEmitter {
    */
   storageAccount(pub: string, now = Date.now()): (NonNullable<ReturnType<EngineLedger['storageStatus']>> & {
     localStoredBytes: number; uncoveredFiles: number;
+    /** From when on less is free for it, because its person does not show the space it offers, or offers too little (content/gives.ts). `from` may have passed. */
+    lessFree?: { from: number; bytes: number; /** What keeps it, on all devices together. */ offerGB: number };
   }) | null {
     const status = this.ledger.storageStatus(pub, now);
     if (!status) return null;
-    const files = this.files.filesOf(pub);
+    const files = this.files.filesOf(pub), { less } = this.payRelays.freeOf(pub);
     return {
-      ...status,
+      ...status, ...(less ? { lessFree: { from: less.from * STORAGE_EPOCH_MS, bytes: less.free, offerGB: GIVES_GB } } : {}),
       localStoredBytes: this.commits.localStoredBytes(pub),
       uncoveredFiles: files.filter(f => !this.commits.isCovered(pub, f.cid, now)).length,
     };

@@ -17,7 +17,7 @@ const holder = (k: { pub: string }, r = root('r'), person = k.pub): PaidHolder =
 const storer = (k: { pub: string }, fee: bigint, reserved = 1000, person = k.pub): Storer => ({ owner: k.pub, person, fee, reserved });
 const both = (one: [PaidHolder[], Storer[]], two = one, failed: [string[], string[]] = [[], []]): DayStatement[] => [[R1, one], [R2, two]].map(([r, s], i) => {
   const [holders, storers] = s as typeof one;
-  return signStatement({ network: N, day: 5, holders, storers, failed: failed[i]! }, r as Key);
+  return signStatement({ network: N, day: 5, holders, storers, failed: failed[i]!, small: [] }, r as Key);
 });
 
 describe('lines', () => {
@@ -121,10 +121,10 @@ describe('how full the network is', () => {
     expect([say(90, 70), say(70, 100, 90), say(90, undefined), say()]).toEqual([70, 70, undefined, undefined]);
   });
   it('is under the referee\'s signature, and a number of hundredths', () => {
-    const wire = statementToWire({ ...signStatement({ network: N, day: 5, holders: [], storers: [], failed: [], full: 90 }, R1) }) as DayStatement;
+    const wire = statementToWire({ ...signStatement({ network: N, day: 5, holders: [], storers: [], failed: [], small: [], full: 90 }, R1) }) as DayStatement;
     expect(parseStatement(wire, N, [R1.pub])?.full).toBe(90);
     for (const full of [undefined, 0, 89, 101, -1, 1.5, '90', null]) expect(parseStatement({ ...wire, full: full as never }, N, [R1.pub])).toBeNull();
-    const none = signStatement({ network: N, day: 5, holders: [], storers: [], failed: [] }, R1);
+    const none = signStatement({ network: N, day: 5, holders: [], storers: [], failed: [], small: [] }, R1);
     expect(parseStatement(JSON.parse(JSON.stringify(statementToWire(none))), N, [R1.pub])).toEqual(none);
     expect(parseStatement({ ...statementToWire(none) as DayStatement, full: 90 }, N, [R1.pub])).toBeNull();
   });

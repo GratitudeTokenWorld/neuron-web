@@ -5,11 +5,11 @@
  * Once an hour, and only what changed. A holder is asked which files it has when one is to be added, or one it still keeps leaves the line; what was deleted it finds out by itself.
  */
 
-import { LINE_AGAIN_DAYS, MAX_LINES, partOf, signLines, type Line, type LinesPost } from '../../engine/content/day-pay';
+import { FREE_SMALL_BYTES } from '../../engine/content/gives';
+import { LINE_AGAIN_DAYS, MAX_LINES, partOf, restOf, signLines, type Line, type LinesPost } from '../../engine/content/day-pay';
 import { REDUNDANCY_TARGET } from '../../engine/content/custody';
 import { SLICES_AIM } from '../../engine/content/slices';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
-import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
 import { fileWord, lineOf, pairSecret, type PieceBlock } from '../../engine/content/line-names';
 import type { SmokeStore } from '../smoke-store';
 import { numbersIn, parseHolderList } from '../../engine/content/holder-list';
@@ -36,8 +36,8 @@ export interface OwnerLinesDeps {
   network: () => string;
   /** The accounts whose keys are here, as key pairs of the engine. */
   owners: () => Array<{ pub: string; priv: string }>;
-  /** Bytes kept that the account's last checkpoint pays for, or 0: it has the free ones. Less while the relays take no more (relay/day-pay.ts): a message over that is refused whole, lost copies made again included. */
-  reservedOf: (owner: string) => number;
+  /** Bytes of this account the relays list (relay/day-pay.ts `mayHave`): what its lock pays for and what is free for it, less while they take no more. A message over that is refused whole, lost copies made again included. */
+  mayList: (owner: string) => number;
   deviceId: () => string;
   /** Is this file in the account's record, whichever of its devices placed it? */
   isOwn: (owner: string, cid: string) => boolean;
@@ -68,11 +68,12 @@ export interface OwnerLinesDeps {
  * Which files are on whose line: up to ten holders a file, or fifty of one in slices: as many as the fee counts (kept.ts). In all no more than what is reserved, or the relays take nothing. Files in the order
  * they are covered, so what does not fit is the newest. Of the holders those that are there first, and of them who has a line already. One that is away
  * keeps its line until ten others have the file: to an app that has just started everybody is away. `stands`: what each one's line still takes up at the
- * relays, given up in the last days or not; only what comes on top of it needs room.
+ * relays, given up in the last days or not; only what comes on top of it needs room. `now`: what each one's line is over today: while there is more than may be, none grows, also not
+ * one the relays ended.
  */
 export function planLines(
   files: ReadonlyArray<{ file: PaidFile; bytes: number }>, reserved: number, holder: { lined(h: string): boolean; live(h: string): boolean; paid(h: string): boolean },
-  stands: ReadonlyMap<string, number> = new Map(),
+  stands: ReadonlyMap<string, number> = new Map(), now: (h: string) => number = () => Infinity,
 ): Map<string, PaidFile[]> {
   const out = new Map<string, PaidFile[]>(), planned = new Map<string, number>();
   let left = reserved - [...stands.values()].reduce((n, b) => n + b, 0);
@@ -82,7 +83,7 @@ export function planLines(
     for (const h of first) {
       const mine = out.get(h) ?? [];
       const had = planned.get(h) ?? 0, room = stands.get(h) ?? 0, more = Math.max(room, had + bytes) - Math.max(room, had);
-      if ((more > 0 && more > left) || mine.length >= MAX_LINE_FILES) continue;
+      if ((more > 0 && more > left) || (left < 0 && had + bytes > now(h)) || mine.length >= MAX_LINE_FILES) continue;
       left -= more;
       planned.set(h, had + bytes);
       mine.push(file);
@@ -113,6 +114,13 @@ class Given {
   stands(): Map<string, number> { return new Map([...new Set(this.at.flatMap(m => [...m.keys()]))].map(h => [h, Math.max(...this.all(h).map(l => l.stands))])); }
 }
 
+/** The files of the first part, whose kept bytes fit what everybody has free, by the copies they are meant to have; and the rest (day-pay.ts `restOf`). */
+export function splitFiles<F extends { file: PaidFile; bytes: number }>(files: readonly F[]): [F[], F[]] {
+  let sum = 0;
+  const at = files.findIndex(({ file, bytes }) => (sum += bytes * (file.numbers ? SLICES_AIM : REDUNDANCY_TARGET)) > FREE_SMALL_BYTES);
+  return at < 0 ? [[...files], []] : [files.slice(0, at), files.slice(at)];
+}
+
 export class OwnerLines {
   private running = false;
   /** `owner holder part` → the files both keep to. In memory: after a start a holder is asked once more, if anything changed. */
@@ -134,10 +142,10 @@ export class OwnerLines {
     const { deps } = this, part = partOf(owner.pub, deps.deviceId());
     const answers = await deps.given(owner.pub);
     if (!answers?.length) return 0;
-    const reserved = Math.max(deps.reservedOf(owner.pub), FREE_TIER_BYTES);   // after the answers: they may say that less is taken now
+    const may = deps.mayList(owner.pub);   // after the answers: they may say that less is taken now
     const inPart = (p: string) => new Given(answers.map(a => new Map(a.filter(l => l.part === p).map(l => [l.holder, l]))));
-    const own = inPart(part), others = [...new Set(answers.flat().filter(l => l.part !== part && l.stands > 0).map(l => l.part))];
-    const taken = others.reduce((n, p) => n + [...inPart(p).stands().values()].reduce((s, b) => s + b, 0), 0);
+    const parts = [part, restOf(part)], others = [...new Set(answers.flat().filter(l => !parts.includes(l.part) && l.stands > 0).map(l => l.part))];
+    const sum = (m: ReadonlyMap<string, number>): number => [...m.values()].reduce((s, b) => s + b, 0), given = parts.map(inPart), taken = others.reduce((n, p) => n + sum(inPart(p).stands()), 0);
 
     const blocks = new Map<string, PieceBlock[]>(), sized: Array<{ file: PaidFile; bytes: number }> = [], unsure = new Set<string>();
     for (const file of deps.filesOf(owner.pub)) {
@@ -152,23 +160,38 @@ export class OwnerLines {
       }
       if (bytes > 0) sized.push({ file, bytes });
     }
-    const me = deps.personOf(owner.pub), lined = (h: string) => own.has(h);
-    const plan = planLines(sized, reserved - taken, { lined, live: h => deps.isLive(h) && !deps.goneSoon(h), paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } }, own.stands());
+    const many = [...given, ...others.map(inPart)].reduce((k, g) => k + g.holders().length, 0);
+    let n = 0, first = sum(given[0]!.stands());
+    for (const [i, files] of splitFiles(sized).entries()) {
+      const r = await this.forPart(owner, parts[i]!, given[i]!, files, { room: may - taken - (i === 0 ? sum(given[1]!.stands()) : first), blocks, unsure, any: sized.length > 0, many, now });
+      n += r.n;
+      first = r.stands;
+    }
+    for (const p of others) n += await this.afterDeletion(owner, p, inPart(p), now);
+    return n;
+  }
+
+  private async forPart(
+    owner: { pub: string; priv: string }, part: string, own: Given, sized: ReadonlyArray<{ file: PaidFile; bytes: number }>,
+    { room, blocks, unsure, any, many, now }: { room: number; blocks: ReadonlyMap<string, PieceBlock[]>; unsure: ReadonlySet<string>; any: boolean; many: number; now: number },
+  ): Promise<{ n: number; /** What it takes up at the relays from now on. */ stands: number }> {
+    const { deps } = this, me = deps.personOf(owner.pub), lined = (h: string) => own.has(h), stood = own.stands();
+    const plan = planLines(sized, room, { lined, live: h => deps.isLive(h) && !deps.goneSoon(h), paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } }, stood, h => own.last(h)?.bytes ?? 0);
+    const size = (holder: string, files: readonly PaidFile[]): number => files.reduce((n, f) => n + blocks.get(asHeld(f, holder))!.reduce((s, b) => s + b.size, 0), 0);
     await deps.findAddresses([...plan.keys()].filter(h => !deps.addrOf(h))).catch(() => 0);
 
     const lines: Line[] = [];
     // An account with lines has files: seeing none, this device has not read its own record yet.
-    if (sized.length > 0) for (const h of own.holders()) {
+    if (any) for (const h of own.holders()) {
       if (!plan.has(h) && !unsure.has(h)) { lines.push({ holder: h, filesRoot: NOTHING, bytes: 0 }); this.agreed.delete(`${owner.pub} ${h} ${part}`); }
     }
-    const soon = now - GROWN_AGAIN_MS([own, ...others.map(inPart)].reduce((k, g) => k + g.holders().length, 0)), waits = (holder: string, files: readonly PaidFile[]): boolean => {
+    const soon = now - GROWN_AGAIN_MS(many), waits = (holder: string, files: readonly PaidFile[]): boolean => {
       const had = own.alike(holder), kept = this.agreed.get(`${owner.pub} ${holder} ${part}`), cids = new Set(files.map(f => asHeld(f, holder)));
-      return !!had && had.bytes > 0 && had.number > soon && files.reduce((n, f) => n + blocks.get(asHeld(f, holder))!.reduce((s, b) => s + b.size, 0), 0) > had.bytes && (!kept || [...kept].every(c => cids.has(c)));
+      return !!had && had.bytes > 0 && had.number > soon && size(holder, files) > had.bytes && (!kept || [...kept].every(c => cids.has(c)));
     };
     for (const [holder, files] of plan) if (!unsure.has(holder) && !waits(holder, files)) await this.add(lines, owner, part, holder, files, blocks, own);
-    let n = await this.give(owner.pub, part, lines, Math.max(now, own.newest() + 1));
-    for (const p of others) n += await this.afterDeletion(owner, p, inPart(p), now);
-    return n;
+    const n = await this.give(owner.pub, part, lines, Math.max(now, own.newest() + 1));
+    return { n, stands: [...new Set([...stood.keys(), ...plan.keys()])].reduce((s, h) => s + Math.max(stood.get(h) ?? 0, size(h, plan.get(h) ?? [])), 0) };
   }
 
   /**
