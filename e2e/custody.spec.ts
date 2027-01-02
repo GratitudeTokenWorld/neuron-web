@@ -69,7 +69,8 @@ test.describe('T9 — publish handoff', () => {
     test.setTimeout(300_000);
     const cid = await uploadFile(a, 'handoff.bin', 64 * 1024);
 
-    await a.log.waitFor(/Cache request sent for/, 120_000);
+    // At the upload, or in the next round when the two were not seen yet.
+    await a.log.waitFor(new RegExp(`(Cache request sent for|Re-replication:|Retried distribution for) ${cid.slice(0, 16)}`), 120_000);
     // The providers say they took it; the uploader says it is safe to leave.
     await Promise.all([
       b.log.waitFor(/\[StorageManager\] Cached /, 180_000),

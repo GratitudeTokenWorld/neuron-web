@@ -48,6 +48,15 @@ async function minutes(w: World, n: number, each?: (minute: number) => Promise<v
 }
 /** Here half a minute passes in a tenth of a second, and a busy laptop may take longer to say a word. */
 const allSay = (w: World, n: number) => vi.waitFor(() => expect(own(w).coming.of(w.root)).toHaveLength(n), { timeout: 20_000 });
+/** One part more reaches everybody who is at it, and they have said so. The clock stands meanwhile: on a busy laptop it takes seconds, which would be many minutes here. */
+async function part(w: World, line: ReturnType<typeof slowLine>) {
+  const said = () => own(w).coming.files.get(w.root), had = new Map([...said() ?? []].map(([p, e]) => [p, e.have]));
+  await vi.waitFor(async () => {
+    await line.go();
+    const t = w.owner.inner.trackedCids.get(w.root)!;
+    for (const p of asked(w)) expect(t.confirmedProviders.has(p) || (said()?.get(p)?.have ?? -1) > (had.get(p) ?? -1)).toBe(true);
+  }, { timeout: 30_000, interval: 50 });
+}
 const fastWords = (w: World) => { for (const d of w.others) (d.sm as unknown as { intake: { deps: { tellEveryMs?: number } } }).intake.deps.tellEveryMs = 50; };
 
 it('whole copies: nobody else is asked while ten take it in, one part in ten minutes', async () => {
@@ -58,7 +67,7 @@ it('whole copies: nobody else is asked while ten take it in, one part in ten min
   await settle();
   const first = asked(w).size;
   await allSay(w, 10);
-  await minutes(w, 18, async m => { if (m === 8) { expect(w.owner.sm.holderCounts(w.root).live).toBe(0); } if (m % 9 === 0) await line.go(); });
+  await minutes(w, 18, async m => { if (m === 8) { expect(w.owner.sm.holderCounts(w.root).live).toBe(0); } if (m % 9 === 0) await part(w, line); });
   expect([first, asked(w).size]).toEqual([first, first]);
   await vi.waitFor(() => expect(w.owner.sm.holderCounts(w.root).live).toBe(10), { timeout: 20_000 });
 }, 120_000);
@@ -88,12 +97,12 @@ it('slices: after more than the patient rounds the fifty who are getting on keep
   await vi.waitFor(() => expect(asked(w)?.size).toBe(50), { timeout: 20_000 });
   const first = [...asked(w)].sort();
   await allSay(w, 50);
-  await minutes(w, 40, async m => { if (m % 7 === 0) await line.go(); });
+  await minutes(w, 40, async m => { if (m % 7 === 0) await part(w, line); });
   expect([...asked(w)].sort()).toEqual(first);
   await vi.waitFor(async () => { await line.go(); expect(owner.sm.holderCounts(w.root).live).toBe(50); }, { timeout: 30_000 });
 }, 180_000);
 
-type Own = { coming: { heard(w: unknown): void; of(c: string): string[] }; dropped: { note(c: string, p: string): void }; ledger: { network: string } };
+type Own = { coming: { heard(w: unknown): void; of(c: string): string[]; files: Map<string, Map<string, { have: number }>> }; dropped: { note(c: string, p: string): void }; ledger: { network: string } };
 const own = (w: World) => w.owner.sm as unknown as Own;
 /** Ten have it; then `lost` of them are gone from the count and say that they are taking it in again. */
 async function losing(lost: number, before?: (w: World, liars: string[]) => Promise<void>) {
