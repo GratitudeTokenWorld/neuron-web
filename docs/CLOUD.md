@@ -3,7 +3,7 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2027-01-01, 14:33): no relay is running.** The three of that morning (generation 12) were deleted by the two-hour rule; the next ones start at **generation 13** or above ([Relay boxes](#relay-boxes)).
+**State (2027-01-01, 14:33): no relay is running.** The three of that morning (generation 12) were deleted by the two-hour rule; the next ones start at **generation 14** or above ([Relay boxes](#relay-boxes)).
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
 (read-only `list`/`show` are fine). Creating these boxes and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01). They are deleted once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01).
 
