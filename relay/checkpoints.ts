@@ -40,7 +40,7 @@ import { readJsonBody } from './http-util.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { DEFAULT_NUM_SHARDS } from '../src/engine/core/partition.js';
 import type { AttesterKey } from './identity-keys.js';
-import { admissionPolicyFor, engineArchiveVersion, engineBlockStore } from './engine-blocks.js';
+import { admissionPolicyFor, engineArchiveVersion, engineBlockStore, saveEngineBlocks } from './engine-blocks.js';
 import type { EngineRowStore } from './engine-row-store.js';
 import { networkParam } from './http-util.js';
 import { FREE_TIER_BYTES } from '../src/engine/content/storage-price.js';
@@ -197,8 +197,9 @@ export async function handleCheckpoint(req: IncomingMessage, res: ServerResponse
   }
   noteAnswered(network, pub, through, from, now);
   console.log(`[Checkpoint] cosigned ${pub.slice(0, 12)}… through #${through}`);
-  // What was committed for this statement must be durable before it is signed out (D21, D25, the lock).
-  await Promise.all([saveSendOutcomes(), saveSubCuts(), saveUnseen()]).then(() => {
+  // What was committed for this statement must be durable before it is signed out (D21, D25, the lock), and the chain it
+  // is over: having forgotten the head, this relay would sign over another block at that index.
+  await Promise.all([saveEngineBlocks(), saveSendOutcomes(), saveSubCuts(), saveUnseen()]).then(() => {
     res.writeHead(200, headers);
     res.end(JSON.stringify({ statement: bytesToBase64(out.statement), cosig: out.cosig }));
   }, () => { res.writeHead(503, headers); res.end(JSON.stringify({ error: 'could not persist the referee commitment' })); });
@@ -234,8 +235,8 @@ export async function handleRecall(req: IncomingMessage, res: ServerResponse, ke
   res.end(JSON.stringify({ cosig: r.cosig }));
 }
 
-/** GET /outcome?network&send → this referee's signed answer (none | claim | recall | pool). */
-export function handleOutcome(req: IncomingMessage, res: ServerResponse, key: AttesterKey) {
+/** GET /outcome?network&send → this referee's signed answer (none | claim | recall | pool), on disk before it leaves: a claim told and then forgotten could be recalled. */
+export async function handleOutcome(req: IncomingMessage, res: ServerResponse, key: AttesterKey) {
   const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' };
   if (!checkAndRecordIp(ipOutcomeLog, getClientIp(req), OUTCOME_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) {
     res.writeHead(429, headers); res.end(JSON.stringify({ error: 'too many requests' })); return;
@@ -243,6 +244,8 @@ export function handleOutcome(req: IncomingMessage, res: ServerResponse, key: At
   const q = new URL(req.url ?? '', 'http://x').searchParams;
   const send = String(q.get('send') || '');
   if (!/^[0-9a-f]{64}$/.test(send)) { res.writeHead(400, headers); res.end(JSON.stringify({ error: 'bad request' })); return; }
+  const answer = signedAnswer(networkParam(q), send, key);   // before the save: what it says is then part of it
+  try { await saveSendOutcomes(); } catch { res.writeHead(503, headers); res.end(JSON.stringify({ error: 'could not persist the referee commitment' })); return; }
   res.writeHead(200, headers);
-  res.end(JSON.stringify(signedAnswer(networkParam(q), send, key)));
+  res.end(JSON.stringify(answer));
 }

@@ -11,6 +11,7 @@
  *
  *   config.ts          every env var and shared constant
  *   persist.ts         atomicWrite (crash-safe JSON persistence)
+ *   append-log.ts      a file that only grows, for the block archive
  *   identity-keys.ts   peer / signing / attester keys
  *   rate-limit.ts      client IP, loopback exemption, per-IP windows
  *   challenges.ts      single-use attestation + recovery sessions
@@ -98,7 +99,7 @@ applyGossipsubCompat();
  */
 function startTimers() {
   // Flush periodically rather than on every block (archival is append-heavy).
-  setInterval(() => { saveEngineBlocks().catch(() => {}); }, 5_000);
+  setInterval(() => { saveEngineBlocks().catch((e) => console.error('[Archive] blocks not persisted, tried again in 5 s:', e)); }, 5_000);
   setInterval(() => { releaseDeferredEngineBlocks(); }, 20_000).unref?.();
   setInterval(releaseStaleFaceUses, 60_000);
   setInterval(() => { saveKeyBlobs().catch(() => {}); }, 5_000);
@@ -115,6 +116,9 @@ function startTimers() {
   // These reject when they cannot write (a referee's answer waits on them), so the timer says so.
   setInterval(() => { Promise.all([saveSendOutcomes(), saveSubCuts(), saveUnseen(), saveUbiPot()]).catch((e) => console.error('[Relay] referee state not persisted:', e)); }, 5_000);
 }
+
+/** Once HTTP is up it goes on serving, whatever fails after it. */
+let serving = false;
 
 // ── Start relay ───────────────────────────────────────────────────────────────
 
@@ -237,6 +241,7 @@ async function main() {
   }, 5 * 60_000).unref?.();
   // A bind failure here is fatal and logged (http.ts → listenOrExit explains why).
   listenOrExit(httpServer, PORT + 2, () => console.log(`[Relay] HTTP/face-verify server listening on port ${PORT + 2}`));
+  serving = true;
 
   // ── Start libp2p node ────────────────────────────────────────────────────────
   // If libp2p fails (e.g. EADDRINUSE) the HTTP server stays up.
@@ -268,6 +273,8 @@ async function main() {
 
 startTimers();
 main().catch(err => {
-  console.error('[Relay] Unhandled error in main():', err);
-  // Do NOT process.exit — the HTTP server may still be serving.
+  if (serving) { console.error('[Relay] Unhandled error in main():', err); return; }
+  // The timers would keep a relay that serves nobody "online" in pm2.
+  console.error(`[Relay] FATAL: not started: ${(err as Error)?.message ?? err}`, err);
+  process.exit(1);
 });

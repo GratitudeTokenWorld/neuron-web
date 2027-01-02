@@ -1,20 +1,25 @@
-import './test-data-dir.js';
+import { TEST_DATA_DIR } from './test-data-dir.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { generateKeyPair } from '../src/engine/core/keys.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
-import { createBlock, createOpenBlock, encodeBlock } from '../src/engine/core/block.js';
+import { createBlock, createOpenBlock, decodeBlock, encodeBlock } from '../src/engine/core/block.js';
 import type { Block } from '../src/engine/core/block.js';
 import { BlockCodecError, bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
 import { hashHex, utf8ToBytes } from '../src/engine/core/hash.js';
 import { promises as fsp } from 'fs';
+import type { FileHandle } from 'fs/promises';
 import {
   archiveEngineBlock, clearEngineBlocks, engineBlockStore, loadEngineBlocks, setConflictPublisher,
-  releaseDeferredEngineBlocks, deferredEngineBlockCount, saveEngineBlocks, encodeArchiveFile, decodeArchiveFile,
+  releaseDeferredEngineBlocks, deferredEngineBlockCount, saveEngineBlocks, encodeRecords, decodeRecords, setOpenAdmissionPolicy,
 } from './engine-blocks.js';
+import { createSubOpenBlock } from '../src/engine/core/sub-accounts.js';
 import { MAX_FUTURE_SKEW_MS } from '../src/engine/core/timestamps.js';
-import { ENGINE_BLOCKS_FILE } from './config.js';
+import { ENGINE_BLOCKS_FILES } from './config.js';
+import { AppendLog } from './append-log.js';
 import { TestChain } from './test-chains.js';
+import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
+import { testIdentityPolicy } from '../src/engine/core/test-identity.js';
 import type { EngineRow } from './engine-blocks.js';
 import { EngineRowStore } from './engine-row-store.js';
 /** No provider question is asked of this store. */
@@ -28,10 +33,26 @@ import { attestAt } from '../src/engine/core/test-identity.js';
 import { FACE_MODEL } from '../src/core/face/sface.js';
 
 const bin = (b: Block) => encodeBlock(b);
-/** A row as the archive file holds it: only the network and the bytes are stored. */
-const fileRow = (b: Block, network = 'testnet'): EngineRow => ({
-  hash: b.hash, accountId: b.accountId, index: b.index, shard: b.shard, network, block: bin(b),
-});
+const FILE = ENGINE_BLOCKS_FILES.testnet;
+/** An archive file holding `blocks`, written as a relay writes one. */
+async function fileOf(blocks: Uint8Array[], file: string = FILE) {
+  await fsp.rm(file, { force: true });
+  await new AppendLog(file).append(encodeRecords(blocks).body);
+}
+/** What the file holds, by hash, whatever a relay makes of it. */
+async function hashesIn(file: string = FILE): Promise<string[]> {
+  const out: string[] = [];
+  await new AppendLog(file).read(body => out.push(...decodeRecords(body).map(b => decodeBlock(b).hash)));
+  return out;
+}
+/** The process gone and started again: memory empty, the disk as it was. */
+async function restart() { clearEngineBlocks(); await loadEngineBlocks(); }
+/** What every open file's methods come from, to make one fail. */
+async function handleProto(): Promise<FileHandle> {
+  const fh = await fsp.open(TEST_DATA_DIR + '/handle', 'w');
+  await fh.close();
+  return Object.getPrototypeOf(fh);
+}
 
 /** A real, signed chain: open → send(s), with the accumulator each block commits to. */
 function chain(sendsTo: string[] = []) {
@@ -66,8 +87,9 @@ function forkAt(c: ReturnType<typeof chain>, index: number, timestamp = 9_999) {
 }
 
 const conflicts: Array<{ network: string; shard: number; a: Uint8Array; b: Uint8Array }> = [];
-beforeEach(() => {
-  clearEngineBlocks();
+beforeEach(async () => {
+  for (const f of Object.values(ENGINE_BLOCKS_FILES)) await fsp.rm(f, { force: true });
+  await restart();
   pendingFaceUses.clear();
   conflicts.length = 0;
   setConflictPublisher((network, shard, a, b) => { conflicts.push({ network, shard, a, b }); });
@@ -130,14 +152,18 @@ describe('archiveEngineBlock', () => {
     expect(engineBlockStore.has(`testnet:${honest.hash}`)).toBe(true);
   });
 
-  it('drops an unattested open from the archive file on load', async () => {
-    const kp = generateKeyPair();
-    const bare = createOpenBlock({ accountId: kp.pub, identityCommitment: hashHex(utf8ToBytes('c')), attestations: [], timestamp: 1_000 }, kp.priv, new AccountAccumulator());
-    const good = chain().blocks[0]!;
-    await fsp.writeFile(ENGINE_BLOCKS_FILE, encodeArchiveFile([fileRow(bare), fileRow(good)]));
-    await loadEngineBlocks();
-    expect(engineBlockStore.has(`testnet:${good.hash}`)).toBe(true);
-    expect(engineBlockStore.has(`testnet:${bare.hash}`)).toBe(false);
+  it('an open today\'s admission refuses does not load, never stops the start, and stays in the file for when it is trusted again', async () => {
+    const trusted = chain().blocks[0]!, untrusted = chain().blocks[0]!;
+    await fileOf([bin(trusted), bin(untrusted)]);
+    setOpenAdmissionPolicy(identityPolicyFor);   // the baked set, which signed neither: an archive of opens only, all refused
+    try {
+      await restart();
+      expect(engineBlockStore.size).toBe(0);
+      await saveEngineBlocks();
+      expect(await hashesIn()).toEqual([trusted.hash, untrusted.hash]);
+    } finally { setOpenAdmissionPolicy(testIdentityPolicy); }
+    await restart();
+    expect(engineBlockStore.size).toBe(2);
   });
 
   it('makes a provisional face slot permanent when the account\'s OPEN block lands', () => {
@@ -190,37 +216,118 @@ describe('archiveEngineBlock', () => {
       .toThrow(BlockCodecError);
   });
 
-  it('one bad record in the saved archive is dropped on load — every record after it still loads', async () => {
-    const evil = new TestChain();
-    const forged = { ...evil.append('send', { recipient: '02' + '11'.repeat(32), amount: 1n }), amount: 5n };
-    const honest = chain(['02' + 'aa'.repeat(32)]);
-    const junk: EngineRow = { ...fileRow(honest.blocks[0]!), block: Uint8Array.of(1, 99, 0) };
-    await fsp.writeFile(ENGINE_BLOCKS_FILE, encodeArchiveFile([fileRow(evil.blocks[0]!), fileRow(forged), junk, ...honest.blocks.map(b => fileRow(b))]));
-    await loadEngineBlocks();
-    expect(engineBlockStore.has(`testnet:${forged.hash}`)).toBe(false);
-    expect(engineBlockStore.chain('testnet', honest.kp.pub)).toHaveLength(2);
-    expect(engineBlockStore.size).toBe(3);   // evil's open, and the honest chain
+  it('a whole record that does not decode or verify stops the start: the software is wrong, not the file', async () => {
+    const evil = new TestChain(), good = chain().blocks[0]!;
+    const forged = bin({ ...evil.append('send', { recipient: '02' + '11'.repeat(32), amount: 1n }), amount: 5n });
+    for (const bad of [forged, Uint8Array.of(1, 99, 0)]) {
+      await fileOf([bin(good), bad]);
+      const before = await fsp.readFile(FILE);
+      clearEngineBlocks();
+      await expect(loadEngineBlocks()).rejects.toThrow(/cannot read/);
+      expect((await fsp.readFile(FILE)).equals(before)).toBe(true);
+    }
+    await fileOf([bin(good)]);
+    const log = new AppendLog(FILE); await log.read(() => {}); await log.append(Uint8Array.of(0, 0, 0, 9, 1));   // longer than its body
+    clearEngineBlocks();
+    await expect(loadEngineBlocks()).rejects.toThrow(/cut short/);
+    await fsp.rm(FILE);
   });
 
-  it('the archive file round-trips, keeps the exact bytes, and a truncated or foreign file loads what it can without throwing', async () => {
-    const c = chain(['02' + 'aa'.repeat(32), '02' + 'bb'.repeat(32)]);
+  it('a foreign file stops the start, and no save writes over it (S61)', async () => {
+    const file = JSON.stringify([{ blockHex: '00' }]);
+    await fsp.writeFile(FILE, file);
+    await expect(loadEngineBlocks()).rejects.toThrow(/unreadable/);
+    archiveEngineBlock(bin(chain().blocks[0]!), 'testnet');
+    await expect(saveEngineBlocks()).rejects.toThrow(/unreadable/);
+    expect(await fsp.readFile(FILE, 'utf8')).toBe(file);
+    await fsp.rm(FILE);
+  });
+
+  it('round-trips the exact bytes in the order they came, a main before its device, and a save adds only what is new', async () => {
+    const c = chain(['02' + 'aa'.repeat(32), '02' + 'bb'.repeat(32)]), kid = generateKeyPair();
+    const device = createSubOpenBlock({ network: 'testnet', child: kid, parent: c.kp, label: 'home', timestamp: 2_000 }, new AccountAccumulator());
     for (const b of c.blocks) archiveEngineBlock(bin(b), 'testnet');
     await saveEngineBlocks();
-    const file = new Uint8Array(await fsp.readFile(ENGINE_BLOCKS_FILE));
-    expect([...file.subarray(0, 5)]).toEqual([0x4e, 0x45, 0x42, 0x41, 1]);
-    clearEngineBlocks();
+    const before = await fsp.readFile(FILE);
+    await saveEngineBlocks();                                        // nothing new: not touched
+    expect((await fsp.readFile(FILE)).equals(before)).toBe(true);
+    archiveEngineBlock(bin(device), 'testnet');
+    await saveEngineBlocks();
+    const after = await fsp.readFile(FILE);
+    expect(after.subarray(0, before.length).equals(before)).toBe(true);
+    expect(after.length).toBe(before.length + 24 + 4 + bin(device).length);
+    await restart();
+    for (const b of [...c.blocks, device]) expect(engineBlockStore.get(`testnet:${b.hash}`)!.block).toEqual(bin(b));
+  });
+
+  it('what could not be written is written by the next save, with nothing new in between', async () => {
+    const c = chain();
+    archiveEngineBlock(bin(chain().blocks[0]!), 'testnet');
+    await saveEngineBlocks();
+    const write = vi.spyOn(await handleProto(), 'write').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      archiveEngineBlock(bin(c.blocks[0]!), 'testnet');
+      await expect(saveEngineBlocks()).rejects.toThrow('disk full');
+      await saveEngineBlocks();
+    } finally { write.mockRestore(); }
+    expect((await hashesIn()).slice(1)).toEqual([c.blocks[0]!.hash]);
+  });
+
+  it('blocks archived during a save are on disk once their own save resolves, each once', async () => {
+    const chains = Array.from({ length: 6 }, () => chain());
+    const saves = chains.map(c => { archiveEngineBlock(bin(c.blocks[0]!), 'testnet'); return saveEngineBlocks(); });
+    await Promise.resolve();
+    const late = chain();
+    archiveEngineBlock(bin(late.blocks[0]!), 'testnet');
+    await saveEngineBlocks();
+    await Promise.all(saves);
+    expect(await hashesIn()).toEqual([...chains, late].map(c => c.blocks[0]!.hash));
+  });
+
+  it('a testnet wipe takes the testnet\'s file alone: mainnet\'s keeps even what this version refuses (S62)', async () => {
+    const MAIN = ENGINE_BLOCKS_FILES.mainnet, later = chain(['02' + 'aa'.repeat(32)]), refused = chain().blocks[0]!;   // attested for the testnet
+    await fileOf([bin(refused)], MAIN);
     await loadEngineBlocks();
-    for (const b of c.blocks) expect(engineBlockStore.get(`testnet:${b.hash}`)!.block).toEqual(bin(b));
-    expect(engineBlockStore.chain('testnet', c.kp.pub).map(r => r.index)).toEqual([0, 1, 2]);
-    // Cut mid-record: the whole records before the cut load.
-    const cut = decodeArchiveFile(file.subarray(0, file.length - 10));
-    expect(cut.truncated).toBe(true);
-    expect(cut.records).toHaveLength(2);
-    // The JSON archive of before: nothing loads, nothing throws.
-    clearEngineBlocks();
-    await fsp.writeFile(ENGINE_BLOCKS_FILE, JSON.stringify([{ blockHex: '00' }]));
-    await loadEngineBlocks();
+    archiveEngineBlock(bin(later.blocks[1]!), 'mainnet');
+    const gone = chain().blocks[0]!;
+    archiveEngineBlock(bin(gone), 'testnet');
+    await saveEngineBlocks();
+    clearEngineBlocks('testnet');
+    await saveEngineBlocks();
+    await expect(fsp.access(FILE)).rejects.toThrow();
+    expect(await hashesIn(`${FILE}.bak`)).toContain(gone.hash);
+    expect(await hashesIn(MAIN)).toEqual([refused.hash, later.blocks[1]!.hash]);
+    await fsp.rm(MAIN);
+  });
+
+  it('a wipe while blocks are being written takes them, and loses none that came after it, even if the file would not go at first', async () => {
+    const before = chain().blocks[0]!, after = chain().blocks[0]!, again = chain().blocks[0]!;
+    const rename = vi.spyOn(fsp, 'rename');
+    try {
+      archiveEngineBlock(bin(before), 'testnet');
+      const proto = await handleProto(), real = proto.datasync;
+      const sync = vi.spyOn(proto, 'datasync').mockImplementationOnce(async function (this: unknown) {   // the wipe comes before this flush ends
+        await real.call(this as never);
+        clearEngineBlocks('testnet');
+        archiveEngineBlock(bin(after), 'testnet');
+        rename.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+      });
+      await expect(saveEngineBlocks()).rejects.toThrow('busy');
+      sync.mockRestore();
+      await saveEngineBlocks();
+    } finally { rename.mockRestore(); }
+    expect(await hashesIn()).toEqual([after.hash]);
+    archiveEngineBlock(bin(again), 'testnet');
+    await saveEngineBlocks();
+    expect(await hashesIn()).toEqual([after.hash, again.hash]);
+  });
+
+  it('a network a stranger named is filed nowhere, in memory or on disk', async () => {
+    const before = (await fsp.readdir(TEST_DATA_DIR)).sort();
+    for (const name of ['../x', 'testnet2', 'toString', '']) archiveEngineBlock(bin(chain(['02' + 'aa'.repeat(32)]).blocks[1]!), name);
+    await saveEngineBlocks();
     expect(engineBlockStore.size).toBe(0);
+    expect((await fsp.readdir(TEST_DATA_DIR)).sort()).toEqual(before);
   });
 
   it('the row store files a row it cannot index by position without throwing, and leaves nothing behind it', () => {

@@ -110,7 +110,7 @@ network in an `x-network` header.
 | `GET /checkpoint-start?pub=&network=`, `GET /checkpoint-earlier?hash=&network=` | what a node needs to hold `pub`'s chain from its latest permanent checkpoint on, and one earlier block with its proof (ARCHITECTURE §4.6). Shares `/checkpoint`'s 10/min per IP |
 | `POST /recall` `{network, sendHash, ts, sig}` | D21 referee (ARCHITECTURE §4.6 *D21*): this relay's cosignature on a recall outcome for the sender's own send, `{cosig}`. Checked before anything is committed: policy can referee (2k > n, else 503); the send archived here (404); `sig` by the send's author over `recallRequestPayload`, `ts` within 5 min (403/400); no claim or pool committed here (409 `{kind}`); `now ≥ max(send.ts, first sight here) + 360 days` (425 `{eligibleAt}`). The recall is persisted (`.relay-send-outcomes.json`) BEFORE the cosignature is returned; re-asking re-signs. 429 shared with `/checkpoint` | `recallBlockError` on every holder (k cosignatures, horizon by the sender's own timestamps) |
 | `POST /sub-cut` `{network, main, sub, cutIndex, cutHash, ts, sig}` | D25 referee (ARCHITECTURE §10.7): this relay's cosignature on where a main cuts its sub-account, `{cosig}`. Checked before anything is committed: policy can referee (else 503); `sig` by the main over `subCutRequestPayload`, `ts` within 5 min (403/400); the sub is that main's and the cut block is archived here (404); nothing this relay checkpointed or saw claimed lies above the cut (409 `{floor}` — the client catches up on the sub and asks again). Persisted (`.relay-sub-cuts.json`) BEFORE the cosignature is returned, 503 if it cannot be. 429 shared with `/checkpoint` | `subCutBlockError` on every holder |
-| `GET /outcome?network=&send=` | this referee's signed answer `{network, sendHash, kind: none\|claim\|recall\|pool, at, signer, sig}`. Peers read it to convert a tentative recall/pool that can no longer reach k to claim (5-min sweep, ≤ 64 per sweep); clients read it before claiming a send past the recall horizon. 429 over 120/min per IP | `outcomeAnswerValid`: designated signer, signature over the rebuilt payload |
+| `GET /outcome?network=&send=` | this referee's signed answer `{network, sendHash, kind: none\|claim\|recall\|pool, at, signer, sig}`. Peers read it to convert a tentative recall/pool that can no longer reach k to claim (5-min sweep, ≤ 64 per sweep); clients read it before claiming a send past the recall horizon. What it tells is on disk before it leaves (503 if it cannot be). 429 over 120/min per IP | `outcomeAnswerValid`: designated signer, signature over the rebuilt payload |
 | `GET /token?id=&network=` | an NFT's mint proof (**G2**): the MINTER's open + head + `nft-mint` blocks with audit paths; 404 when unknown | `verifyMintProof` — token id match, mint inclusion on a verified-human chain |
 | `GET /block?hash=&network=` | one archived block (`{ block }`, base64 of its binary encoding — ARCHITECTURE §4.1.1), for explorer search; 404 when unknown | content hash + account signature; display-only, never applied to the ledger |
 | `GET /providers?network=&limit=&salt=` | storage providers this archive **lists** — registered, its attested open archived here, and a presence beacon heard within `DISCOVERY_LISTED_MS` (90 min; the 10-min presence sweep unlists the silent, the next beacon relists, the register block stays archived; empty after a restart until providers re-post) — `limit` of them from the asker's `salt` on the keyed ring (T4): each one's latest `storage-register`, base64 of the binary block, plus recent `storage-deregister` **tombstones** (clients take the union across relays, so omitting a departed provider is not enough — one relay still serving the stale register would resurrect it). Default 20, cap 50; departures take no slot and stop being served after 2 × `MAX_OFFLINE_MS`. Only these two block types are decoded — `storage-settle` blocks carry receipts, and decoding them per request would be an amplifier. Addresses and bytes held are not here: they travel in the provider's signed off-chain **presence beacon** (`content/presence.ts`) | each block verified client-side (`foldProviderBlocks`) — the relay serves the PROVIDER's own signatures, so it can choose what to show but cannot invent, inflate or forge. Ask several relays for the union |
@@ -286,7 +286,7 @@ generates fresh identities and the baked addresses are updated to match
 | `.relay-attester-key.json` | attester signing key (`0600`) | existing attestations no longer verify against this attester |
 | `.relay-signing-key.json` | relay signing key (`signingPub` in `/relay-info`; `0600`) | a new key is generated and announced |
 | `.relay-face-db.json` | enrolled face descriptors (biometric), each with its `nid` and per-face account count | the face limit resets, and every human gets a new `nid` here — shares bound to the old ones can no longer be released by this relay |
-| `.relay-engine-blocks.bin` | archived engine blocks (the archive): `NEBA` + version byte, then per block `u8 netLen, network, u32 BE length, binary block` (ARCHITECTURE §4.1.1); rows are re-derived and every block re-verified on load, and a truncated tail is dropped | re-fills from gossip and backfill-on-miss, but recovery durability is degraded until it does |
+| `.relay-engine-blocks-testnet.bin`, `.relay-engine-blocks-mainnet.bin` | archived engine blocks (the archive), one file per network, which only grows: new blocks are appended in checked frames (`relay/append-log.ts`), each `u32 BE length, binary block` (ARCHITECTURE §4.1.1). Every block is re-verified on load. An append cut short by a crash is moved to `.dropped`; any other damage, or a block this version cannot read, and the relay refuses to start. A testnet reset moves the testnet's file to `.bak` and never opens mainnet's. A `.relay-engine-blocks.bin` without a network is of an older version: not read, delete it | re-fills from gossip and backfill-on-miss, but recovery durability is degraded until it does |
 | `.relay-keyblobs.json` | archived encrypted key-blobs (arrive via `POST /keyblob`, owner-signed; a row with no signature is dropped on load). Capped at 100,000 | recovery from this relay impossible until the owner's next blob update re-stores it — the other relays' copies are the redundancy |
 | `.relay-recovery-shares.json` | **v3 recovery shares** — this relay's Shamir 2-of-n share of each account's third key factor, nid-bound, with server-side backoff state. Written `0600`; **never** logged or served except via the face-gated release. One share alone reveals nothing about the secret | affected accounts can never complete a fresh-device recovery again once fewer than 2 relays hold a share (devices with the secret cached still work, and re-split on their next session) |
 | `.relay-usernames.json` | `network:username` → `{accountId, nid}` registry (the first attested human wins) | username uniqueness resets on this relay — duplicates could be attested, and `/resolve` falls back to its single-claimant rule |
@@ -327,7 +327,7 @@ change one.
 | `RELAY_DATA_DIR` | `.relay-data` | base directory for every file below |
 | `PEER_ID_FILE` / `SIGNING_KEY_FILE` / `ATTESTER_KEY_FILE` | `.relay-peer-id.json` / `.relay-signing-key.json` / `.relay-attester-key.json` | identity (generated on first start) |
 | `FACE_DB_FILE` | `.relay-face-db.json` | |
-| `ENGINE_BLOCKS_FILE` | `.relay-engine-blocks.bin` | the archive |
+| `ENGINE_BLOCKS_FILE` | `.relay-engine-blocks.bin`: the files are named after it, with `-testnet` and `-mainnet` before `.bin` | the archive |
 | `KEYBLOBS_FILE` | `.relay-keyblobs.json` | |
 | `RECOVERY_SHARES_FILE` | `.relay-recovery-shares.json` | secret — see *Runtime files* |
 | `ACCOUNTS_FILE` | `.relay-accounts.json` | G1 directory |
@@ -561,6 +561,8 @@ probes needs the ops ssh key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`).
 `pm2 logs neuron-relay` — useful lines:
 - `[Archive] Loaded N engine block(s)` (likewise `account record(s)`, `file record(s)`, `key-blob(s)`, and `[Recovery] Loaded N recovery share(s)`) — on boot.
 - `[Relay] FATAL: HTTP API cannot listen on port …` — port conflict; the process exits 1.
+- `[Relay] FATAL: not started: …` — a store it cannot read, or another failure before HTTP is up; the process exits 1 and pm2 ends at `errored`. Nothing was overwritten: read which file it names.
+- `[Archive] blocks not persisted, tried again in 5 s` — the disk takes no blocks; `/checkpoint` answers 503 meanwhile.
 - `[Relay] libp2p failed to start — HTTP/face-verify server remains available` — an HTTP-only relay, `ready: false`.
 - `[Relay] Connected to peer relay: …` / `Could not reach peer relay …` — federation (re-dialled every 60 s).
 - `[Attester] personhood-judged|personhood-spotcheck acct=… face=k/MAX` — an account key was attested; `[Attester] released unused username …` — its open block did not arrive within 15 min; `[Attester] released face slot acct=… — judged here, never spot-checked …` — the peers signed that the attempt never completed, so the face may try again.
@@ -594,13 +596,15 @@ account, replicated only on the attester relays, and reading it is the "rogue
 relay" case in the threat model (still PIN-gated) — and `.relay-face-db.json`,
 which holds biometrics. Treat both like the identity keys.
 
-- **Atomic writes** (`relay/persist.ts`). Every store file is written via temp →
-  `fsync` → `.bak` copy of the previous file → atomic `rename`, so a
-  crash/power-loss mid-write can't truncate or corrupt it. A failed write logs
+- **Atomic writes** (`relay/persist.ts`). Every store file but the archive is written via temp →
+  `fsync` → `.bak` copy of the previous file → atomic `rename` → `fsync` of the directory, so a
+  crash/power-loss mid-write can't truncate or corrupt it. The archive is only appended to, each append
+  flushed before the next; it has a `.bak` only after a reset. A failed write logs
   `[Relay] FAILED to persist …`. The `.tmp`/`.bak` sidecars are gitignored.
 - **Verify-on-load.** The engine-block archive re-decodes + hash/signature-checks
-  every entry on boot; tampered/corrupt blocks are dropped (counted in the
-  `Loaded N engine block(s) (dropped X invalid)` log line), never served.
+  every entry on boot. One that fails stops the relay (`[Relay] FATAL: not started: …`, exit 1): the file's own
+  checks held, so the software is wrong. An opening that today's attester set does not vouch for is not
+  loaded, never served, and stays in the file (`Loaded N engine block(s) (X refused by today's rules, kept in the file)`).
 - **Every relay state file is written `0o600`** (owner-only) — the default of
   `atomicWrite` (`relay/persist.ts`).
   The attester key is consensus-critical (it signs personhood) — guard it, and
@@ -806,9 +810,9 @@ verify so nothing is trusted.**
   (`src/engine/sim/archival.ts`) assigns **per-account** via rendezvous (HRW) instead —
   K holders per account out of an open fleet, each node bounded by its declared
   capacity, largest node's share of the archive → 0 as the fleet grows.
-- **Storage engine:** the archive file here is a testnet stopgap: it is held in
-  RAM and rewritten whole on every save; queries read in-memory indexes
-  (`relay/engine-row-store.ts`, O(the answer)). At scale, swap `.relay-engine-blocks.bin` for a **per-shard LSM store (RocksDB/LevelDB)
+- **Storage engine:** the archive here is a testnet stopgap: a save appends only what is new, but
+  all of it is held in RAM and verified again at every start; queries read in-memory indexes
+  (`relay/engine-row-store.ts`, O(the answer)). At scale, swap the archive files for a **per-shard LSM store (RocksDB/LevelDB)
   keyed by accountId** — point lookups stay single-digit-ms at TB scale. Queries are
   always per-account key lookups, **never global scans** (global/analytics views belong
   in a separate indexer off the hot path).

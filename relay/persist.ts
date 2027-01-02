@@ -4,6 +4,8 @@
  */
 
 import { promises as fs } from 'fs';
+import path from 'path';
+import { syncDir } from '../src/storage/sync-dir.js';
 
 /**
  * Crash-safe write: temp file + fsync, previous copy to `.bak`, atomic rename.
@@ -23,6 +25,7 @@ export async function writeDurably(file: string, data: string | Uint8Array, mode
   }
   await fs.copyFile(file, `${file}.bak`).catch(() => {}); // rollback point (best-effort; absent on first write)
   await fs.rename(tmp, file);
+  await syncDir(path.dirname(file));   // without it a power cut may bring the old file back
 }
 
 /**
@@ -53,6 +56,17 @@ export async function atomicWrite(file: string, data: string | Uint8Array, mode 
   }
 }
 
+/** `job`, one run at a time: a call's run begins after those before it ended, and only its caller sees it fail. */
+export function oneAtATime<A extends unknown[]>(job: (...args: A) => Promise<void>): (...args: A) => Promise<void> {
+  let last: Promise<void> = Promise.resolve();
+  return (...args) => {
+    const run = last.catch(() => {}).then(() => job(...args));
+    last = run;
+    run.catch(() => {});   // each caller sees its own rejection; the chain itself must not go unhandled
+    return run;
+  };
+}
+
 /**
  * Saves of one file, serialised: `save()` resolves only once everything marked
  * before the call is on disk and REJECTS if it could not be written — what a
@@ -61,18 +75,12 @@ export async function atomicWrite(file: string, data: string | Uint8Array, mode 
  */
 export function durableSaver(defaultFile: string, snapshot: () => string): { mark(): void; save(file?: string): Promise<void> } {
   let dirty = false;
-  let last: Promise<void> = Promise.resolve();
   return {
     mark() { dirty = true; },
-    save(file = defaultFile) {
-      const run = last.catch(() => {}).then(async () => {
-        if (!dirty) return;
-        dirty = false;
-        try { await writeDurably(file, snapshot()); } catch (e) { dirty = true; throw e; }
-      });
-      last = run;
-      run.catch(() => {});   // each caller sees its own rejection; the chain itself must not go unhandled
-      return run;
-    },
+    save: oneAtATime(async (file: string = defaultFile) => {
+      if (!dirty) return;
+      dirty = false;
+      try { await writeDurably(file, snapshot()); } catch (e) { dirty = true; throw e; }
+    }),
   };
 }

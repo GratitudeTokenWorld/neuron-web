@@ -34,7 +34,7 @@
  * shipping binary one (core/block-codec.ts, since chain-retention step 1) as
  * the client IndexedDB row (network/p2p/store.ts `saveEngineBlock`), the gossip
  * message (libp2p-network.ts `publishEngineBlock`) and the relay archive file
- * record (relay/engine-blocks.ts `encodeArchiveFile`); canonical JSON (what the
+ * record (relay/engine-blocks.ts `encodeRecords`); canonical JSON (what the
  * hash covers); and, for comparison, the hex-in-JSON forms those three used
  * before (re-measured on the same blocks). Accumulator and codec timings are
  * this machine's. ASSUMED — activity profiles, population mixes, device budgets,

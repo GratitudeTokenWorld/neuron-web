@@ -18,9 +18,12 @@ export const PEER_RELAYS = (process.env.PEER_RELAYS || '').split(',').filter(Boo
 export const SIGNING_KEY_FILE = process.env.SIGNING_KEY_FILE || inData('.relay-signing-key.json');
 export const FACE_DB_FILE = process.env.FACE_DB_FILE || inData('.relay-face-db.json');
 export const ATTESTER_KEY_FILE = process.env.ATTESTER_KEY_FILE || inData('.relay-attester-key.json');
-// Engine-block archive; ARCHIVE=0 disables it (pure relay). A JSON file is a
-// testnet stopgap — swap for LevelDB/SQLite as chains grow (docs/SUPERNODE.md).
-export const ENGINE_BLOCKS_FILE = process.env.ENGINE_BLOCKS_FILE || inData('.relay-engine-blocks.bin');
+// Engine-block archive; ARCHIVE=0 disables it (pure relay).
+/** The one file of both networks there was until 2027-01-02: never read, only named in the log. */
+export const OLD_ENGINE_BLOCKS_FILE = process.env.ENGINE_BLOCKS_FILE || inData('.relay-engine-blocks.bin');
+const blocksFileOf = (network: string) => `${OLD_ENGINE_BLOCKS_FILE.replace(/\.bin$/, '')}-${network}.bin`;
+/** One file per network, so a testnet reset never opens mainnet's. Fixed here: a name from a topic would let a stranger choose a file. */
+export const ENGINE_BLOCKS_FILES = { testnet: blocksFileOf('testnet'), mainnet: blocksFileOf('mainnet') } as const;
 // Key-blob archive, so a wiped device can recover with no peer online. Safe to
 // serve: a v3 blob needs face+PIN+share, and the share is never in it. HTTP only,
 // per-IP limited (G3: the keyblobs gossip topic is gone).

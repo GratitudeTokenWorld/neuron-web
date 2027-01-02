@@ -139,7 +139,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.method === 'POST' && req.url === '/checkpoint') void handleCheckpoint(req, res, ctx.attester);
       else if (req.method === 'POST' && req.url === '/recall') await handleRecall(req, res, ctx.attester);
       else if (req.method === 'POST' && req.url === '/sub-cut') await handleSubCut(req, res, ctx.attester, relayCheckpointPolicy);
-      else if (req.method === 'GET' && req.url?.startsWith('/outcome?')) handleOutcome(req, res, ctx.attester);
+      else if (req.method === 'GET' && req.url?.startsWith('/outcome?')) void handleOutcome(req, res, ctx.attester);
       else if (req.method === 'GET' && req.url?.startsWith('/open-log?')) handleOpenLog(req, res, isPeerRelay(req));
       else if (req.method === 'POST' && req.url === '/link') await handleLinkPost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/link?')) handleLinkGet(req, res);

@@ -6,8 +6,9 @@
 
 import { promises as fs } from 'fs';
 import { decodeBlock, verifyBlock, type Block } from '../src/engine/core/block.js';
-import { ARCHIVE_ENABLED, ENGINE_BLOCKS_FILE, dlog } from './config.js';
-import { atomicWrite } from './persist.js';
+import { AppendLog, MAX_BODY } from './append-log.js';
+import { ARCHIVE_ENABLED, ENGINE_BLOCKS_FILES, OLD_ENGINE_BLOCKS_FILE, dlog } from './config.js';
+import { oneAtATime } from './persist.js';
 import { backfill } from './backfill-limiter.js';
 import { noteOpenArchived, pendingFaceUses } from './face-slots.js';
 import { admitPendingAccount, setAccountOpenGate, setDeviceLookup } from './accounts.js';
@@ -31,7 +32,6 @@ import { forgetNetwork } from './network-keys.js';
 
 export type { EngineRow };
 
-let engineStoreDirty = false;
 /** Bumped on every archive change: the checkpoint cosigner's ledger (checkpoints.ts) rebuilds only when it moved. */
 let archiveVersion = 0;
 export function engineArchiveVersion(): number { return archiveVersion; }
@@ -180,52 +180,33 @@ function announceFork(row: EngineRow) {
   publishConflict?.(row.network, row.shard, at[0]!.block, row.block);
 }
 
-/**
- * The archive file: `"NEBA" | u8 version`, then per row `u8 network length |
- * network | u32 BE block length | block` (block-codec.ts). Every other row field
- * is derived from the block on load, so a row can never disagree with its block.
- */
-const ARCHIVE_MAGIC = [0x4e, 0x45, 0x42, 0x41]; // "NEBA"
-const ARCHIVE_FILE_VERSION = 1;
+/** One network's archive on disk (append-log.ts): what is not written yet, and whether the file is to go first. */
+interface DiskArchive { log: AppendLog; unsaved: EngineRow[]; wiped: boolean }
+const disk = new Map<string, DiskArchive>(Object.entries(ENGINE_BLOCKS_FILES).map(([n, file]) => [n, { log: new AppendLog(file), unsaved: [], wiped: false }]));
 
-export function encodeArchiveFile(rows: Iterable<EngineRow>): Uint8Array {
-  const enc = new TextEncoder();
-  const parts: Uint8Array[] = [Uint8Array.of(...ARCHIVE_MAGIC, ARCHIVE_FILE_VERSION)];
-  for (const r of rows) {
-    const net = enc.encode(r.network);
-    if (net.length > 255) continue; // networkParam never yields one; never write a row that cannot load
-    const head = new Uint8Array(1 + net.length + 4);
-    head[0] = net.length;
-    head.set(net, 1);
-    new DataView(head.buffer).setUint32(1 + net.length, r.block.length);
-    parts.push(head, r.block);
-  }
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+/**
+ * As many of `blocks` as one body holds, each `u32 BE length | block` (block-codec.ts). Every other row field is
+ * derived from the block on load, so a row can never disagree with its block.
+ */
+export function encodeRecords(blocks: readonly Uint8Array[]): { body: Uint8Array; count: number } {
+  let count = 0, size = 0;
+  while (count < blocks.length && size + 4 + blocks[count]!.length <= MAX_BODY) size += 4 + blocks[count++]!.length;
+  const body = new Uint8Array(size), view = new DataView(body.buffer);
   let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
-  return out;
+  for (const b of blocks.slice(0, count)) { view.setUint32(o, b.length); body.set(b, o + 4); o += 4 + b.length; }
+  return { body, count };
 }
 
-/** The (network, block bytes) records of an archive file; a truncated tail ends the list. */
-export function decodeArchiveFile(buf: Uint8Array): { records: { network: string; bytes: Uint8Array }[]; truncated: boolean } {
-  const records: { network: string; bytes: Uint8Array }[] = [];
-  if (buf.length < 5 || ARCHIVE_MAGIC.some((m, i) => buf[i] !== m) || buf[4] !== ARCHIVE_FILE_VERSION) {
-    return { records, truncated: buf.length > 0 };
+/** The blocks of one body. Its hash held, so one that does not fit was written by other software: it throws. */
+export function decodeRecords(body: Uint8Array): Uint8Array[] {
+  const out: Uint8Array[] = [], view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  for (let o = 0; o < body.length;) {
+    const start = o + 4, end = start <= body.length ? start + view.getUint32(o) : Infinity;
+    if (end > body.length) throw new Error('a record is cut short');
+    out.push(body.slice(start, end));
+    o = end;
   }
-  const dec = new TextDecoder();
-  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  let o = 5;
-  while (o < buf.length) {
-    const netLen = buf[o]!;
-    if (o + 1 + netLen + 4 > buf.length) return { records, truncated: true };
-    const network = dec.decode(buf.subarray(o + 1, o + 1 + netLen));
-    const len = view.getUint32(o + 1 + netLen);
-    const start = o + 1 + netLen + 4;
-    if (start + len > buf.length) return { records, truncated: true };
-    records.push({ network, bytes: buf.slice(start, start + len) });
-    o = start + len;
-  }
-  return { records, truncated: false };
+  return out;
 }
 
 /** A verified block as the row the store files: every field from the block itself. */
@@ -238,45 +219,77 @@ function rowOf(block: Block, bytes: Uint8Array, network: string): EngineRow {
   };
 }
 
+/**
+ * Both files whole, then their blocks in the order they came. Damage, or a block this version cannot decode or verify
+ * (the file's own hash held, so the software is wrong), stops the relay with the file untouched (S61). A block today's
+ * admission refuses, which a changed attester set does to honest ones, is left out and stays in the file.
+ */
 export async function loadEngineBlocks() {
-  let buf: Uint8Array;
-  try { buf = new Uint8Array(await fs.readFile(ENGINE_BLOCKS_FILE)); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;   // no archive yet
-    throw e;
+  if (await fs.access(OLD_ENGINE_BLOCKS_FILE).then(() => true, () => false)) {
+    console.warn(`[Archive] ${OLD_ENGINE_BLOCKS_FILE} is of an older version and is not read: delete it`);
   }
-  const { records, truncated } = decodeArchiveFile(buf);
-  let dropped = 0;
-  for (const r of records) {
-    // Re-verify on load: a tampered, corrupt or ill-formed entry is dropped,
-    // never served — and one bad row never stops the rows after it loading.
-    try {
-      const block = decodeBlock(r.bytes);
-      if (!verifyBlock(block) || !wellFormedForArchive(block) || !admissibleOpen(block, r.network)) { dropped++; continue; }
-      const row = rowOf(block, r.bytes, r.network);
-      engineBlockStore.put(row);
-      announceFork(row);
-      archiveVersion++;
-      const policy = checkpointPolicyFrom(admissionPolicy(r.network));
-      noteArchivedBlock(r.network, block, engineBlockStore, policy);
-      notePotBlock(r.network, block, policy);
-      noteJudgedOpen(r.network, block, admissionPolicy(r.network));
-      noteFirstArchived(block, r.network);
-      if (block.index === 0) noteOpenArchived(r.network, block.accountId);
-    } catch { dropped++; continue; }
+  const read: [string, DiskArchive, Uint8Array[]][] = [];
+  for (const [network, d] of disk) {
+    const blocks: Uint8Array[] = [];
+    await d.log.read(body => { for (const b of decodeRecords(body)) blocks.push(b); });
+    read.push([network, d, blocks]);
   }
-  console.log(`[Archive] Loaded ${engineBlockStore.size} engine block(s)${dropped ? ` (dropped ${dropped} invalid)` : ''}`
-    + `${truncated ? ' — the file was truncated or not a v1 archive; the rest re-fills from gossip and backfill' : ''}`);
+  let refused = 0;
+  for (const [network, d, blocks] of read) {
+    d.unsaved = []; d.wiped = false;   // what the disk holds is what there is
+    const open = admissionPolicy(network), policy = checkpointPolicyFrom(open);
+    for (const bytes of blocks) {
+      let block: Block | undefined;
+      try { block = decodeBlock(bytes); } catch { /* said below */ }
+      if (!block || !verifyBlock(block) || !wellFormedForArchive(block)) {
+        throw new Error(`${d.log.file} holds a block this version cannot read: start the version that wrote it, or move the file away to start without it. Nothing was changed`);
+      }
+      // One bad row never stops the rows after it: a stranger's block that trips a rule must not keep a relay from starting.
+      try {
+        if (!admissibleOpen(block, network)) { refused++; continue; }
+        const row = rowOf(block, bytes, network);
+        engineBlockStore.put(row);
+        announceFork(row);
+        archiveVersion++;
+        noteArchivedBlock(network, block, engineBlockStore, policy);
+        notePotBlock(network, block, policy);
+        noteJudgedOpen(network, block, open);
+        noteFirstArchived(block, network);
+        if (block.index === 0) noteOpenArchived(network, block.accountId);
+      } catch { refused++; }
+    }
+  }
+  console.log(`[Archive] Loaded ${engineBlockStore.size} engine block(s)${refused ? ` (${refused} refused by today's rules, kept in the file)` : ''}`);
 }
 
-export async function saveEngineBlocks() {
-  if (!engineStoreDirty) return;
-  engineStoreDirty = false;
-  await atomicWrite(ENGINE_BLOCKS_FILE, encodeArchiveFile(engineBlockStore.values()));
+/** Appends what was waiting at the call, one flush per body. What could not be written waits for the next save. */
+async function writeUnsaved(d: DiskArchive): Promise<void> {
+  let left = d.unsaved.length;
+  while (d.wiped || left > 0) {
+    if (d.wiped) {
+      d.wiped = false;   // before the wait: a second wipe during it sets it again
+      try { await d.log.remove(); } catch (e) { d.wiped = true; throw e; }
+      left = d.unsaved.length;
+      continue;
+    }
+    const rows = d.unsaved;   // a wipe during the append puts another list in its place
+    const { body, count } = encodeRecords(rows.map(r => r.block));
+    await d.log.append(body);
+    rows.splice(0, count);
+    left -= count;
+  }
 }
+
+/** Resolves once every block archived before the call is on disk; rejects when it could not be written. */
+export const saveEngineBlocks = oneAtATime(async () => {
+  // Both done before it ends, one failed or not: the next save must not meet an append still under way.
+  for (const r of await Promise.allSettled([...disk.values()].map(writeUnsaved))) if (r.status === 'rejected') throw r.reason;
+});
 
 /** Archive one block from its binary encoding (gossip or backfill). */
 export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Date.now()) {
-  if (!ARCHIVE_ENABLED || !bytes?.length) return;
+  const onDisk = disk.get(network);   // `network` may come from a topic: there are two, whatever a stranger writes there
+  if (!ARCHIVE_ENABLED || !onDisk || !bytes?.length) return;
   let block;
   try { block = decodeBlock(bytes); } catch { return; }
   if (!verifyBlock(block) || !wellFormedForArchive(block)) return;
@@ -289,8 +302,8 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   // A copy: `bytes` may be a view into a larger gossip message.
   const row = rowOf(block, bytes.slice(), network);
   engineBlockStore.put(row);
+  onDisk.unsaved.push(row);
   announceFork(row);
-  engineStoreDirty = true;
   archiveVersion++;
   const policy = checkpointPolicyFrom(admissionPolicy(network));
   notePotBlock(network, block, policy);
@@ -316,11 +329,12 @@ export function releaseDeferredEngineBlocks(now = Date.now()) {
 /** Held, not yet archived (tests, diagnostics). */
 export function deferredEngineBlockCount(): number { return deferredBlocks.size; }
 
-/** Wipe: the archive (its indexes go with it). */
+/** Wipe: the archive (its indexes go with it); the next save takes its file away. */
 export function clearEngineBlocks(network?: string) {
   // Refilled, not deleted from: a chain taken out block by block has its head looked for again each time.
   const kept = network === undefined ? [] : [...engineBlockStore.values()].filter(r => r.network !== network);
-  engineBlockStore.clear(); engineStoreDirty = true; archiveVersion++;
+  engineBlockStore.clear(); archiveVersion++;
+  for (const [n, d] of disk) if (network === undefined || n === network) { d.unsaved = []; d.wiped = true; }
   for (const r of kept) engineBlockStore.put(r);
   forgetNetwork(network, subsByParent, openedOn, mainOfSub);
   deferredBlocks.drop(b => network === undefined || b.network === network);

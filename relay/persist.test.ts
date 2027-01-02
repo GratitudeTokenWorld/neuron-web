@@ -1,10 +1,12 @@
 import { TEST_DATA_DIR } from './test-data-dir.js';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { atomicWrite, durableSaver } from './persist.js';
+import { syncDir } from '../src/storage/sync-dir.js';
+import { atomicWrite, durableSaver, writeDurably } from './persist.js';
 import * as config from './config.js';
 import { loadAccounts } from './accounts.js';
+import { loadEngineBlocks } from './engine-blocks.js';
 import { loadFaceDB } from './face.js';
 import { loadFiles } from './files.js';
 import { loadHolderLists } from './holder-lists.js';
@@ -20,7 +22,19 @@ import { loadAttendance } from './attendance.js';
 import { loadDayChecks } from './day-checks.js';
 import { loadUsernames } from './usernames.js';
 
+vi.mock('../src/storage/sync-dir.js', () => ({ syncDir: vi.fn(async () => {}) }));
+
 describe('atomicWrite', () => {
+  it('flushes the directory once the new file has its name, and fails if that fails', async () => {
+    const f = join(TEST_DATA_DIR, 'named.json');
+    vi.mocked(syncDir).mockImplementationOnce(async dir => { expect(dir).toBe(TEST_DATA_DIR); expect(readFileSync(f, 'utf8')).toBe('1'); });
+    vi.mocked(syncDir).mockClear();
+    await writeDurably(f, '1');
+    expect(syncDir).toHaveBeenCalledTimes(1);
+    vi.mocked(syncDir).mockRejectedValueOnce(new Error('EIO'));
+    await expect(writeDurably(f, '2')).rejects.toThrow('EIO');
+  });
+
   it('writes the file, keeps the previous copy as .bak, and leaves no .tmp behind', async () => {
     const f = join(TEST_DATA_DIR, 'store.json');
     await atomicWrite(f, '{"v":1}');
@@ -66,6 +80,8 @@ describe('durableSaver — what a referee awaits before its signature leaves', (
 describe('every store stops the relay on a file it cannot read, and leaves the file as it was (S61)', () => {
   const stores: [string, string, () => Promise<unknown>][] = [
     ['faces', config.FACE_DB_FILE, loadFaceDB],
+    ['testnet blocks', config.ENGINE_BLOCKS_FILES.testnet, loadEngineBlocks],
+    ['mainnet blocks', config.ENGINE_BLOCKS_FILES.mainnet, loadEngineBlocks],
     ['recovery shares', config.RECOVERY_SHARES_FILE, loadRecoveryShares],
     ['usernames', config.USERNAMES_FILE, loadUsernames],
     ['key blobs', config.KEYBLOBS_FILE, loadKeyBlobs],
