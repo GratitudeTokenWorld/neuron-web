@@ -216,7 +216,17 @@ describe('archiveEngineBlock', () => {
       .toThrow(BlockCodecError);
   });
 
-  it('a whole record that does not decode or verify stops the start: the software is wrong, not the file', async () => {
+  it('a start takes the signatures as checked when the blocks came, a stranger\'s block never is', async () => {
+    const b = chain().blocks[0]!, spoilt = bin({ ...b, signature: '11'.repeat(64) });
+    archiveEngineBlock(spoilt, 'testnet');
+    expect(engineBlockStore.size).toBe(0);
+    await fileOf([spoilt]);
+    clearEngineBlocks();
+    await loadEngineBlocks();
+    expect(engineBlockStore.byHash('testnet', b.hash)).toBeDefined();
+  });
+
+  it('a whole record that does not decode, or is not what its hash says, stops the start: the software is wrong, not the file', async () => {
     const evil = new TestChain(), good = chain().blocks[0]!;
     const forged = bin({ ...evil.append('send', { recipient: '02' + '11'.repeat(32), amount: 1n }), amount: 5n });
     for (const bad of [forged, Uint8Array.of(1, 99, 0)]) {

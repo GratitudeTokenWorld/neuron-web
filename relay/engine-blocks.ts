@@ -5,7 +5,7 @@
  */
 
 import { promises as fs } from 'fs';
-import { decodeBlock, verifyBlock, type Block } from '../src/engine/core/block.js';
+import { computeContentHash, decodeBlock, verifyBlock, type Block } from '../src/engine/core/block.js';
 import { AppendLog, MAX_BODY } from './append-log.js';
 import { ARCHIVE_ENABLED, ENGINE_BLOCKS_FILES, OLD_ENGINE_BLOCKS_FILE, dlog } from './config.js';
 import { oneAtATime } from './persist.js';
@@ -220,8 +220,9 @@ function rowOf(block: Block, bytes: Uint8Array, network: string): EngineRow {
 }
 
 /**
- * Both files whole, then their blocks in the order they came. Damage, or a block this version cannot decode or verify
- * (the file's own hash held, so the software is wrong), stops the relay with the file untouched (S61). A block today's
+ * Both files whole, then their blocks in the order they came. Damage, or a block this version cannot decode or that is not
+ * what its hash says (the file's own hash held, so the software is wrong), stops the relay with the file untouched (S61).
+ * Signatures are not checked again: each was before it was appended, and who can write this file can read the relay's keys. A block today's
  * admission refuses, which a changed attester set does to honest ones, is left out and stays in the file.
  */
 export async function loadEngineBlocks() {
@@ -239,11 +240,11 @@ export async function loadEngineBlocks() {
     d.unsaved = []; d.wiped = false;   // what the disk holds is what there is
     const open = admissionPolicy(network), policy = checkpointPolicyFrom(open);
     for (const bytes of blocks) {
-      // The port is held meanwhile: whoever calls is hung up on now, not left waiting until the last block is verified.
+      // The port is held meanwhile: whoever calls is hung up on now, not left waiting until the last block is read.
       if (++seen % 64 === 0) await new Promise(next => setImmediate(next));
       let block: Block | undefined;
       try { block = decodeBlock(bytes); } catch { /* said below */ }
-      if (!block || !verifyBlock(block) || !wellFormedForArchive(block)) {
+      if (!block || computeContentHash(block) !== block.hash || !wellFormedForArchive(block)) {
         throw new Error(`${d.log.file} holds a block this version cannot read: start the version that wrote it, or move the file away to start without it. Nothing was changed`);
       }
       // One bad row never stops the rows after it: a stranger's block that trips a rule must not keep a relay from starting.

@@ -561,7 +561,7 @@ probes needs the ops ssh key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`).
 `pm2 logs neuron-relay` — useful lines:
 - `[Archive] Loaded N engine block(s)` (likewise `account record(s)`, `file record(s)`, `key-blob(s)`, and `[Recovery] Loaded N recovery share(s)`) — on boot.
 - `[Relay] FATAL: HTTP API cannot listen on port …` — port conflict; the process exits 1.
-- `[Relay] FATAL: not started: …` — a store it cannot read, or another failure before HTTP is up; the process exits 1 and pm2 starts it again, without end if each start lasts over 30 s (a large archive is verified before the later stores are read). So the sign is this line with a climbing restart count; `errored` comes only when it fails sooner. No store was overwritten: read which file it names, and `pm2 stop neuron-relay` until it is settled.
+- `[Relay] FATAL: not started: …` — a store it cannot read, or another failure before HTTP is up; the process exits 1 and pm2 starts it again, without end if each start lasts over 30 s (a large archive is read before the later stores). So the sign is this line with a climbing restart count; `errored` comes only when it fails sooner. No store was overwritten: read which file it names, and `pm2 stop neuron-relay` until it is settled.
 - `[Archive] blocks not persisted, tried again in 5 s` — the disk takes no blocks; `/checkpoint` answers 503 meanwhile.
 - `[Relay] libp2p failed to start — HTTP/face-verify server remains available` — an HTTP-only relay, `ready: false`.
 - `[Relay] Connected to peer relay: …` / `Could not reach peer relay …` — federation (re-dialled every 60 s).
@@ -827,7 +827,7 @@ verify so nothing is trusted.**
   K holders per account out of an open fleet, each node bounded by its declared
   capacity, largest node's share of the archive → 0 as the fleet grows.
 - **Storage engine:** the archive here is a testnet stopgap: a save appends only what is new, but
-  all of it is held in RAM and verified again at every start; queries read in-memory indexes
+  all of it is held in RAM and read again at every start; queries read in-memory indexes
   (`relay/engine-row-store.ts`, O(the answer)). At scale, swap the archive files for a **per-shard LSM store (RocksDB/LevelDB)
   keyed by accountId** — point lookups stay single-digit-ms at TB scale. Queries are
   always per-account key lookups, **never global scans** (global/analytics views belong
