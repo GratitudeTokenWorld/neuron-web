@@ -1,3 +1,6 @@
 patches/*.patch text eol=lf
 *.sh text eol=lf
 *.service text eol=lf
+# The same bytes on every computer: what is served is compared with what is built (scripts/served-files.mts).
+*.html text eol=lf
+public/sw.js text eol=lf

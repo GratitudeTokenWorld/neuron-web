@@ -253,6 +253,7 @@ IPs/peerIds you get.
      peers already connected (`relay/p2p.ts` → `dialPeerRelays`), so one box of
      a pair may never log it. Then, not beside it (it stops relay-2 for ~10 s),
      `npx tsx scripts/backfill-smoke.mts` → ALL CHECKS PASSED;
+   - `npx tsx scripts/served-files.mts <dist>` → every relay serves exactly the files built at the live commit;
    - `generation` agrees across every box's `/relay-info` (0 on a fresh chain is
      correct).
 
