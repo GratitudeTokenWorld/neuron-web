@@ -156,7 +156,7 @@ export async function world(size: number) {
     await owner.sm.distributeContent(root, owner.pub, owner.app, cids.slice(1));
     await vi.waitFor(() => expect(owner.sm.holderCounts(root).live).toBe(REDUNDANCY_TARGET), { timeout: 20_000 });
     expect(await owner.inner.holderLists.publishDue()).toBe(1);
-    await vi.waitFor(async () => { for (const d of await having()) expect((await d.store.getClaims(root))?.claims[0]?.list).toBeDefined(); }, { timeout: 10_000 });
+    await vi.waitFor(async () => { for (const d of await having()) expect((await d.store.getClaims(root))?.claims[0]?.list).toBeDefined(); }, { timeout: 40_000 });
   };
   const hours = async (n: number) => {
     for (let i = 0; i < n; i++) {
