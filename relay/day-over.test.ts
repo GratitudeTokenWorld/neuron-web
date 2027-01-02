@@ -253,18 +253,48 @@ describe('the wait while another referee is away', () => {
     }
   });
 
-  it('is none for a relay that stayed up: a day that never got a ring is closed at one', async () => {
+  it('is also that of a relay that stayed up and could not reach the other: what it sent away comes again and counts', async () => {
+    const up = (from: number, to: number) => { for (let m = Math.round(from * 60); m <= to * 60; m++) noteReached(NEXT + m * MINUTE); };
+    for (const back of [0.5, 2]) {                     // the line comes back before one, or after
+      clearAttendance(); clearDayChecks(); closeDayPay(); clearDayPay(); home(D - 1); home(D);
+      away = true;
+      setStartedAt(D * DAY - HOUR);
+      await tick(D * DAY + 1);
+      up(-25, back);
+      expect(acceptResult(N, result(all[2]!), NEXT - HOUR, me.pub)).toBe('not-yet');
+      for (const h of [1, 1.9]) if (h < back) await closes(NEXT + h * HOUR);
+      away = false;
+      await tick(NEXT + back * HOUR);
+      up(back, back + 1.5);
+      await closes(NEXT + (back + 1.5) * HOUR - 1);
+      expect(mayCloseYesterday(N, NEXT + (back + 1.5) * HOUR - 1)).toBe(false);
+      expect(drawn().slice(0, 2).map(p => acceptResult(N, result(p), NEXT + (back + 1.4) * HOUR, me.pub))).toEqual(['stored', 'stored']);
+      expect(mayCloseYesterday(N, NEXT + (back + 1.5) * HOUR)).toBe(true);
+    }
+  });
+
+  it('is none for a relay that got its ring in the morning, whenever it is asked', async () => {
+    setStartedAt(D * DAY - HOUR);
+    await tick(D * DAY + 1);
+    await tick(D * DAY + 2);
+    expect(ringOf(N, D)).toBeDefined();
+    for (let m = -25 * 60; m <= 60; m++) noteReached(NEXT + m * MINUTE);
+    expect([0.99, 1].map(h => mayCloseYesterday(N, NEXT + h * HOUR))).toEqual([false, true]);
+  });
+
+  it('ends before the next day at a relay that stayed up too, when the ring never comes', async () => {
     away = true;
     setStartedAt(D * DAY - 1);
     await tick(D * DAY + 1);
     await tick(NEXT + MINUTE);
     expect(ringOf(N, D)).toBeUndefined();
     expect(acceptResult(N, result(all[2]!), NEXT + MINUTE, me.pub)).toBe('not-yet');
-    for (let m = -25 * 60; m <= 60; m++) noteReached(NEXT + m * MINUTE);   // the other referee is away, the apps are not
-    await minute(NEXT + HOUR - 1);
+    const end = NEXT + 22.5 * HOUR;
+    for (let m = -25 * 60; m <= 22.5 * 60; m++) noteReached(NEXT + m * MINUTE);   // the other referee is away, the apps are not
+    for (const now of [NEXT + HOUR, NEXT + 12 * HOUR, end - 1]) await minute(now);
     expect(stated()).toBeUndefined();
-    await minute(NEXT + HOUR);
-    expect([stated(), acceptResult(N, result(all[2]!), NEXT + HOUR, me.pub)]).toEqual([[], 'another-day']);
+    await minute(end);
+    expect([stated(), acceptResult(N, result(all[2]!), end, me.pub)]).toEqual([[], 'another-day']);
   });
 
   it('is not for a ring that never comes: at a relay that is no referee, or that signed no list that day', async () => {

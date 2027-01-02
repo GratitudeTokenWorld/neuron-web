@@ -29,7 +29,7 @@ export function setStartedAt(at: number): void { hearsSince = at; reachedAt = In
 /** `after`: for what reads what the others closed, so much later than they. */
 export function mayCloseYesterday(network: string, now: number, after = 0): boolean {
   const then = now - after, yesterday = dayOf(now) - 1, ofDay = then - (yesterday + 1) * STORAGE_EPOCH_MS;
-  // One that was up and reached since before that day lost no ring: a day that never got one is closed on time.
-  const hears = hearsSince < yesterday * STORAGE_EPOCH_MS ? hearsSince : Math.max(hearsSince, ringSince(network, yesterday) ?? 0);
+  // Also of one that was up all day: without the ring, its line to the other relays cut, it has sent every checker away to tell it later.
+  const hears = Math.max(hearsSince, ringSince(network, yesterday) ?? 0);
   return ofDay >= HOUR_MS && ((now - reachedAt <= SILENT_MS && then - hears >= TOLD_AGAIN_MS) || ofDay >= LATEST_MS);
 }

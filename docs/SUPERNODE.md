@@ -921,6 +921,9 @@ when no app and no storage node has sent a request for more than five minutes, t
 takes itself for cut off, does not close the day, and waits an hour and a half
 from the first request that comes again. Requests of other relays do not count. So a
 relay that nobody uses at that hour closes the day later too; nothing is lost by it.
+A relay that stayed up but could not reach the other relays did not learn who was drawn, and sent every checker
+away: it too waits an hour and a half from when it learns it. While any referee is away for a whole day, the others
+therefore sign that day only at 22:30 UTC.
 Not covered: a cut of less than five minutes, one that only some apps see, and one that
 lasts past 21:00 UTC of the day after, for checkers may need the hour and a half. Another stop or cut in that time begins
 the wait anew. Once a day, when all relays' statements are in, the log says how far its chains are
