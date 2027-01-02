@@ -87,7 +87,7 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**Three since 2027-01-02, 13:20, generation 15**, rebuilt by the checklist below (table below). New on them: an owner that lets those who are still taking a file in keep their place, and slices that are made again without the storer's copy.
+**Three since 2027-01-02, 13:20, generation 15**, rebuilt by the checklist below (table below). New on them: an owner that lets those who are still taking a file in keep their place, and slices that are made again without the storer's copy. Relay program and app at `30721f2`. Verified: `g1-resolve-smoke` (160 checks) and `backfill-smoke` passed, served files compared, all three judge, STUN and TURN answer, no restarts but our own.
 
 **Before that there were none since 2027-01-02, 12:10.** The three of that morning were deleted by the two-hour rule. They held only the probes' own records (no face), and nothing was copied.
 
