@@ -20,7 +20,7 @@ import { ARCHIVE_ENABLED, HOLDER_LISTS_FILE } from './config.js';
 import { archivedRootOf, engineBlockStore } from './engine-blocks.js';
 import { fileKey, fileStore, type StoredFileRecord } from './files.js';
 import { networkHeader, readJsonBody } from './http-util.js';
-import { atomicWrite, readStoredList } from './persist.js';
+import { durableSaver, readStoredList } from './persist.js';
 import {
   checkAndRecordIp, getClientIp, ipHolderListPostLog, HOLDER_LIST_POST_IP_MAX, PRESENCE_IP_WINDOW_MS,
 } from './rate-limit.js';
@@ -34,7 +34,7 @@ interface HeldList { network: string; list: HolderList }
 
 /** The list's file-record key → the list. Insertion order = last update here. */
 export const holderListStore = new Map<string, HeldList>();
-let dirty = false;
+const saver = durableSaver(HOLDER_LISTS_FILE, () => JSON.stringify([...holderListStore.values()]));
 
 const keyOf = (network: string, l: HolderList) => fileKey(network, { cid: l.cid, uploaderPub: l.owner });
 
@@ -63,7 +63,7 @@ export function acceptHolderList(
   if (!opened(network, list.owner)) return 'no-attested-open';
   holderListStore.delete(key);
   holderListStore.set(key, { network, list });
-  dirty = true;
+  saver.mark();
   const dropped = trimFairest(holderListStore, MAX_HOLDER_LISTS, TRIM_HEADROOM, humanOf);
   if (dropped > 0) console.log(`[Archive] Holder lists at cap — dropped ${dropped}, from the humans with most`);
   return 'stored';
@@ -98,11 +98,11 @@ export function sweepHolderLists(now = Date.now()): number {
     holderListStore.delete(key);
     dropped++;
   }
-  if (dropped > 0) dirty = true;
+  if (dropped > 0) saver.mark();
   return dropped;
 }
 
-export function clearHolderLists(network?: string) { forgetNetwork(network, holderListStore); dirty = true; }
+export function clearHolderLists(network?: string) { forgetNetwork(network, holderListStore); saver.mark(); }
 
 /** After loadFiles: a list means nothing without its record. */
 export async function loadHolderLists() {
@@ -113,11 +113,8 @@ export async function loadHolderLists() {
   sweepHolderLists();
   console.log(`[Archive] Loaded ${holderListStore.size} holder list(s)`);
 }
-export async function saveHolderLists() {
-  if (!dirty) return;
-  dirty = false;
-  await atomicWrite(HOLDER_LISTS_FILE, JSON.stringify([...holderListStore.values()]));
-}
+/** Lists that come while one write is under way share the next: at most one write at a time, however many are posted. */
+export const saveHolderLists = (): Promise<void> => saver.save();
 
 const REPLY: Record<HolderListResult, [number, string?]> = {
   stored: [200],
@@ -144,6 +141,14 @@ export async function handleHolderListPost(req: IncomingMessage, res: ServerResp
     res.end(JSON.stringify({ error: (e as Error).message })); return;
   }
   const result = acceptHolderList(body, networkHeader(req));
+  // An owner told "stored" posts an unchanged list again only a day later (holder-list-publisher.ts).
+  if (result === 'stored' || result === 'stale') {
+    try { await saveHolderLists(); } catch (e) {
+      console.error(`[Archive] holder list NOT stored: ${(e as Error).message}`);
+      res.writeHead(503, json);
+      res.end(JSON.stringify({ error: 'could not be stored here now - try again later' })); return;
+    }
+  }
   const [status, error] = REPLY[result];
   res.writeHead(status, json);
   res.end(JSON.stringify(error ? { error, code: result } : { ok: true, stored: result === 'stored' }));

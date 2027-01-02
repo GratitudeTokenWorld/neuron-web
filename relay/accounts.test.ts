@@ -4,7 +4,7 @@ import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { promises as fsp } from 'fs';
 import {
   AccountStore, accountStore, archiveAccountRecord, resolveAccount, setAccountOpenGate, hasPendingAccount, pendingAccountCount,
-  clearAccounts, loadAccounts, sweepPendingAccounts, PENDING_ACCOUNTS, MAX_ACCOUNT_RECORD_BYTES,
+  clearAccounts, loadAccounts, saveAccounts, sweepPendingAccounts, PENDING_ACCOUNTS, MAX_ACCOUNT_RECORD_BYTES,
 } from './accounts.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { encodeBlock } from '../src/engine/core/block.js';
@@ -25,6 +25,18 @@ function record(username: string, extra: Record<string, unknown> = {}, kp = gene
 
 // The signature rules below, with every account's open taken as archived; the gate itself is tested under S40 (c).
 beforeEach(() => { clearAccounts(); setAccountOpenGate(() => true); });
+
+it('the same record told again is no reason to write the file; a newer one is, and so is one with another field', async () => {
+  const kp = generateKeyPair(), rec = record('alice', { _version: 1 }, kp).rec, written = () => fsp.access(ACCOUNTS_FILE).then(() => true, () => false);
+  const told = async (r: Record<string, unknown>) => {
+    await saveAccounts();
+    await fsp.rm(ACCOUNTS_FILE, { force: true });
+    expect(archiveAccountRecord(r, 'testnet')).toBe(true);
+    await saveAccounts();
+    return written();
+  };
+  expect([await told(rec), await told({ ...rec }), await told({ ...rec, note: 1 }), await told({ ...rec, _version: 2 }), await told({ ...rec, _version: 2 })]).toEqual([true, false, true, true, false]);
+});
 
 describe('archiveAccountRecord — accept/reject', () => {
   it('stores a validly self-signed record, tagged with the network, and says so', () => {

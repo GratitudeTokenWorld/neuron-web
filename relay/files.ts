@@ -11,7 +11,7 @@ import { FILE_QUERY_LIMIT_MAX, isNewer, isWellFormedFileRecord, payloadFor, sele
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import { trimFairest } from '../src/engine/net/bounded-store.js';
 import { ARCHIVE_ENABLED, FILES_FILE, dlog } from './config.js';
-import { atomicWrite, readStoredList } from './persist.js';
+import { durableSaver, readStoredList } from './persist.js';
 import { forgetNetwork } from './network-keys.js';
 
 /** An archived row: the uploader's record plus the network it was archived under. */
@@ -77,7 +77,7 @@ class FileStore extends Map<string, StoredFileRecord> {
 }
 
 export const fileStore = new FileStore();
-let filesDirty = false;
+const saver = durableSaver(FILES_FILE, () => JSON.stringify([...fileStore.values()]));
 // Big but bounded, and never silent: past this the humans with most records lose their oldest, AND it is logged.
 export const MAX_FILE_RECORDS = 200_000;
 // Overflow trims to MAX - headroom, so the full-store sort runs once per 2,000
@@ -99,14 +99,10 @@ export async function loadFiles() {
   }
   console.log(`[Archive] Loaded ${fileStore.size} file record(s)`);
 }
-export async function saveFiles() {
-  if (!filesDirty) return;
-  filesDirty = false;
-  await atomicWrite(FILES_FILE, JSON.stringify([...fileStore.values()]));
-}
+export const saveFiles = (): Promise<void> => saver.save();
 
 /** Wipe the file index. */
-export function clearFiles(network?: string) { forgetNetwork(network, fileStore); filesDirty = true; }
+export function clearFiles(network?: string) { forgetNetwork(network, fileStore); saver.mark(); }
 
 /**
  * Retire expired tombstones, or the archive grows one row per deletion forever.
@@ -121,7 +117,7 @@ export function retireExpiredTombstones(now = Date.now()) {
     if (tombstoneExpired(v, now)) { fileStore.delete(k); expired++; }
   }
   if (expired > 0) {
-    filesDirty = true;
+    saver.mark();
     console.log(`[Archive] Retired ${expired} expired tombstone(s)`);
   }
 }
@@ -154,7 +150,7 @@ export async function archiveFileRecord(rec: unknown, network: string, now = Dat
   if (!verifyFileSignature(rec.signature, rec.uploaderPub, payloadFor(rec))) return false;
   // A tombstone is stored, not deleted: an absent row cannot tell a holder it was withdrawn.
   fileStore.set(key, { ...rec, network });
-  filesDirty = true;
+  saver.mark();
   // O(1) per write: expired tombstones go on TOMBSTONE_SWEEP_MS, and the cap
   // scans only when a write pushes the store past it (amortized by headroom).
   // Shares are per human, and keys without an archived open, which are free, have one human's share together. By the

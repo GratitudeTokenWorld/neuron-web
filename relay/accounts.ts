@@ -13,7 +13,7 @@ import { verify as engineVerify } from '../src/engine/core/keys.js';
 // One builder for signer and verifier (SCREENING.md §3).
 import { accountRecordPayload, type AccountRecord as SignedAccountRecord } from '../src/network/account-resolver.js';
 import { ACCOUNTS_FILE, ARCHIVE_ENABLED, dlog } from './config.js';
-import { atomicWrite, readStoredList } from './persist.js';
+import { durableSaver, readStoredList } from './persist.js';
 import { nameKey, usernameRegistry, type UsernameClaim } from './usernames.js';
 import { parseName } from '../src/engine/core/sub-accounts.js';
 import { forgetNetwork, ofNetwork } from './network-keys.js';
@@ -75,7 +75,7 @@ export class AccountStore extends Map<string, AccountRecord> {
 }
 
 export const accountStore = new AccountStore();
-let accountsDirty = false;
+const saver = durableSaver(ACCOUNTS_FILE, () => JSON.stringify([...accountStore.values()]));
 
 /** Is `pub`'s attested open archived here (engine-blocks.ts sets it: `EngineRowStore.hasOpen`). Unset: nothing is. */
 let openArchived: (network: string, pub: string) => boolean = () => false;
@@ -187,15 +187,11 @@ export async function loadAccounts(now = Date.now()) {
   }
   console.log(`[Archive] Loaded ${accountStore.size} account record(s)${held ? ` (${held} without an archived open held as pending)` : ''}`);
 }
-export async function saveAccounts() {
-  if (!accountsDirty) return;
-  accountsDirty = false;
-  await atomicWrite(ACCOUNTS_FILE, JSON.stringify([...accountStore.values()]));
-}
+export const saveAccounts = (): Promise<void> => saver.save();
 
 /** Wipe the directory and what waits for it. */
 export function clearAccounts(network?: string) {
-  forgetNetwork(network, accountStore); accountsDirty = true;
+  forgetNetwork(network, accountStore); saver.mark();
   for (const k of [...pendingAccounts.keys()]) if (network === undefined || ofNetwork(k, network)) dropPending(k);
   pendingRefused = 0;
 }
@@ -227,8 +223,10 @@ function storeRecord(key: string, rec: AccountRecord): boolean {
   const existing = accountStore.get(key);
   // Owner-only publishing + per-publisher monotonic _version ⇒ newest wins.
   if (existing && Number(rec._version ?? 0) < Number(existing._version ?? 0)) return false;
+  // Owners tell theirs again and again: what is here already is no reason to write the whole file.
+  if (existing && JSON.stringify(existing) === JSON.stringify(rec)) return true;
   accountStore.set(key, rec);
-  accountsDirty = true;
+  saver.mark();
   dlog(`[Archive] Stored account record user=${String(rec.username)} acct=${String(rec.pub).slice(0, 12)}…`);
   return true;
 }

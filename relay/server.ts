@@ -110,11 +110,11 @@ function startTimers() {
   setInterval(sweepIpLogs, IP_LOG_SWEEP_MS).unref?.();
   setInterval(sweepPresence, IP_LOG_SWEEP_MS).unref?.();
   setInterval(sweepProbeResults, IP_LOG_SWEEP_MS).unref?.();
-  setInterval(() => { saveAccounts().catch(() => {}); }, 5_000);
+  every(5_000, saveAccounts, 'accounts');
   setInterval(() => { sweepPendingAccounts(); }, 60_000).unref?.();
-  setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
+  every(5_000, saveFiles, 'file records');
   setInterval(retireExpiredTombstones, TOMBSTONE_SWEEP_MS).unref?.();
-  setInterval(() => { sweepHolderLists(); saveHolderLists().catch(() => {}); }, TOMBSTONE_SWEEP_MS).unref?.();
+  every(TOMBSTONE_SWEEP_MS, () => { sweepHolderLists(); return saveHolderLists(); }, 'holder lists');
   every(5_000, saveUsernames, 'usernames');
   every(5_000, async () => { await Promise.all([saveSendOutcomes(), saveSubCuts(), saveUnseen(), saveUbiPot()]); }, 'referee state');
 }

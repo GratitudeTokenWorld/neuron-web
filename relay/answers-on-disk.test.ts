@@ -3,14 +3,17 @@ import { promises as fs, existsSync, readFileSync } from 'fs';
 import { Readable } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PERSONHOOD_JUDGED, PERSONHOOD_SPOTCHECK } from '../src/engine/core/attestation.js';
+import { payloadFor } from '../src/engine/content/file-index.js';
 import { signKeyBlob } from '../src/engine/core/key-blob-sig.js';
 import { generateKeyPair, sign, type KeyPair } from '../src/engine/core/keys.js';
 import { syntheticDescriptor } from '../src/core/test-face.js';
 import { attestFace } from './attest.js';
-import { FACE_DB_FILE, KEYBLOBS_FILE, RECOVERY_SHARES_FILE, USERNAMES_FILE } from './config.js';
+import { archiveAccountRecord, saveAccounts, setAccountOpenGate } from './accounts.js';
+import { ACCOUNTS_FILE, FACE_DB_FILE, FILES_FILE, KEYBLOBS_FILE, RECOVERY_SHARES_FILE, USERNAMES_FILE } from './config.js';
 import { faceDB, faceForAccount, findMatchingFace, saveFaceDB, setFaceDB } from './face.js';
 import { rebindFace } from './face-rebind.js';
 import { pendingFaceUses } from './face-slots.js';
+import { archiveFileRecord, saveFiles } from './files.js';
 import { clearKeyBlobs } from './keyblobs.js';
 import { ipBlobLog, ipVerifyLog } from './rate-limit.js';
 import { recoverySharePayload, recoveryShareStore } from './recovery.js';
@@ -138,4 +141,18 @@ it('a key blob is on disk before its owner is told so, also when the same one is
   again();
   expect((await post()).status).toBe(200);
   expect(onDisk(KEYBLOBS_FILE)).toContain('sealed-once');
+});
+
+it('records that could not be written are written at the next save', async () => {
+  const k = generateKeyPair(), row = { cid: 'c1', sizeBytes: 1, timestamp: Date.now(), uploaderPub: k.pub, signature: '' };
+  const rec = { pub: k.pub, username: 'alice', createdAt: 1, faceMapHash: 'ab'.repeat(32), _sig: sign(`account:${k.pub}:alice:1:${'ab'.repeat(32)}`, k.priv) };
+  setAccountOpenGate(() => true);
+  expect([archiveAccountRecord(rec, 'testnet'), await archiveFileRecord({ ...row, signature: sign(payloadFor(row), k.priv) }, 'testnet')]).toEqual([true, true]);
+  for (const [file, save] of [[ACCOUNTS_FILE, saveAccounts], [FILES_FILE, saveFiles]] as const) {
+    const again = full(file);
+    await expect(save()).rejects.toThrow('ENOSPC');
+    again();
+    await save();
+    expect(onDisk(file)).toContain(k.pub);
+  }
 });

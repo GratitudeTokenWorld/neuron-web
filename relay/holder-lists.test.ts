@@ -1,6 +1,6 @@
 import { TEST_DATA_DIR } from './test-data-dir.js';
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
-import { existsSync } from 'fs';
+import { existsSync, promises as fs, readFileSync } from 'fs';
 import { join } from 'path';
 import type { AddressInfo } from 'net';
 import { generateKeyPair, sign, type KeyPair } from '../src/engine/core/keys.js';
@@ -9,6 +9,7 @@ import { payloadFor, tombstoneRetainMs, type FileRecord } from '../src/engine/co
 import { encodeBlock } from '../src/engine/core/block.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { createSubOpenBlock, MAX_SUBS_PER_PARENT } from '../src/engine/core/sub-accounts.js';
+import { HOLDER_LISTS_FILE } from './config.js';
 import { archivedRootOf, archiveEngineBlock, clearEngineBlocks } from './engine-blocks.js';
 import { TestChain } from './test-chains.js';
 import { archiveFileRecord, clearFiles, fileStore, retireExpiredTombstones, MAX_FUTURE_SKEW_MS } from './files.js';
@@ -224,10 +225,18 @@ describe('POST /holders over HTTP', () => {
     const post = async (body: unknown) => fetch(`${await base}/holders`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' }, body: JSON.stringify(body),
     });
-    const l = list(c.kp, now);
+    const l = list(c.kp, now), real = fs.rename.bind(fs);
+    // Not on disk: no yes, neither to the list nor to the same one again.
+    const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => { if (to === HOLDER_LISTS_FILE) throw new Error('ENOSPC'); await real(from, to); });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect([(await post(l)).status, (await post(l)).status]).toEqual([503, 503]);
+    rename.mockRestore();
+    l.timestamp++;
+    l.signature = sign(holderListPayload(l, 'testnet'), c.kp.priv);
     expect(await (await post(l)).json()).toEqual({ ok: true, stored: true });
+    expect(readFileSync(HOLDER_LISTS_FILE, 'utf8')).toContain(l.signature);
     expect(await (await post(l)).json()).toEqual({ ok: true, stored: false });
-    expect((await post({ ...l, timestamp: now + 1 })).status).toBe(403);
+    expect((await post({ ...l, timestamp: now + 2 })).status).toBe(403);
     const got = await (await fetch(`${await base}/files?network=testnet&cid=${CID}&holders=1`)).json() as { lists: unknown[] };
     expect(got.lists).toEqual([l]);
   });
