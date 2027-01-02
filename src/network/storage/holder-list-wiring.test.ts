@@ -88,6 +88,8 @@ describe('an owner lists the proven holders of a public file', () => {
     await b.sm.removeFileAnnouncement('open-file', ownerPub, owner);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(b.lists).toEqual([]);
+    expect(disk.tracked.has('open-file')).toBe(true);               // its bytes are still here
+    b.sm.stillToClear('open-file', ownerPub, [])();                 // as deleteContent does once they are gone
     expect(disk.tracked.has('open-file')).toBe(false);
     b.sm.stop();
   });

@@ -981,6 +981,7 @@ describe('owner\'s own node: a deleted staging file stays deleted', () => {
     const retry = o.retryPending();
     await new Promise(r => setTimeout(r, 0));
     o.sm.publishDelete(['file'], alicePub, alice);
+    o.persisted.trackedRecords.delete('file');                         // as its caller does once the bytes are gone
     release();
     await retry;
     expect(o.tracked.has('file')).toBe(false);

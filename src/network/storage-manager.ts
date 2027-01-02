@@ -1320,9 +1320,9 @@ export class StorageManager extends EventEmitter {
   /**
    * Stop tracking an own CID, and everything keyed by it with it — a staging
    * retry left behind would sign a cache request NEWER than the withdrawal and
-   * re-track the file (withdrawal-clock.ts).
+   * re-track the file (withdrawal-clock.ts). `onDisk` 'stays': the caller sees to the record there.
    */
-  private untrack(cid: string): void {
+  private untrack(cid: string, onDisk: 'goes' | 'stays' = 'goes'): void {
     const entry = this.trackedCids.get(cid);
     this.trackedCids.delete(cid);
     if (entry) this.unindexOwn(cid, entry);
@@ -1330,7 +1330,7 @@ export class StorageManager extends EventEmitter {
     this.cidStuckCount.delete(cid);
     this.signals.forget(cid);
     this.nominations.forgetCid(cid);
-    this.net.deleteTrackedCid(cid);
+    if (onDisk === 'goes') this.net.deleteTrackedCid(cid);
   }
 
   private unindexOwn(cid: string, entry: TrackedCid): void {
@@ -2421,7 +2421,9 @@ export class StorageManager extends EventEmitter {
       const at = this.deletionTime(cid, withdrawn);
       this.publishDelete([cid], t.ownerPub, keys, at);
       try { await this.withdrawRecord(cid, t.ownerPub, keys, at); } catch (e) { cleared = false; console.warn(`[StorageManager] The withdrawal of ${cid.slice(0, 16)}… is not written down:`, e); }
-      if (!cleared && !this.trackedCids.has(cid)) { this.track(cid, t); this.saveTracked(cid, t); }
+      if (this.trackedCids.has(cid)) continue;
+      if (cleared) this.net.deleteTrackedCid(cid);
+      else { this.track(cid, t); this.saveTracked(cid, t); }
     }
   }
 
@@ -2435,8 +2437,9 @@ export class StorageManager extends EventEmitter {
    * ⚠ The request names the root alone, and each holder's cascade finds the rest: its time may be ahead (`deletionTime`), and the same content
    * published again has a new root but the old blocks, which that request, sent again, would take.
    * Deleting the local bytes is the
-   * caller's (`NeuronNode.deleteContent`) — only those returned: an inner CID
-   * another own file still lists is not deleted (the same bytes published twice share it).
+   * caller's (`NeuronNode.deleteContent`), and so is the record on disk that the file is here: it goes after them, for a full disk
+   * takes no new one. Only the CIDs returned are to go: an inner CID another own file still lists is not
+   * deleted (the same bytes published twice share it).
    */
   publishDelete(cids: string[], ownerPub: string, keys: KeyPair, ts = this.deletionTime(cids[0] ?? '')): string[] {
     cids = this.notShared(cids);
@@ -2446,14 +2449,15 @@ export class StorageManager extends EventEmitter {
     this.withdrawalClock.note([root], ownerPub, ts, 'withdrawal');
     // Its holders, read before forgetting the file forgets them.
     const holders = new Set(cids.flatMap(c => this.holdersOf(c)));
-    if (this.trackedCids.get(root)?.ownerPub === ownerPub) this.untrack(root);
+    if (this.trackedCids.get(root)?.ownerPub === ownerPub) this.untrack(root, 'stays');
     this.deliver('delete', { cids: [root], ownerPub, timestamp: ts, signature }, holders);
     return cids;
   }
 
   /**
    * A file deleted here whose bytes are about to go: on the list of what this device has until the function returned is called, so that what
-   * a stop or a failing disk leaves of it goes at the next sync (`letGoWithdrawnElsewhere`).
+   * a stop or a failing disk leaves of it goes at the next sync (`letGoWithdrawnElsewhere`). On a disk too full to take this, the record
+   * from before the deletion is still there and says the same.
    */
   stillToClear(cid: string, ownerPub: string, additionalCids: string[]): () => void {
     const t: TrackedCid = { ownerPub, confirmedProviders: new Set(), additionalCids, lastDistributed: 0 };
@@ -2824,7 +2828,7 @@ export class StorageManager extends EventEmitter {
   private async withdrawRecord(cid: string, ownerPub: string, keys: KeyPair, at: number): Promise<void> {
     const tombstone = withdrawalRecord(cid, ownerPub, at, keys);
     const written = this.files.forget(cid, ownerPub, at, true);
-    this.untrack(cid);
+    this.untrack(cid, 'stays');   // until its bytes are gone, as publishDelete says
     this.observed.forgetCid(cid);
     this.net.publishFileAnnouncement(tombstone);
     this.emit('file:index-updated');

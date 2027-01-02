@@ -177,6 +177,37 @@ describe('owner\'s node: what a deletion leaves written down', () => {
     expect([listed, d.posted.length, d.files.size]).toEqual([['m1'], 1, 2]);
   });
 
+  it('closed on a full disk before the bytes are gone: the file is still on the list after the restart, and the rest goes at the sync that hears of the deletion', async () => {
+    const d = fullDisk(() => false), rows = new Map<string, Record<string, unknown>>();
+    const old = { cid: 'm1', ownerPub: alicePub, confirmedProviders: [], additionalCids: ['c'], lastDistributed: 0 };
+    rows.set('m1', old);                                       // from before the disk was full
+    /** The browser's store: it takes nothing more, and lets go of what it is told to. */
+    const store = () => {
+      const s = new NeuronStore('testnet');
+      s.db = { getAll: async () => [...rows.values()], put: async () => { throw new Error('QuotaExceededError'); }, delete: async (_: string, k: string) => { rows.delete(k); } } as never;
+      return { saveTrackedCid: (r: never) => s.saveTrackedCid(r), loadTrackedCids: () => s.loadTrackedCids(), deleteTrackedCid: (c: string) => s.deleteTrackedCid(c) };
+    };
+    Object.assign((d.n.storage as unknown as { net: object }).net, store());
+    vi.spyOn(d.n.store, 'deleteBlock').mockImplementation(() => new Promise(() => {}));   // the tab closes here
+    void d.n.deleteContent(['m1', 'c'], alicePub, alice);
+    await new Promise(r => setTimeout(r));
+    expect([d.files.size, d.posted.map(r => r.removed), [...rows.values()]]).toEqual([2, [true], [old]]);
+
+    const { n, files } = node(['m1', 'c']);
+    n.localKeys.set(alicePub, alice);
+    Object.assign((n.storage as unknown as { net: object }).net, store(), { publishFileAnnouncement: () => {}, saveFileIndexRecord: async () => { throw new Error('QuotaExceededError'); } });
+    n.storage.getFileIndex().set('m1', { cid: 'm1', sizeBytes: 1, timestamp: 1_000, uploaderPub: alicePub });
+    const after = n.storage as unknown as { track(cid: string, t: unknown): void; net: { loadTrackedCids(): Promise<(typeof old)[]> } };
+    for (const r of await after.net.loadTrackedCids()) after.track(r.cid, { ...r, confirmedProviders: new Set(r.confirmedProviders) });   // as at each start
+    expect(n.storage.partsOf('m1')).toEqual(['c']);
+    archive.records = [tombstone('m1', alice, alicePub, 2_000)];
+    await n.syncOwnFiles();
+    expect(files.size).toBe(0);
+    Object.assign((n.storage as unknown as { net: object }).net, { saveFileIndexRecord: async () => {} });
+    await n.syncOwnFiles();
+    expect([n.storage.partsOf('m1'), rows.size]).toEqual([undefined, 0]);
+  });
+
   it('a part stored here within the hour may be in a file just being published: it goes at a later sync, not never', async () => {
     const { n, files } = node(['m1', 'c']);
     n.localKeys.set(alicePub, alice);
