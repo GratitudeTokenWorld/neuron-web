@@ -51,7 +51,7 @@ import {
 import { Intakes } from './storage/intakes';
 import { keptBytes, shareBytes } from './storage/kept';
 import { spaceNow, whyNoRoom, type Offer, type SpaceNow } from './storage/upload-room';
-import { selectionCandidates, pickSpread, fallbackAddrs, declaredDomain } from './storage/selection';
+import { selectionCandidates, pickSpread, fallbackAddrs } from './storage/selection';
 import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './storage/ownership';
 import { blockToBase64 } from '../engine/core/block-codec';
 import { receiptScore } from './storage/receipts';
@@ -1739,7 +1739,7 @@ export class StorageManager extends EventEmitter {
   /**
    * Select up to `count` live providers, far apart and with free space
    * (selection.ts): this device excluded, and only ones that would COUNT — their
-   * human shown (D33.2), at most one per failure domain and declared device, and
+   * human shown (D33.2), at most one per failure domain, and
    * none in one that the file's live `holders` already fill. `after`: taken only when the others do not suffice, and so is who keeps failing its checks (intakes.ts).
    * `first`: before anyone else, in this order — a file's stand-ins were picked by the same rule, and may have it by now.
    */
@@ -1758,12 +1758,10 @@ export class StorageManager extends EventEmitter {
     const used = new Set<string>(), near: StorageProvider[] = [];
     for (const pub of liveHolders(holders, p => this.ledger.isProviderLive(p))) {
       const domain = domainOf(pub);
-      // One device id per counted copy: an unproven id must not shut out more honest providers than that.
       if (domain === undefined || used.has(domain)) continue;
       const p = this.providerOf(pub);
       if (p) near.push(p);
       used.add(domain);
-      used.add(declaredDomain(p ?? { pub }));
     }
 
     console.log(`[StorageManager] selectProviders: ${allProviders.length} total, ${candidates.length} remote candidates (want ${count})`
@@ -1776,11 +1774,11 @@ export class StorageManager extends EventEmitter {
 
     const gotOf = (pub: string) => this.intakes.of(pub), shownOf = (pub: string) => this.intakes.shown(pub);
     const picked: StorageProvider[] = [], take = (p: StorageProvider) => {
-      picked.push(p); near.push(p); used.add(domainOf(p.pub)!); used.add(declaredDomain(p));
+      picked.push(p); near.push(p); used.add(domainOf(p.pub)!);
     };
     for (const pub of first) {
       const p = candidates.find(c => c.pub === pub);
-      if (picked.length < count && p && !after.has(pub) && !used.has(domainOf(pub)!) && !used.has(declaredDomain(p))) take(p);
+      if (picked.length < count && p && !after.has(pub) && !used.has(domainOf(pub)!)) take(p);
     }
     const rest = pickSpread(candidates.filter(p => !after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near, gotOf, shownOf });
     rest.forEach(take);

@@ -163,7 +163,7 @@ network in an `x-network` header.
 | new | old | works as before: `/providers` pages and beacons are unchanged, the extra fields are ignored |
 | old | new | `/providers?pub=` answers an ordinary page without `genesis`, so a provider whose chain the client does not hold is **not counted**: new files stay on their owner's device ("staging"), nothing is dropped or placed again. Old relays drop `backings` and keep the beacon |
 | mixed | new | one updated relay is enough: every relay is asked, and the same beacon with its `backings` is taken from whichever has it |
-| new | new owner, old provider | the provider counts (its genesis comes from the relay). Two accounts on one old device are not merged; their equal `deviceId` still keeps both off one file |
+| new | new owner, old provider | the provider counts (its genesis comes from the relay). Two accounts on one old device are not merged |
 
 ### Limits and refusals
 

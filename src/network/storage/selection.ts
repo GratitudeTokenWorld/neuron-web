@@ -8,15 +8,6 @@ import { believedBytes } from '../../engine/content/intake';
 import { kmApart } from '../../engine/content/places';
 import type { StorageProviderState as StorageProvider } from '../../engine/content/provider-ledger';
 
-/**
- * The device a provider DECLARES: `deviceId` when present, else its key (an
- * absent id must not collapse legacy providers into one slot). Unproven, so it
- * only keeps two of them off one file; it never merges a count (domains.ts).
- */
-export function declaredDomain(p: { pub: string; deviceId?: string }): string {
-  return p.deviceId ? `dev:${p.deviceId}` : `pub:${p.pub}`;
-}
-
 /** Not this device — an absent `deviceId` counts as elsewhere. */
 export function isOtherDevice(p: { deviceId?: string }, localDeviceId: string): boolean {
   return !p.deviceId || p.deviceId !== localDeviceId;
@@ -56,7 +47,8 @@ function freeGB(p: StorageProvider): number {
  * Up to `count` candidates, far apart first and then by free space (Lucian, 2026-12-27/28): for each copy a few devices
  * are drawn by free space × score, and of the few farthest from the copies there are (`near` included) the one is taken
  * whose person got least lately for the space they have free (`gotOf`): first in, first out. At most one per failure
- * domain (`domainOf`: one person's devices are one) and per declared device, `used` ones included.
+ * domain (`domainOf`: one person's devices are one, and accounts proven to share a device), `used` ones included. The
+ * `deviceId` a provider states counts for nothing: anybody can copy it and keep its owner out of a file (S66).
  */
 export function pickSpread(
   candidates: readonly StorageProvider[],
@@ -70,7 +62,6 @@ export function pickSpread(
     shownOf?: (pub: string) => number;
   } = {},
 ): StorageProvider[] {
-  // Two keys on one device add no redundancy.
   const usedDomains = new Set<string>(used);
   const personOf = (p: StorageProvider) => domainOf?.(p.pub) ?? p.pub, people = new Map<string, { stated: number; got: number; shown: number }>();
   for (const p of candidates) {
@@ -84,10 +75,9 @@ export function pickSpread(
   const roomOf = new Map([...people].map(([who, o]) => [who, Math.max(0.01, Math.min(MAX_FREE_GB, o.stated) / 1_000, Math.min(MAX_FREE_GB, o.stated, shownOf ? (believedBytes(o.shown) - Math.max(o.got, o.shown)) / 1024 ** 3 : Infinity))]));
   const loadOf = (p: StorageProvider) => Math.floor(people.get(personOf(p))!.got / 1024 ** 3 / roomOf.get(personOf(p))! / LOAD_STEP);
   const weightOf = (p: StorageProvider) => freeGB(p) * (roomOf.get(personOf(p))! / people.get(personOf(p))!.stated) * Math.max(0.1, p.score);
-  const domainsOf = (p: StorageProvider) => [declaredDomain(p), domainOf?.(p.pub) ?? p.pub];
   const placed = near.map(p => p.countryCode), selected: StorageProvider[] = [];
   while (selected.length < count) {
-    const pool = candidates.filter(p => !selected.includes(p) && !domainsOf(p).some(d => usedDomains.has(d)));
+    const pool = candidates.filter(p => !selected.includes(p) && !usedDomains.has(personOf(p)));
     if (pool.length === 0) break;
     const weights = pool.map(weightOf);
     const total = weights.reduce((a, b) => a + b, 0);
@@ -101,7 +91,7 @@ export function pickSpread(
     const best = far.slice(0, IN_LINE).filter(([, km]) => km >= FAR_ENOUGH * far[0]![1]).map(([p]) => p).reduce((a, p) => (loadOf(p) < loadOf(a) ? p : a));
     selected.push(best);
     placed.push(best.countryCode);
-    for (const d of domainsOf(best)) usedDomains.add(d);
+    usedDomains.add(personOf(best));
   }
   return selected;
 }

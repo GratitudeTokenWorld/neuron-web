@@ -11,8 +11,8 @@ import { kv } from '../kv';
 
 /**
  * A stable per-device ID in the key-value store (survives reloads, unlike the peerId).
- * ⚠ A HINT only — public and self-asserted, so it merges no failure domains
- * (storage/domains.ts): it keeps two holders naming it off one file, no more.
+ * ⚠ Public and self-asserted: it only tells this device's own accounts from
+ * others here, and decides nothing about anybody else (S66).
  */
 export function getDeviceId(): string {
   try {

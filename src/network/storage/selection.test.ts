@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { StorageProviderState } from '../../engine/content/provider-ledger';
 import { km, network } from '../../engine/sim/placement';
-import { selectionCandidates, pickSpread, fallbackAddrs, declaredDomain } from './selection';
+import { selectionCandidates, pickSpread, fallbackAddrs } from './selection';
 
 const P = (pub: string, o: Partial<StorageProviderState> = {}): StorageProviderState =>
   ({ pub, deviceId: '', capacityGB: 10, lastActualStoredBytes: 0, score: 1, ...o }) as StorageProviderState;
@@ -39,24 +39,20 @@ describe('selectionCandidates', () => {
 });
 
 describe('pickSpread', () => {
-  it('never offers two keys on one declared device (one failure domain)', () => {
-    const fleet = [
-      P('a1', { deviceId: 'box-a', countryCode: 'X' }),
-      P('a2', { deviceId: 'box-a', countryCode: 'Y' }),   // same machine, other region
-      P('a3', { deviceId: 'box-a', countryCode: 'X' }),
-      P('b1', { deviceId: 'box-b', countryCode: 'X' }),
-    ];
+  it('offers one proven device or person once, in whatever regions its keys say they are', () => {
+    const fleet = [P('a1', { countryCode: 'X' }), P('a2', { countryCode: 'Y' }), P('a3', { countryCode: 'X' }), P('b1', { countryCode: 'X' })];
     for (let seed = 0; seed < 200; seed++) {
-      const picked = pickSpread(fleet, 4, prng(seed));
-      const domains = picked.map(declaredDomain);
-      expect(new Set(domains).size).toBe(domains.length);
-      expect(picked).toHaveLength(2);
+      const picked = pickSpread(fleet, 4, prng(seed), { domainOf: pub => pub[0] });
+      expect(picked.map(p => p.pub[0]).sort()).toEqual(['a', 'b']);
     }
   });
 
-  it('treats providers without a deviceId as distinct domains', () => {
-    const fleet = [P('l1'), P('l2'), P('l3')];
-    expect(pickSpread(fleet, 3, prng(1))).toHaveLength(3);
+  it('a copied device id keeps nobody out: whoever holds a file already, and names another\'s device, blocks only itself (S66)', () => {
+    const copier = P('copier', { deviceId: 'box-a' }), owner = P('owner', { deviceId: 'box-a' });
+    for (let seed = 0; seed < 50; seed++) {
+      expect(pickSpread([copier, owner], 2, prng(seed))).toHaveLength(2);
+      expect(pickSpread([owner], 1, prng(seed), { used: ['copier'], near: [copier] })).toEqual([owner]);
+    }
   });
 
   it('never returns more than asked, and nothing from nothing', () => {

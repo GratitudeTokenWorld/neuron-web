@@ -358,7 +358,7 @@ most often broken:
   foreign bytes as uncounted spares. Space is reclaimed under pressure, never on a clock.
 - A copy = a distinct failure domain, inferred from observed co-failure and PROVEN hints (one
   human, one backing key: `engine/content/holder-proof.ts`). A holder whose human is not shown
-  counts for nothing (D33.2); `deviceId` merges nobody, it only keeps two holders off one file.
+  counts for nothing (D33.2); a stated `deviceId` decides nothing about others.
 - ≥ `REDUNDANCY_TARGET` (10) copies; demand is a sliding window; growth capped
   at `MAX_REPLICA_TARGET` (30) because the target is attacker-written.
 - New files stop while there is still room to repair (`storage/upload-room.ts`, §8.2): asked before anything is stored or signed, by the person in

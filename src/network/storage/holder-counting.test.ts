@@ -692,7 +692,7 @@ describe('what "not counted" does to repair', () => {
     await o.sm.showHumans();
     const offered = o.sm.selectProviders(10, copies.map(c => c.pub)).map(p => p.pub);
     expect(offered).not.toContain(spare.pub);
-    expect(offered).toHaveLength(honest.length - 1);              // one counted copy takes one device id
+    expect(offered.sort()).toEqual(honest.map(h => h.pub).sort());   // though each of the copies names one of theirs as its device (S66)
   });
 
   it('unshown holders and unshown candidates only: no copy is placed, none dropped, the own copy stays', async () => {
@@ -759,7 +759,7 @@ describe('what "not counted" does to repair', () => {
 
   it('the stand-ins the owner named come first, in its order, by the same rules as anyone', async () => {
     const hs = humans(8), [a, b, c, d] = hs, pub = (x: Acct | undefined) => x!.pub;
-    const unshown = human(), twin = { ...human(), deviceId: `dev-${pub(a)}` };
+    const unshown = human(), twin = device(a!, 'twin');
     const o = owner({ providers: [...hs, unshown, twin], shown: [...hs, twin], holders: [d!] });
     await o.sm.showHumans();
     const first = [pub(unshown), pub(c), pub(d), pub(a), pub(twin), pub(b)];
@@ -775,14 +775,14 @@ describe('what "not counted" does to repair', () => {
     expect(o.sent[0]!.slice(0, 2)).toEqual([pub(b), pub(c)]);     // and that is what the repair of an owner back asks for
   });
 
-  it('an unproven device id keeps two holders off one file, and does no more', async () => {
+  it('a stated device id decides nothing about others (S66)', async () => {
     const [a, b, c] = humans(3);
     const same = [{ ...a!, deviceId: 'box' }, { ...b!, deviceId: 'box' }, c!];
     const o = owner({ providers: same, holders: [a!] });
     await o.sm.showHumans();
-    expect(o.sm.selectProviders(10)).toHaveLength(2);
+    expect(o.sm.selectProviders(10)).toHaveLength(3);
     await o.repair();
-    expect(o.sent.flat()).toEqual([c!.pub]);
+    expect(o.sent.flat().sort()).toEqual([b!.pub, c!.pub].sort());
     for (const p of [b!, c!]) o.tracked.confirmedProviders.add(p.pub);
     expect(o.live()).toBe(3);
   });
