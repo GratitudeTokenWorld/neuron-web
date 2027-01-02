@@ -1039,8 +1039,12 @@ as main whatever key signed it. That is a rule of the node, never of `addBlock`,
 where it would fork holders by arrival order. At most 16 devices of one person are
 held, counted in the step that holds them (`deviceFits`). The shards of our own
 accounts and devices are heard for good, a stranger's for 15 min after its last
-payment or pull (`Libp2pNetwork.watchEngineShard`, ASSUMED). A held chain whose
-shard is no longer heard is pulled when a relay lists a newer offer of space of
+payment to us or pull (`Libp2pNetwork.watchEngineShard`, ASSUMED), renewed
+wherever a challenge window starts (`Claims.autoReceiveEngine`). A held chain whose
+shard is no longer heard falls behind. It is pulled when a payment of its account
+is taken by proof past the end we hold, or a second block in that payment's place
+would never be compared with it; the claim does not wait for the pull. It is also
+pulled when a relay lists a newer offer of space of
 its account, or that it was withdrawn (`refreshStorageProviders`). The 20 s pass sends only what this
 node made; a new peer is offered everything held. A send taken on a proof is left
 alone by the claim sweep for the challenge window (`EngineLedger.inChallengeWindow`).
@@ -3405,6 +3409,11 @@ Not security findings, recorded so they are not lost:
   own shard must come last: relays archive from the topics clients keep open
   (`relay/topic-mirror.ts`), so first they take blocks by POST, then a delta goes
   to who asked, then topics are per account.
+- **A payer whose chain is not held is not compared here**: a light claim keeps
+  the send alone, so a second block in its place freezes the payer only when
+  somebody who has both (a relay, `announceFork`) publishes the pair. For a
+  returning payer the same holds until the pull of its chain (§6.1) is answered;
+  the claim is written after 5 s either way.
 - **A pulled chain has no remover** (every paying device's is pulled: a light
   proof refuses a `sub-open`): `EngineLedger.purgeAccount` would have to clear
   `allBlocks` and the store too. Bounded by the people dealt with and by the 16

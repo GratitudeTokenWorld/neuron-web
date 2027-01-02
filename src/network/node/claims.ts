@@ -64,6 +64,8 @@ export class Claims {
     if (!block.recipient) return;
     const appKeys = this.host.localKeys.get(block.recipient); // localKeys is keyed by engine accountId
     if (!appKeys) return; // not addressed to a local account
+    // The one place a challenge window starts: proof of a double spend comes on the sender's shard.
+    net.watchEngineShard(ledger.getShardOf(block.accountId), FOREIGN_SHARD_MS);
     const signer = engineKeysFromAppPrivate(appKeys.priv);
     const isNft = block.type === 'nft-send';
     const claim = async () => {
@@ -87,6 +89,10 @@ export class Claims {
     };
     // Caught: thrown from a timer it would end a server's process. The entry stays for the sweep.
     setTimeout(() => { claim().catch((e: unknown) => console.warn(`[Claims] not claimed yet: ${(e as Error).message}`)); }, CHALLENGE_WINDOW_MS);
+    // Taken by proof while the sender's chain held here ends earlier: a second block in this one's place would only wait for its
+    // parent, never be compared. Pulled beside the claim, which does not wait for it.
+    const head = ledger.getAccountHead(block.accountId);
+    if (head && head.index < block.index) this.host.resync(block.accountId);
   }
 
   // Fallback claim path: the receive events fire once per block hash (gossip
@@ -223,7 +229,6 @@ export class Claims {
       registerVerifiedMint: (mint, tokenId) => ledger.registerVerifiedMint(mint, tokenId),
       registerVerifiedSend: (packet, recipient) => ledger.registerVerifiedSend(packet, recipient),
       saveEngineBlock: (block) => net.saveEngineBlock(block).then(() => this.host.fromOthers?.(block)),
-      watchSender: (sender) => net.watchEngineShard(ledger.getShardOf(sender), FOREIGN_SHARD_MS),
       autoReceive: (block) => this.autoReceiveEngine(block),
     }, recipientPub, senderId, sendBlockHash);
   }

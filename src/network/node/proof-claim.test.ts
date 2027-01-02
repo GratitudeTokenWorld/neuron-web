@@ -18,7 +18,6 @@ function harness(over: Partial<ProofClaimDeps> = {}) {
     registerVerifiedMint: () => { calls.push('mint'); return { ok: true }; },
     registerVerifiedSend: () => { calls.push('send'); return { ok: true }; },
     saveEngineBlock: async (b) => { calls.push(`save:${b.hash}`); },
-    watchSender: () => { calls.push('watch'); },
     autoReceive: async () => { calls.push('claim'); },
     ...over,
   };
@@ -26,10 +25,10 @@ function harness(over: Partial<ProofClaimDeps> = {}) {
 }
 
 describe('claimViaProofWith', () => {
-  it('a verified send is registered, persisted, watched, then claimed — in that order', async () => {
+  it('a verified send is registered, persisted, then claimed — in that order', async () => {
     const { deps, calls } = harness();
     expect(await claimViaProofWith(deps, 'me', 'sender', SEND)).toBe(true);
-    expect(calls).toEqual(['send', `save:${SEND}`, 'watch', 'claim']);
+    expect(calls).toEqual(['send', `save:${SEND}`, 'claim']);
   });
 
   it('a stale own head is "handled" (no chain pull) and registers nothing', async () => {
@@ -60,7 +59,7 @@ describe('claimViaProofWith', () => {
     const nft = sendBlock({ type: 'nft-send', tokenId: 't1' } as Partial<EngineBlock>);
     const { deps, calls } = harness({ fetchHeadProof: async () => packetOf(nft) });
     expect(await claimViaProofWith(deps, 'me', 's', SEND)).toBe(true);
-    expect(calls).toEqual(['mint', 'save:mint-hash', 'send', `save:${SEND}`, 'watch', 'claim']);
+    expect(calls).toEqual(['mint', 'save:mint-hash', 'send', `save:${SEND}`, 'claim']);
   });
 
   it('an NFT whose mint is already known skips the mint fetch', async () => {
@@ -87,7 +86,7 @@ describe('claimViaProofWith', () => {
   it('a failed save does not abort the claim; a thrown fetch falls back', async () => {
     const { deps, calls } = harness({ saveEngineBlock: async () => { throw new Error('idb'); } });
     expect(await claimViaProofWith(deps, 'me', 's', SEND)).toBe(true);
-    expect(calls).toEqual(['send', 'watch', 'claim']);
+    expect(calls).toEqual(['send', 'claim']);
     const thrown = harness({ fetchHeadProof: async () => { throw new Error('net'); } });
     expect(await claimViaProofWith(thrown.deps, 'me', 's', SEND)).toBe(false);
   });

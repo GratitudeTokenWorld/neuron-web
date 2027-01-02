@@ -10,7 +10,7 @@ import type { EngineLedger } from '../../ledger/engine-ledger';
 
 /** How long the blocks of an account whose chain was asked for are let in; once its first is held, no limit applies. ASSUMED. */
 export const ASKED_MS = 5 * 60_000;
-/** How long a stranger's shard is heard after a payment from it or a pull, for proof of a double spend: the claim waits seconds, a relay that is away minutes. ASSUMED. */
+/** How long a stranger's shard is heard after each payment from it or pull, for proof of a double spend: the claim waits seconds, a relay that is away minutes. ASSUMED. */
 export const FOREIGN_SHARD_MS = 15 * 60_000;
 /** Accounts asked for at once; the oldest goes first, and the minute's check asks again. ASSUMED. */
 export const MAX_ASKED = 256;

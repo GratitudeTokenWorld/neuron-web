@@ -1,8 +1,7 @@
 /**
  * G2 — claim a payment or NFT from a proof packet instead of pulling the
  * sender's chain (~3.4 KB flat; sim/counterparty.ts). The ledger verifies it
- * and registers JUST the send; then the normal challenge-window claim runs,
- * with the sender's shard heard for a while so fraud evidence reaches us.
+ * and registers JUST the send; then the normal challenge-window claim runs.
  *
  * The flow (what is fetched, registered, persisted or refused) lives here; the
  * archive queries and ledger calls are injected.
@@ -20,9 +19,7 @@ export interface ProofClaimDeps {
   registerVerifiedSend(packet: CounterpartyPacket, recipientPub: string): { ok: boolean; error?: string };
   /** Persist a proof-registered block: nothing else rebuilds it after a reload. */
   saveEngineBlock(block: EngineBlock): Promise<void>;
-  /** Hear the sender's shard for a while — the fraud-evidence watch. */
-  watchSender(senderId: string): void;
-  /** The normal challenge-window claim. */
+  /** The normal challenge-window claim, which also hears the sender's shard for evidence against it. */
   autoReceive(sendBlock: EngineBlock): Promise<void>;
 }
 
@@ -59,7 +56,6 @@ export async function claimViaProofWith(
     // Persist the proven send — the only evidence the sender gave it up; without
     // it a reload hands an NFT back to them.
     await deps.saveEngineBlock(packet.sendBlock).catch(() => {});
-    deps.watchSender(senderId);
     await deps.autoReceive(packet.sendBlock);
     return true;
   } catch { return false; }

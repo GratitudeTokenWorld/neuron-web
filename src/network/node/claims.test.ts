@@ -157,7 +157,7 @@ describe('a server\'s gate over every claim path (own-writes.ts)', () => {
       net: { publishEngineBlock: () => {}, saveEngineBlock: async () => {}, watchEngineShard: () => {} },
     });
     Object.assign(h.ledger, {
-      isEquivocated: () => false, inChallengeWindow: () => false,
+      isEquivocated: () => false, inChallengeWindow: () => false, getShardOf: () => 0,
       getUnclaimedForAccount: () => [1, 2, 3].map(i => ({ sendBlockHash: `p${i}`, fromPub: 'x', amount: 1 })),
       getUnclaimedNftsForAccount: () => [1, 2, 3].map(i => ({ nftSendHash: `n${i}`, fromPub: 'x', tokenId: `t${i}` })),
       createReceive: async (_p: string, hash: string) => { created.push(hash); return { block: { hash: `r-${hash}` } }; },

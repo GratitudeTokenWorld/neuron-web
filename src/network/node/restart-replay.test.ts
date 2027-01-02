@@ -874,6 +874,68 @@ describe('a client holds its own chains and those it dealt with, not what its sh
     expect([net.watchedEngineShards.size, net.subscribedEngineShards]).toEqual([0, ours]);
   });
 
+  /** A payer whose chain was pulled once and has one block since that we did not hear, then pays us; the relays prove the payment. */
+  async function returning() {
+    const { node, own, app } = await me(), payer = openChain(), friend = openChain();
+    await gossip(node, head(payer));
+    const missed = receive(payer, send(friend, payer, 5n)), before = copy(payer), pay = send(payer, own, 7n);
+    h.proofs.set(pay.hash, buildPacketFromChain(payer.blocks, pay.hash));
+    const signal = () => node.net.emit('inbox:signal', {
+      sender: pub(payer), blockHash: pay.hash, amount: 7, signature: sign(inboxSignalPayload(pay.hash, pub(payer), pub(own), 7), payer.keys.priv),
+    });
+    const pulls = vi.spyOn(node.net, 'requestEngineDelta').mockImplementation(() => {});
+    return { node, own, app, payer, missed, before, pay, signal, pulls };
+  }
+  /** What the 20 s sweep writes once every challenge window is over. */
+  async function swept(node: NeuronNode, own: Chain): Promise<(string | undefined)[]> {
+    vi.useFakeTimers({ now: Date.now() + 5_001, toFake: ['Date'] });
+    try { await inner(node).claims.sweepUnclaimedReceives(); } finally { vi.useRealTimers(); }
+    return node.ledger.getAccountChain(pub(own)).slice(1).map(b => b.sourceHash);
+  }
+
+  it.each(['the inbox signal', 'the minute\'s check'])('a returning payer who pays twice with one block is caught: its chain, held but behind, is pulled when the payment is taken by proof (%s)', async (door) => {
+    const { node, own, payer, missed, before, pay, signal, pulls } = await returning();
+    if (door === 'the inbox signal') signal();
+    else {
+      h.pending = [{ sender: pub(payer), blockHash: pay.hash, shard: pay.shard, type: 'send' }];
+      await inner(node).claims.checkPendingInbound(pub(own));
+    }
+    await settled();
+    expect(node.ledger.getUnclaimedForAccount(pub(own)).map(u => u.sendBlockHash)).toEqual([pay.hash]);
+    await hear(node, send(before, openChain(), 9n));          // in the same place as the payment
+    expect(pulls.mock.calls[0]).toEqual([pub(payer), 0, node.ledger.getShardOf(pub(payer))]);
+    for (const b of [missed, pay]) await hear(node, b);       // a holder answers
+    expect(node.ledger.isEquivocated(pub(payer))).toBe(true);
+    expect(await swept(node, own)).toEqual([]);
+  });
+
+  it('an honest returning payer\'s payment does not wait for that pull, answered or not, and stays credited after a restart', async () => {
+    for (const answered of [false, true]) {
+      const { node, own, app, payer, missed, pay, signal } = await returning();
+      signal(); await settled();
+      if (answered) for (const b of [missed, pay]) await hear(node, b);
+      expect(node.ledger.getAccountHead(pub(payer))?.index).toBe(answered ? 2 : 0);
+      expect(await swept(node, own)).toEqual([pay.hash]);
+      for (const n of [node, await restart(node)]) {
+        n.localKeys.set(pub(own), app);
+        expect([n.ledger.getAccountBalance(pub(own)), n.ledger.getPendingCredit(pub(own))]).toEqual([Number(MINT) + 7, 0]);
+      }
+    }
+  });
+
+  it('a payment of a held chain heard on its shard, with the watch about to end, renews it; one to somebody else does not', async () => {
+    const { node, own } = await me(), net = node.net as unknown as Shards, payer = openChain(), shard = node.ledger.getShardOf(pub(payer));
+    await gossip(node, head(payer));
+    const until = Date.now() + 1_000;
+    net.watchedEngineShards.set(shard, until);
+    await hear(node, send(payer, openChain(), 1n));
+    expect(net.watchedEngineShards.get(shard)).toBe(until);
+    const now = Date.now();
+    await hear(node, send(payer, own, 7n));
+    net.sweepEngineShards(until);
+    expect(net.watchedEngineShards.get(shard)).toBeGreaterThanOrEqual(now + FOREIGN_SHARD_MS);
+  });
+
   it('a held chain left behind is pulled when a relay lists a newer offer of space of its account, or that it was withdrawn', async () => {
     const { node } = await me(), c = openChain(), stranger = openChain(), asked = vi.spyOn(node.net, 'requestEngineDelta');
     const offer = append(c, { type: 'storage-register', storage: { deviceId: 'd', capacityGB: 5 } });
