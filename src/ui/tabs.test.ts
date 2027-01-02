@@ -34,3 +34,10 @@ describe('the Storage tab', () => {
     expect(asked).toMatchObject({ providers: 3, files: 3, pay: 3, leaving: 3, space: 3 });
   });
 });
+
+it('a tab that needs the node cannot be clicked before the app has started: the click would be undone', async () => {
+  const page = (await import('../../index.html?raw') as { default: string }).default;
+  const buttons = page.match(/<button class="tab-btn[^>]*>/g)!;
+  const closed = buttons.filter(b => / disabled/.test(b)).map(b => /data-tab="(\w+)"/.exec(b)![1]);
+  expect(closed).toEqual(['account', 'transfer', 'storage']);   // as setNodeDependentTabs
+});
