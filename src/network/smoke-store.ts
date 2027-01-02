@@ -35,7 +35,7 @@ import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './s
 import { piecesRootOf } from './smoke/pieces';
 import { partOfSlices, slicesOfSlices } from './smoke/slice-maker';
 import { SliceReads, type SlicedAt } from './smoke/slice-reads';
-import { sliceQuery, SliceSource, type SliceRef, type TakenSlice } from './smoke/slice-source';
+import { BUSY_TRIES, BUSY_WAIT_MS, sliceQuery, SliceSource, type SliceRef, type TakenSlice } from './smoke/slice-source';
 import { ReadCache } from './smoke/read-cache';
 import { LINE_BODY_MAX } from './storage/line-book';
 import type { FillerFiles } from './storage/filler-files';
@@ -161,8 +161,6 @@ export interface TimedAnswer { shelf: TimedShelf; nonce: string; hash: Uint8Arra
 export class PeerRefusal extends Error {}
 /** The peer replied, and will not answer this question, or not now: it is there. */
 export class PeerBusy extends Error {}
-/** How often a slice is asked for again at a storer that is busy, and how long after. ASSUMED: half a minute, and making four takes 0.15 s, or some seconds when it has to bring the part back first. */
-const BUSY_TRIES = 15, BUSY_WAIT_MS = 2_000;
 
 export class SmokeStore {
   private network!: Network;
@@ -730,6 +728,8 @@ export class SmokeStore {
    */
   private blockSource(
     cid: string, what: string, accept: (peer: string, data: Uint8Array) => Promise<void> = async () => {}, of?: SliceRef,
+    /** Who makes it, and how often it may be asked again when busy; `over` once the read is. */
+    storer?: { addr: string; patience: { left: number }; over: boolean },
   ): BlockSource<Uint8Array> {
     const short = `${cid.slice(0, 20)}…`;
     const checked = async (peer: string, data: Uint8Array): Promise<Uint8Array> => {
@@ -740,15 +740,17 @@ export class SmokeStore {
       await accept(peer, data);
       return data;
     };
-    const ask = async (peer: string, init?: RequestInit, tries = of ? BUSY_TRIES : 0): Promise<Response> => {
+    const ask = async (peer: string, init?: RequestInit): Promise<Response> => {
       let resp: Response;
       try { resp = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cid}${of ? sliceQuery(of) : ''}`, init); }
       catch (e) { throw new Error(`peer ${peer.slice(0, 8)}: ${smokeErrStr(e)}`); }
       // A storer makes slices for so many at a time (slice-source.ts): without asking again, the rest of fifty would wait for its next round, minutes later.
-      if (resp.status === 503 && tries > 0) {
+      if (resp.status === 503 && storer?.addr === peer && !storer.over && storer.patience.left > 0) {
+        storer.patience.left--;
         unread(resp);
         await new Promise(r => setTimeout(r, BUSY_WAIT_MS * (0.5 + Math.random())));
-        return ask(peer, init, tries - 1);
+        if (storer.over) throw new Error(`peer ${peer.slice(0, 8)}: not wanted any more`);
+        return ask(peer, init);
       }
       if (!resp.ok && !isEmptyBlock(resp)) { unread(resp); throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`); }
       return resp;
@@ -1175,7 +1177,13 @@ export class SmokeStore {
         throw new Error(`Block not found locally and no peer address available: ${cidStr.slice(0, 16)}`);
       }
 
-      const data = of?.from ? await this.sliceReads.slice(of.from.root, cidStr, of, of.from.at, timeoutMs) : await fetchInStages({ mesh: [], custody: candidates }, this.blockSource(cidStr, 'cache', undefined, of), timeoutMs, () => {});
+      const storer = of && peerHostname ? { addr: peerHostname, patience: of.patience ?? { left: BUSY_TRIES }, over: false } : undefined;
+      let data: Uint8Array;
+      try {
+        data = of?.from ? await this.sliceReads.slice(of.from.root, cidStr, of, of.from.at, timeoutMs)
+          : await fetchInStages({ mesh: [], custody: candidates }, this.blockSource(cidStr, 'cache', undefined, of, storer), timeoutMs, () => {});
+      } finally { if (storer) storer.over = true; }
+      if (storer && storer.patience.left > 0) storer.patience.left = BUSY_TRIES;
       await this.put(cidStr, data);
     }
 

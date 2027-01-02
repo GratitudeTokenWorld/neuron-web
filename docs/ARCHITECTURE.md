@@ -1420,12 +1420,13 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   service has been observed, and excluding live providers on stale state is
   the worse error. Discovery (`GET /providers`) usually refreshes sooner.
 
-**Who is still taking a file in is waited for** (`network/storage/coming.ts`). A device that was asked tells the owner after 15 seconds, and then
-every minute, how many of the file's parts it has, signed and point to point. While that number rises (another part within 15 minutes, a day at
-most) the owner asks nobody else in its place. Before, ten new people were asked after 25 seconds, and again, and all of them shared one line:
-MEASURED in `still-coming.test.ts` with a slow line, 36 people were asked where ten suffice. The word makes nobody a holder and is believed only
-from who was asked. Without an own copy and with fewer than five live ones nobody is waited for. A slice that a busy storer cannot make just now (503)
-is asked for again for half a minute by the one who needs it.
+**Who is still taking a file in keeps its place** (`network/storage/coming.ts`). A device that was asked tells the owner after 15 seconds, and then
+at most once a minute when there is more, how many of the file's parts it has, signed and point to point. While that number rises (another part within
+15 minutes) the owner's next round asks the same device again and nobody in its place: asked again, for it may have broken off, or know an old address of the
+owner. Before, ten new people were asked after 25 seconds, and again, and all of them shared one line: MEASURED in `still-coming.test.ts` with a slow
+line, 36 people were asked where ten suffice. The word makes nobody a holder and is believed only from who was asked and has not lost the file lately.
+Who lies holds one place of a file for a day, once. With fewer than five live copies (20 slices), and not all of the file on the owner's own disk,
+nobody keeps a place by it. A slice that a busy storer cannot make just now (503) is asked for again, for half a minute and once in a file.
 
 **Repair triggers.** Repair fires on USE (a failed read calls
 `repairOnReadFailure` — a read is the cheapest liveness check there is, because

@@ -3,7 +3,7 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2027-01-02, 10:10): three relays run**, generation 14 ([Relay boxes](#relay-boxes)).
+**State (2027-01-02, 12:10): no relay runs.** The last three were at generation 14 ([Relay boxes](#relay-boxes)); the next start at 15.
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
 (read-only `list`/`show` are fine). Creating these boxes and deploying to them need no question (DECISIONS 2026-12-28, 2027-01-01). They are deleted once Lucian has written nothing for more than two hours (DECISIONS 2027-01-01).
 
@@ -87,7 +87,9 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-**Three since 2027-01-02, 10:10, generation 14**, rebuilt by the checklist below (table below). They bring the price by what others really keep, large files in slices, the free-space rule and refusing a file (DECISIONS 2027-01-02). Relay program and app at `3b2a8e4`. Verified the same morning: `g1-resolve-smoke` and `backfill-smoke` passed, served files compared, all three judge, STUN and TURN answer, no restarts but our own. **Not run:** opening an account with one of the three down; slices between real browsers (they start at 80 steady people).
+**None since 2027-01-02, 12:10.** The three of that morning were deleted by the two-hour rule. They held only the probes' own records (no face), and nothing was copied. The app's baked addresses are theirs until the next rebuild.
+
+**What those ran,** from 10:10, generation 14, rebuilt by the checklist below (table below). They bring the price by what others really keep, large files in slices, the free-space rule and refusing a file (DECISIONS 2027-01-02). Relay program and app at `3b2a8e4`. Verified the same morning: `g1-resolve-smoke` and `backfill-smoke` passed, served files compared, all three judge, STUN and TURN answer, no restarts but our own. **Not run:** opening an account with one of the three down; slices between real browsers (they start at 80 steady people).
 
 **Before that there were none since 2027-01-01, 19:42.** The three of that day at 16:25 (generation 13) were deleted by the two-hour rule. They held only the probes' own records (no face, no name, no recovery share), and nothing was copied.
 

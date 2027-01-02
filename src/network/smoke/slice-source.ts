@@ -10,8 +10,11 @@ import { encodeSliceList, SLICE_LIST_PARTS, tryDecodeSliceList, type SlicedPart 
 import { nameSlices, slicesOfPart, SLICES_AT_ONCE } from './slice-maker';
 
 export interface SliceRef { list: string; part: number; number: number }
-/** A slice to be taken in. `from`: nobody has the part, so it is made from ten others; who has which number. */
-export type TakenSlice = SliceRef & { from?: { root: string; at: ReadonlyMap<number, readonly string[]> } };
+/** A slice to be taken in. `from`: nobody has the part, so it is made from ten others; who has which number.
+ *  `patience`: shared by all slices of a file, and used up by one: a storer that is always busy must not cost half a minute for each of a film's parts. */
+export type TakenSlice = SliceRef & { from?: { root: string; at: ReadonlyMap<number, readonly string[]> }; patience?: { left: number } };
+/** How often a busy storer is asked again for one slice, and how long after. ASSUMED: half a minute, and making four takes 0.15 s, or some seconds when it has to bring the part back first. */
+export const BUSY_TRIES = 15, BUSY_WAIT_MS = 2_000;
 export const sliceQuery = ({ list, part, number }: SliceRef): string => `?of=${list}.${part}.${number}`;
 export function parseSliceRef(of: string | null): SliceRef | undefined {
   const m = /^([A-Za-z0-9]{1,128})\.(\d{1,4})\.(\d{1,2})$/.exec(of ?? '');
@@ -21,6 +24,8 @@ export function parseSliceRef(of: string | null): SliceRef | undefined {
 
 /** Groups of four kept for who comes next: 3.4 MB each. Holders are asked together and go through a file in the same order. ASSUMED. */
 const KEPT = 4;
+/** Of 8 MB each. */
+const KEPT_PARTS = 2;
 /** And so many being made; who comes then is told to come again. Anybody may ask, and each costs 8 MB of reading and 150 ms. ASSUMED. */
 const MAKING_MAX = 8;
 /** After this without a question they are let go. */
@@ -50,6 +55,8 @@ const json = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 export class SliceSource {
   private readonly groups = new Map<string, Promise<Uint8Array[] | undefined>>();
   private readonly coming = new Map<string, Promise<Uint8Array | undefined>>();
+  /** Parts brought back that may not be kept here: each serves several groups, and is ten fetches. */
+  private readonly parts = new Map<string, Uint8Array>();
   private making = 0;
   private idle?: ReturnType<typeof setTimeout>;
 
@@ -113,13 +120,17 @@ export class SliceSource {
   private async make(ref: SliceRef, numbers: readonly number[]): Promise<Uint8Array[] | undefined> {
     const { list, part } = ref, noted = await this.deps.notes.read('slices', list);
     if (!noted) return undefined;
-    const cid = (JSON.parse(new TextDecoder().decode(noted)) as string[])[part], bytes = cid === undefined ? null : await this.deps.read(cid) ?? await this.again(cid, ref);
+    const cid = (JSON.parse(new TextDecoder().decode(noted)) as string[])[part], bytes = cid === undefined ? null : await this.deps.read(cid) ?? this.parts.get(cid) ?? await this.again(cid, ref);
     return bytes ? this.cut.some(bytes, numbers) : undefined;
   }
 
   /** Once for all who wait for a slice of it. */
   private again(cid: string, ref: SliceRef): Promise<Uint8Array | undefined> {
-    const coming = this.coming.get(cid) ?? this.deps.again(ref).finally(() => { this.coming.delete(cid); });
+    const coming = this.coming.get(cid) ?? this.deps.again(ref).then((bytes) => {
+      if (bytes) this.parts.set(cid, bytes);
+      while (this.parts.size > KEPT_PARTS) this.parts.delete(this.parts.keys().next().value!);
+      return bytes;
+    }).finally(() => { this.coming.delete(cid); });
     this.coming.set(cid, coming);
     return coming;
   }
@@ -129,6 +140,7 @@ export class SliceSource {
     this.idle = setTimeout(() => {
       if (this.making > 0) { this.rest(); return; }
       this.groups.clear();
+      this.parts.clear();
     }, IDLE_MS);
     (this.idle as { unref?: () => void }).unref?.();
   }

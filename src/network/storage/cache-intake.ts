@@ -17,7 +17,7 @@ import { comingPayload, type ComingWord } from './coming';
 import { askedRedundancyTarget, signReceipt } from './receipts';
 import { cachePayload, cacheRequestExpired, requestCids, sliceRefs } from './payloads';
 import { sliceLength } from '../../engine/content/slices';
-import type { SliceRef, TakenSlice } from '../smoke/slice-source';
+import { BUSY_TRIES, type SliceRef, type TakenSlice } from '../smoke/slice-source';
 import { staleCacheRequest, type WithdrawalClock } from './withdrawal-clock';
 import { attestedClaimant, claimOf, heldForSomeone, MAX_CLAIMANTS_PER_CID } from './claims';
 import type { CacheRequest, StorageReceipt } from './types';
@@ -102,7 +102,7 @@ export const MAX_UNCLAIMED_BYTES = 64 * 1_048_576;
  */
 export const UNCLAIMED_TTL_MS = 10 * 60_000;
 
-/** When the owner is told how much has come: first before its repair loop would ask others (25 s), then at every fourth of these. */
+/** When the owner is told how much has come: first before its repair loop would ask others (25 s), then at every fourth of these if more has. */
 const TELL_EVERY_MS = 15_000;
 
 /** Who a verified request asked us to hold a CID for, and — when short — the whole request. */
@@ -188,7 +188,7 @@ export class CacheIntake {
    * lets a withdrawal landing mid-intake be remembered for CIDs not recorded
    * yet (`takingInFor`). Removed when each request finishes.
    */
-  private readonly takingIn = new Map<string, Map<string, { cids: ReadonlySet<string>; publishedAt: number; replyAddr?: string }>>();
+  private readonly takingIn = new Map<string, Map<string, { cids: ReadonlySet<string>; publishedAt: number; replyAddr?: string; told: string }>>();
 
   /**
    * CID → the claim a verified request made on it, until its bytes arrive — so
@@ -539,11 +539,12 @@ export class CacheIntake {
     const inFlight = mine?.get(req.cid);
     if (inFlight) {
       if (replyAddr) inFlight.replyAddr = replyAddr;
+      inFlight.told = '';                                // it asks again: perhaps it started anew and knows nothing
       console.log(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… already caching for this uploader, skipping duplicate`);
       return false;
     }
     if (!mine) this.takingIn.set(req.uploaderPub, (mine = new Map()));
-    const entry = { cids: new Set(allCids), publishedAt: req.timestamp, replyAddr };
+    const entry = { cids: new Set(allCids), publishedAt: req.timestamp, replyAddr, told: '' };
     const gone = (): string | undefined => staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp) ?? (this.refusesAny(allCids) ? 'refused on this device' : undefined);
     mine.set(req.cid, entry);
 
@@ -554,11 +555,14 @@ export class CacheIntake {
     console.log(`[StorageManager] handleCacheRequest: starting cache of ${allCids.length} CID(s) via smokeAddr=${req.uploaderSmokeAddr ?? '(none)'}${providedFallbacks.length ? ` + ${providedFallbacks.length} fallback(s)` : ''}`);
 
     let noted: string[] | undefined, whole = false;
+    const patience = { left: BUSY_TRIES };
     const note = async (): Promise<void> => { noted ??= await store.taking(req.cid, owner.uploaderPub, allCids); };
     let have = 0, ticks = 0;
     const telling = spare ? undefined : setInterval(() => {
       const keys = localKeys.get(myProviderPub);
-      if (ticks++ % 4 !== 0 || !entry.replyAddr || !keys) return;
+      const news = `${have} ${entry.replyAddr}`;
+      if (ticks++ % 4 !== 0 || news === entry.told || !entry.replyAddr || !keys) return;
+      entry.told = news;
       const word = { cid: req.cid, ownerPub: req.uploaderPub, providerPub: myProviderPub, have, timestamp: Date.now() };
       this.deps.tell?.(entry.replyAddr, { ...word, signature: signStorageMsg(comingPayload(this.deps.ledger.network, word), keys) });
     }, this.deps.tellEveryMs ?? TELL_EVERY_MS);
@@ -581,7 +585,7 @@ export class CacheIntake {
           // Files taken in side by side each had room at the start.
           console.warn(`[StorageManager] ${req.cid.slice(0, 16)}… stopped: the space offered is used up`);
           return false;
-        } else if (await note().then(() => this.fetchFor(c, req, claim, providedFallbacks, slices.get(c)))) {
+        } else if (await note().then(() => this.fetchFor(c, req, claim, providedFallbacks, slices.has(c) ? { ...slices.get(c)!, patience } : undefined))) {
           await this.notePublished(c, owner);
           this.releaseUnclaimed(c);
         } else {

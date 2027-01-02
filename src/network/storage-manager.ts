@@ -151,7 +151,7 @@ const FIRST_SHELF_CHECK_MS = 90_000;
 const LEAVING_KEY = 'neuronchain_leaving';
 /** Files whose new copies are being pushed at one time. ASSUMED: each is ≤ 1 MB a block to up to ten devices, and a phone does it too. */
 const MAX_REPAIR_PUSHES = 16;
-/** With fewer live copies and none here, nobody is waited for who only says that it is taking the file in. ASSUMED: half of what a file should have. */
+/** With fewer live copies and none here, nobody has a place who only says that it is taking the file in. ASSUMED: half of what a file should have. */
 const COMING_FROM = REDUNDANCY_TARGET / 2;
 
 export interface SeatsTransport {
@@ -300,6 +300,8 @@ export class StorageManager extends EventEmitter {
   /** Who lost which own file lately: asked again for it only when nobody else is left. */
   private readonly dropped = new DroppedCopies();
   private readonly coming: Coming;
+  /** Own files not yet given out again since the start: who was asked before may be at it still, and tells an address this device had then. Only shrinks. */
+  private readonly fromBefore = new Set<string>();
   /** Files of others that are not kept here, because this device's owner said so. */
   readonly refused: RefusedFiles;
   /** Pushes of repaired copies under way: a holder that lost everything must not start them all at once. */
@@ -342,7 +344,7 @@ export class StorageManager extends EventEmitter {
       network: () => this.ledger.network, verify: verifyStorageMsg,
       file: cid => {
         const t = this.trackedCids.get(cid);
-        return t && this.localKeys.has(t.ownerPub) ? { owner: t.ownerPub, blocks: 1 + t.additionalCids.length + (t.slices?.lists.length ?? 0), awaits: p => !!t.assigned?.has(p) && !t.confirmedProviders.has(p) } : undefined;
+        return t && this.localKeys.has(t.ownerPub) ? { owner: t.ownerPub, blocks: 1 + t.additionalCids.length + (t.slices?.lists.length ?? 0), asked: p => !!t.assigned?.has(p), awaits: p => !!t.assigned?.has(p) && !t.confirmedProviders.has(p) && !this.dropped.of(cid).has(p) } : undefined;
       },
     });
     const broadcastStorageStats = (pub: string, keys: KeyPair) => this.broadcastStorageStats(pub, keys);
@@ -1159,6 +1161,7 @@ export class StorageManager extends EventEmitter {
     // Tracked CIDs survive restarts.
     const persisted = await this.net.loadTrackedCids();
     for (const rec of persisted) {
+      this.fromBefore.add(rec.cid);
       this.track(rec.cid, {
         ownerPub: rec.ownerPub,
         confirmedProviders: new Set(rec.confirmedProviders),
@@ -1942,14 +1945,15 @@ export class StorageManager extends EventEmitter {
       // `planRepair` drops lapsed holders (or the set grows without bound) and
       // picks what the shortfall needs. Select ONCE — it is randomised, so a
       // second call would offer a different set than the plan names.
-      // Who is still taking it in has a place, but for a file that nobody else could give again.
-      const coming = this.releasedCids.has(cid) && live < COMING_FROM ? [] : this.distinctComing(cid, tracked, now), short = Math.max(live, target - coming.length);
-      const offered = keys ? this.selectProviders(short, tracked.confirmedProviders, new Set([...this.dropped.of(cid, now), ...tracked.was?.holders ?? [], ...coming]), tracked.listed?.standIns) : [];
+      // Who is still taking it in comes first, and is asked again: it may have broken off, or not know where this device is now.
+      const before = tracked.lastDistributed, coming = await this.stillComing(cid, tracked, live < COMING_FROM, now);
+      if (this.trackedCids.get(cid) !== tracked || tracked.lastDistributed !== before) continue;
+      const offered = keys ? this.selectProviders(target, tracked.confirmedProviders, new Set([...this.dropped.of(cid, now), ...tracked.was?.holders ?? []]), [...coming, ...tracked.listed?.standIns ?? [], ...this.askedBefore(cid, tracked)]) : [];
       const plan = planRepair({
         holders: tracked.confirmedProviders,
         isLive: pub => this.ledger.isProviderLive(pub, now),
         candidates: offered.map(p => p.pub),
-        target: short,
+        target,
         domainOf: this.domains.domainOf(),
       });
       for (const gone of plan.drop) tracked.confirmedProviders.delete(gone);
@@ -1967,6 +1971,7 @@ export class StorageManager extends EventEmitter {
       const chosen = new Set(plan.add);
       const additional = offered.filter(p => chosen.has(p.pub));
       if (additional.length === 0) { if (coming.length === 0) this.changeOver.settle(cid, tracked, live, now); continue; }
+      this.fromBefore.delete(cid);
 
       tracked.lastDistributed = now;
       noteAssigned(tracked.assigned ??= new Set(), additional.map(p => p.pub), tracked.confirmedProviders);
@@ -1982,7 +1987,7 @@ export class StorageManager extends EventEmitter {
       if (this.trackedCids.get(cid) === tracked) this.saveTracked(cid, tracked);
       const fallbackCount = request.confirmedProviderSmokeAddrs?.length ?? 0;
       this.deliver('cache', request, request.targetProviders);
-      this.noteGiven(additional, cid, tracked.additionalCids);
+      this.noteGiven(additional.filter(p => !coming.includes(p.pub)), cid, tracked.additionalCids);
       void pushBlocksToProviders(this.store, cid, tracked.additionalCids, additional).catch(() => {}).finally(pushed);
       console.log(`[StorageManager] Re-replication: ${cid.slice(0, 16)}... at ${live}/${target} live `
         + `(${tracked.confirmedProviders.size} confirmed ever) → adding ${additional.length} providers `
@@ -1994,15 +1999,19 @@ export class StorageManager extends EventEmitter {
     }
   }
 
-  /** Those taking in whole copies who would each count as one (coming.ts). */
-  private distinctComing(cid: string, t: TrackedCid, now: number): string[] {
-    const domainOf = this.domains.domainOf(), taken = new Set([...t.confirmedProviders].filter(p => this.ledger.isProviderLive(p, now)).map(domainOf));
-    return this.coming.of(cid, now).filter((p) => {
-      const d = domainOf(p);
-      if (d === undefined || taken.has(d) || !this.ledger.isProviderLive(p, now)) return false;
-      taken.add(d);
-      return true;
-    });
+  /** In the first round after a start, who was asked before it. After the stand-ins: some of these had the file and lost it, and a stand-in may have it by now. */
+  private askedBefore(cid: string, t: TrackedCid): string[] {
+    return this.fromBefore.has(cid) ? [...t.assigned ?? []].filter(p => !t.confirmedProviders.has(p)).reverse() : [];
+  }
+
+  /**
+   * Who keeps its place because it is still taking the file in (coming.ts). Nobody when `few` have it and not all of it is here: then whoever says so and lies would keep away those who could save it.
+   * Seen on the disk, for what this device released it forgets with a restart.
+   */
+  private async stillComing(cid: string, t: TrackedCid, few: boolean, now: number): Promise<string[]> {
+    const coming = this.coming.of(cid, now);
+    if (few && coming.length > 0) for (const c of [cid, ...t.additionalCids]) if (!await this.store.hasLocalBlock(c).catch(() => false)) return [];
+    return coming;
   }
 
   /**
@@ -2042,12 +2051,14 @@ export class StorageManager extends EventEmitter {
     if (now - t.lastDistributed < Math.min(25_000 * 2 ** rounds, 5 * 60_000) || this.pushing >= MAX_REPAIR_PUSHES) return;
 
     // Only who is on most of the time: with others, lost ones would be made again all day (sim/slices-network.ts).
-    const keys = this.localKeys.get(t.ownerPub), pending = new Set(this.sliceFiles.pending(t, rounds, this.coming.of(cid, now))), fit = (pub: string) => pending.has(pub) || this.intakes.isSteady(pub);
+    const last = t.lastDistributed, coming = await this.stillComing(cid, t, live < SLICES_SAFE, now);
+    if (this.trackedCids.get(cid) !== t || t.lastDistributed !== last) return;
+    const keys = this.localKeys.get(t.ownerPub), pending = new Set(this.sliceFiles.pending(t, rounds, coming)), fit = (pub: string) => pending.has(pub) || this.intakes.isSteady(pub);
     // Nor who has the whole file, until fifty have a slice: taking one, it would let the file go.
     const before = new Set(isChanging(t) ? t.was!.holders : []);
     // And who has just gone: in the hours after a start everybody else is taken for live.
-    const last = new Set([...this.dropped.of(cid, now), ...[...t.confirmedProviders].filter(p => !isLive(p)), ...this.ledger.getStorageProviders().map(p => p.pub).filter(p => !fit(p))]);
-    const offered = keys ? this.selectProviders(SLICES_AIM - live, t.confirmedProviders, last, [...pending]).filter(p => fit(p.pub) && !before.has(p.pub)) : [];
+    const after = new Set([...this.dropped.of(cid, now), ...[...t.confirmedProviders].filter(p => !isLive(p)), ...this.ledger.getStorageProviders().map(p => p.pub).filter(p => !fit(p))]);
+    const offered = keys ? this.selectProviders(SLICES_AIM - live, t.confirmedProviders, after, [...pending]).filter(p => fit(p.pub) && !before.has(p.pub)) : [];
     const plan = this.sliceFiles.plan(t, offered.map(p => p.pub), isLive, domainOf);
     for (const gone of plan.drop) t.confirmedProviders.delete(gone);
     if (plan.drop.length > 0) {
@@ -2072,7 +2083,7 @@ export class StorageManager extends EventEmitter {
         if (this.trackedCids.get(cid) !== t) return;      // withdrawn: a later request would bring it back
         t.publishedAt = Math.max(t.publishedAt ?? request.timestamp, request.timestamp);
         this.deliver('cache', request, request.targetProviders);
-        this.intakes.gave([pub], blocks.reduce((n, b) => n + b.size, 0));
+        if (!coming.includes(pub)) this.intakes.gave([pub], blocks.reduce((n, b) => n + b.size, 0));
       }
       this.saveTracked(cid, t);
       console.log(`[StorageManager] Slices: ${cid.slice(0, 16)}… at ${live}/${SLICES_AIM} → ${plan.add.length} more asked`);

@@ -1,9 +1,9 @@
 /**
  * Who is still taking in an own file, by its own signed word. Without it the owner's repair loop asks ten others after 25 seconds, and again and again, while the first ten share its
- * line: a film went to several times as many people as it needs, each slower than the last (still-coming.test.ts).
+ * line: a film went to several times as many people as it needs, each slower than the last (still-coming.test.ts). Who says so is asked again first, and nobody in its place.
  *
  * The word is believed only while the number of parts rises, only from who was asked, and it makes nobody a holder: that stays the receipt's and the checks' affair (confirmed-holders.ts).
- * Who lies with it holds one place for a day; the owner has its own copy meanwhile, and without one enough others are needed first (storage-manager.ts).
+ * Who lies with it holds one place of a file for a day, once; the owner has its own copy meanwhile, and without one enough others are needed first (storage-manager.ts → stillComing).
  */
 
 const MINUTE = 60_000;
@@ -22,13 +22,13 @@ interface Entry { have: number; at: number; since: number }
 
 export interface ComingDeps {
   network: () => string;
-  /** Of an own file: who was asked and is no holder yet, and of how many blocks a holder has. Undefined: not an own file. */
-  file: (cid: string) => { owner: string; awaits: (pub: string) => boolean; blocks: number } | undefined;
+  /** Of an own file: who was ever asked (a bounded list), who of them is no holder yet and has not lost it lately, and of how many blocks a holder has. Undefined: not an own file. */
+  file: (cid: string) => { owner: string; asked: (pub: string) => boolean; awaits: (pub: string) => boolean; blocks: number } | undefined;
   verify: (signature: string, payload: string, pub: string) => boolean;
 }
 
 export class Coming {
-  /** File → who said so. Goes with the file, with whoever is no longer awaited, and a day after the last word that counted. */
+  /** File → who said so. Goes with the file, and with whoever falls off the list of those asked. */
   private readonly files = new Map<string, Map<string, Entry>>();
   constructor(private readonly deps: ComingDeps) {}
 
@@ -50,11 +50,11 @@ export class Coming {
     return file ? [...this.files.get(cid) ?? []].filter(([p, e]) => file.awaits(p) && now - e.at < STALLED_MS && now - e.since < COMING_MAX_MS).map(([p]) => p) : [];
   }
 
-  /** Who stopped is remembered for a while: else it could begin its day anew with the next word. */
-  sweep(now = Date.now()): void {
+  /** Who stopped, or became a holder, is remembered: else it could begin its day anew. */
+  sweep(): void {
     for (const [cid, of] of this.files) {
       const file = this.deps.file(cid);
-      for (const [p, e] of of) if (!file?.awaits(p) || now - e.at >= COMING_MAX_MS) of.delete(p);
+      for (const p of of.keys()) if (!file?.asked(p)) of.delete(p);
       if (of.size === 0) this.files.delete(cid);
     }
   }

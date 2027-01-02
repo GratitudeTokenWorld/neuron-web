@@ -128,6 +128,15 @@ describe('the storer', () => {
     expect(await x.s.serve({ list: 'L', part: 3, number: 61 })).toBeUndefined();
   });
 
+  it('a part it could not keep serves the next groups too, and two such parts at most are held', async () => {
+    const x = source(), take = async (part: number, number: number) => { const s = x.s.serve({ list: 'L', part, number }); await tick(); await tick(); await tick(); x.free(); return (await s)![0]; };
+    x.gone();
+    for (const number of [0, 4, 9, 13, 20]) expect(await take(2, number)).toBe(number);
+    expect(x.again).toEqual([2]);
+    await take(3, 0); await take(4, 0); await take(2, 30);
+    expect(x.again).toEqual([2, 3, 4, 2]);
+  });
+
   it('a file deleted meanwhile leaves nothing behind', async () => {
     const x = source();
     x.gone();

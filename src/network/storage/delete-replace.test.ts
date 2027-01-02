@@ -285,7 +285,7 @@ describe('holder: a captured request works nowhere but where its owner sent it',
     const h = node({ pub: holderPub, keys: holder });
     await h.cacheRequest(asked({ lists: 1, number: 12 }));
     expect([...h.held].sort()).toEqual(['file', 'list', 's0', 's1']);
-    expect([...h.fetchedFrom]).toEqual([['s0', { list: 'list', part: 0, number: 12 }], ['s1', { list: 'list', part: 1, number: 12 }]]);
+    expect([...h.fetchedFrom]).toMatchObject([['s0', { list: 'list', part: 0, number: 12 }], ['s1', { list: 'list', part: 1, number: 12 }]]);
     expect(h.receipts.map(r => r.cid)).toEqual(['file']);
     // Signed by its owner, and still no file.
     const other = node({ pub: holderPub, keys: holder });

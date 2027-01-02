@@ -4,6 +4,7 @@ import { MAX_CLAIMANTS_PER_CID } from './storage/claims';
 import { parseStorageSignal, MAX_STORAGE_MSG_BYTES } from './smoke/storage-channel';
 import { DIAL_TIMEOUT_MS } from './smoke/dial-health';
 import { PROBE_BYTES } from './smoke/peer-fetch';
+import { BUSY_TRIES } from './smoke/slice-source';
 import { createBlockHandler } from './smoke/block-server';
 import { computeCID } from './smoke/cid';
 import { BlockRefusedError, type LocalBlocks } from './smoke/local-blocks';
@@ -459,6 +460,24 @@ describe('SmokeStore — a read ends at the last byte the peer declared, not whe
       const e = await store.fetchBlockFromProvider('h0', 'bafkcid', 1_000).catch((err: unknown) => err);
       expect([status, e instanceof Error, e instanceof PeerRefusal]).toEqual([status, true, refused]);
     }
+  });
+
+  it('a busy storer is asked again for a slice, nobody else is, not after the read has ended, and for one of a file\'s slices only', async () => {
+    vi.useFakeTimers();
+    try {
+      const asked: string[] = [], { store } = storeWith(async (url: string) => { asked.push(new URL(url).hostname); return new Response('Busy', { status: 503 }); });
+      const files = storeOverMemoryFs();
+      Object.assign(store as unknown as Record<string, unknown>, { fs: (files.store as unknown as { fs: unknown }).fs });
+      const patience = { left: BUSY_TRIES }, of = { list: 'L', part: 0, number: 1, patience };
+      const slice = async (ms: number, p = of) => { asked.length = 0; const r = store.cache('bafkcid', ms, 'storer', undefined, ['other'], p).catch((e: Error) => e); await vi.advanceTimersByTimeAsync(120_000); expect(await r).toBeInstanceOf(Error); return ['storer', 'other'].map(h => asked.filter(a => a === h).length); };
+      const [storer, other] = await slice(600_000);
+      expect(storer).toBeGreaterThan(BUSY_TRIES);
+      expect(other).toBeLessThanOrEqual(2);
+      const next = await slice(600_000);
+      expect(next[0]).toBeLessThanOrEqual(2);                                  // its patience is used up
+      const short = await slice(1_000, { ...of, patience: { left: BUSY_TRIES } });
+      expect(short[0]).toBeLessThanOrEqual(3);
+    } finally { vi.useRealTimers(); }
   });
 
   it('a check that times out cuts the peer off, instead of reading on behind its back', async () => {
