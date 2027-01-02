@@ -195,7 +195,7 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
     try {
       noted = await store.taking(req.newCid, req.ownerPub, newCids);
       for (const cid of newCids) {
-        await store.cache(cid, 600_000, req.uploaderSmokeAddr as string | undefined, owner);
+        await store.cache(cid, 600_000, req.uploaderSmokeAddr as string | undefined, cid === req.newCid ? { ...owner, file: true } : owner);
         if (refused()) throw new Error('refused on this device');
       }
       const keys = localKeys.get(myProviderPub);

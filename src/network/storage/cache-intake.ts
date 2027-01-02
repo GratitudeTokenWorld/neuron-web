@@ -122,8 +122,8 @@ export interface CustodyDeps {
  * CID is held here for that owner. Custody is all-or-nothing — a receipt for part of a file lets
  * the publisher release chunks no holder has (it proves custody by the root
  * alone), and one for a copy not held for that owner makes it count a copy
- * whose claimants can delete it. Also files the primary's cache group with the
- * CIDs held for the same owner; every member is gated again on delete.
+ * whose claimants can delete it. Also files the rest as that owner's parts of
+ * the primary; every one is gated again on delete.
  * Returns why no receipt went out, or undefined when one did — or, for a
  * `spare` (stand-in.ts), when all is held: that is told to nobody and leased to nobody.
  */
@@ -144,10 +144,6 @@ export async function confirmCustody(
     states.push(claimOf(set, ownerPub) ? 'mine' : heldForSomeone(set) ? 'full' : 'none');
   }
   const [primary, ...rest] = cids;
-  if (states[0] === 'mine') {
-    const mine = rest.filter((_, i) => states[i + 1] === 'mine');
-    if (mine.length > 0) await store.saveCacheGroup(primary, mine);
-  }
   const missing = states.filter(o => o === 'none').length;
   const full = states.filter(o => o === 'full').length;
   if (missing + full > 0) {
@@ -155,6 +151,7 @@ export async function confirmCustody(
       + (missing ? `, ${missing} not here or held for no one yet` : '')
       + (full ? `, ${full} held for ${MAX_CLAIMANTS_PER_CID} other claimants already, none displaceable (DECISIONS.md D18)` : '');
   }
+  await store.saveCacheGroup(primary, rest, ownerPub);
   if (spare) return undefined;
   // A server's space keeper must count the file as leased before a receipt claims it: else it is evictable.
   const notHeld = await store.noteLease?.(primary, cids) ?? [];
@@ -330,7 +327,7 @@ export class CacheIntake {
   private async dropOthers(cids: readonly string[], owner: CachedOwner): Promise<void> {
     const { store } = this.deps, root = cids[0]!, asked = new Set(cids), gone: string[] = [];
     if ((claimOf(await store.getClaims(root), owner.uploaderPub)?.publishedAt ?? Infinity) > owner.publishedAt) return;   // an older request, sent again
-    for (const c of await store.partsOf(root)) {
+    for (const c of await store.partsOf(root, owner.uploaderPub)) {
       if (asked.has(c) || this.deps.isOwnUpload(c) || await store.listedByAnotherRoot(c, root, owner.uploaderPub)) continue;
       const set = await store.getClaims(c);
       if (heldForSomeone(set) && !claimOf(set, owner.uploaderPub)) continue;   // another claimant's part of the same file
@@ -338,7 +335,7 @@ export class CacheIntake {
       gone.push(c);
       await store.deleteHeld(c);
     }
-    if (gone.length > 0) await store.dropFromGroup(root, gone);
+    if (gone.length > 0) await store.dropFromGroup(root, gone, owner.uploaderPub);
   }
 
   /**
@@ -579,7 +576,7 @@ export class CacheIntake {
         const withdrawn = gone();
         if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return false; }
         // Nothing without its root: parts of a file that does not exist are found by nobody, and asking for another such file costs a signature.
-        if (c === req.cid && !await this.rootIsHere(c, owner)) {
+        if (c === req.cid && !await this.ownBlockIsHere(c, owner)) {
           console.warn(`[StorageManager] handleCacheRequest: ${c.slice(0, 16)}… ${await store.isCached(c).catch(() => false)
             ? `is held for ${MAX_CLAIMANTS_PER_CID} other claimants already, none displaceable (DECISIONS.md D18)` : 'itself did not come'}: its parts are not fetched. No receipt; will retry`);
           return false;
@@ -633,15 +630,14 @@ export class CacheIntake {
     }
   }
 
-  /** Is a file's own block held for `owner`? A push may have brought it after its pull failed, for no one. */
-  private async rootIsHere(root: string, owner: CachedOwner): Promise<boolean> {
-    const { store } = this.deps, mine = async () => !!claimOf(await store.getClaims(root).catch(() => null), owner.uploaderPub);
-    if (await mine()) return true;
+  /** Is a file's own block held for `owner`? Then it is so as a file. A push may have brought it after its pull failed, for no one. */
+  private async ownBlockIsHere(root: string, owner: CachedOwner): Promise<boolean> {
+    const { store } = this.deps;
     if (!await store.isCached(root).catch(() => false)) return false;
-    await store.recordOwner(root, owner);
+    await store.recordOwner(root, { ...owner, file: true });
     await this.notePublished(root, owner);
     this.releaseUnclaimed(root);
-    return mine();
+    return !!claimOf(await store.getClaims(root).catch(() => null), owner.uploaderPub);
   }
 
   /**

@@ -44,6 +44,8 @@ export interface Claim {
   publishedAt: number;
   /** Proved one-human-one-account with its open block when it claimed (see the header). */
   attested?: boolean;
+  /** This claimant asked for the CID as a file, not only as a part of one: it stays when a file that lists it goes (SmokeStore.listedByAnotherRoot). */
+  file?: boolean;
   /** On a file's root: the newest holder list this claimant signed for it, verified on arrival (watch.ts). Goes with the claim. */
   list?: HolderList;
 }
@@ -64,7 +66,7 @@ export function parseClaimSet(raw: unknown): ClaimSet | null {
     if (!o || typeof o.uploaderPub !== 'string' || !o.uploaderPub) return undefined;
     const publishedAt = typeof o.publishedAt === 'number' && Number.isFinite(o.publishedAt) ? o.publishedAt : 0;
     const list = o.list === undefined ? null : parseHolderList(o.list);
-    return { uploaderPub: o.uploaderPub, publishedAt, ...(o.attested === true ? { attested: true } : {}), ...(list ? { list } : {}) };
+    return { uploaderPub: o.uploaderPub, publishedAt, ...(o.attested === true ? { attested: true } : {}), ...(o.file === true ? { file: true } : {}), ...(list ? { list } : {}) };
   };
   if (!Array.isArray(r.claims)) return null;
   const claims = r.claims.map(claim).filter((c): c is Claim => !!c).slice(0, MAX_CLAIMANTS_PER_CID);
@@ -99,13 +101,14 @@ export function admitClaim(
     const prev = claims[i]!;
     const publishedAt = Math.max(prev.publishedAt, claim.publishedAt);
     const attested = prev.attested === true || claim.attested === true;
-    if (publishedAt === prev.publishedAt && attested === (prev.attested === true)) {
+    const file = prev.file === true || claim.file === true;
+    if (publishedAt === prev.publishedAt && attested === (prev.attested === true) && file === (prev.file === true)) {
       return { set: { claims, ...(pinned ? { pinned } : {}) }, outcome: 'kept' };
     }
-    claims[i] = { uploaderPub: prev.uploaderPub, publishedAt, ...(attested ? { attested: true } : {}), ...(prev.list ? { list: prev.list } : {}) };
+    claims[i] = { uploaderPub: prev.uploaderPub, publishedAt, ...(attested ? { attested: true } : {}), ...(file ? { file: true } : {}), ...(prev.list ? { list: prev.list } : {}) };
     return { set: { claims, ...(pinned ? { pinned } : {}) }, outcome: 'raised' };
   }
-  const fresh: Claim = { uploaderPub: claim.uploaderPub, publishedAt: claim.publishedAt, ...(claim.attested ? { attested: true } : {}) };
+  const fresh: Claim = { uploaderPub: claim.uploaderPub, publishedAt: claim.publishedAt, ...(claim.attested ? { attested: true } : {}), ...(claim.file ? { file: true } : {}) };
   if (claims.length < cap) {
     return { set: { claims: [...claims, fresh], ...(pinned ? { pinned } : {}) }, outcome: 'added' };
   }

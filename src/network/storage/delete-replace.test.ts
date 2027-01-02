@@ -189,7 +189,8 @@ function node(
   return {
     sm, held, meta, fetchedFrom, forgotten, receipts, cacheRequests, providers, sent,
     /** Who `cid` is held for here, in admission order (undefined: no record). */
-    claims: (cid: string) => meta.get(cid)?.claims,
+    /** Without the mark of a file asked for as such (claims.ts → Claim.file): refused.test.ts. */
+    claims: (cid: string) => meta.get(cid)?.claims.map(({ file: _, ...c }) => c),
     intake: internals.intake,
     retryPending: () => internals.retryPendingDistributions(),
     cacheRequest: (r: CacheRequest) => internals.intake.handleCacheRequest(r),
@@ -855,7 +856,7 @@ describe('holder: a cache group never carries a delete past the per-CID checks (
     await h.del(deleteReq(['x'], mallory, malloryPub, 3_000));
     expect(await store.isCached('x')).toBe(false);
     expect(await store.isCached('y')).toBe(true);
-    expect((await store.getClaims('y'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
+    expect((await store.getClaims('y'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000, file: true }]);
   });
 
   it('two owners of the same bytes: the second owner\'s delete or replace leaves the first owner\'s copy', async () => {
@@ -910,7 +911,7 @@ describe('stand-in and holder: the owner\'s list (real SmokeStore)', () => {
     expect(await spare(h, 1_000)).toBe(true);
     expect(h.receipts).toEqual([]);
     expect(await store.partsOf('m')).toEqual(expect.arrayContaining(['c1', 'c2']));
-    for (const c of ['m', 'c1', 'c2']) expect((await store.getClaims(c))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000, attested: true }]);
+    for (const c of ['m', 'c1', 'c2']) expect((await store.getClaims(c))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000, attested: true, ...(c === 'm' ? { file: true } : {}) }]);
     await h.del(deleteReq(['m'], alice, alicePub, 2_000));
     for (const c of ['m', 'c1', 'c2']) expect(await store.isCached(c)).toBe(false);
     expect(await spare(h, 1_500)).toBe(false);                      // a list from before the delete brings nothing back

@@ -123,24 +123,73 @@ describe('whoever publishes the file says what its parts are', () => {
     expect([await no.store.partsOf(bad), await here(third), (await no.store.takings()).map(t => t.cids)]).toEqual([[part], [true], [[third]]]);
     await ask(other, [bad, part]);
     expect([await no.store.partsOf(bad), await here(part, third), await no.store.takings()]).toEqual([[part], [true, false], []]);
+    await ask(other, [part]);                                                                  // a file with no parts: the same
+    await ask(other, [part, third, missing]);
+    expect([await no.store.partsOf(part), (await no.store.takings()).map(t => t.cids)]).toEqual([[], [[third]]]);
+    await ask(other, [part]);
     await ask(other, [bad, part, third, missing]);
     const gone = { cids: [bad], ownerPub: other.pub, timestamp: Date.now() + 1 };
     await handleDeleteRequest({ ...gone, signature: signStorageMsg(deletePayload('testnet', gone.cids, gone.ownerPub, gone.timestamp), other.app) }, (no.sm as unknown as { withdrawal: WithdrawalDeps }).withdrawal);
-    expect([await here(bad, part, third), await no.store.notes.list('taking')]).toEqual([[false, false, false], []]);
+    expect([await here(bad, part, third), await no.store.notes.list('taking')]).toEqual([[false, true, false], []]);   // `part` is a file of its own too
     expect(await no.store.hasLocalBlock(w.root)).toBe(false);
   }, 60_000);
 
   it('a withdrawal that lands while it is being filed leaves no group behind, and nothing of the file', async () => {
-    const { no, other, blocks: [bad, part], withdrawal, ask, here } = await start(), missing = await computeCID(new Uint8Array([7]));
+    const { no, other, blocks: [bad, part], withdrawal, ask, here } = await start();
     const save = no.store.saveCacheGroup.bind(no.store), at = Date.now() + 1;
-    vi.spyOn(no.store, 'saveCacheGroup').mockImplementation(async (root, cids) => {
+    vi.spyOn(no.store, 'saveCacheGroup').mockImplementation(async (root, cids, by) => {
       await handleDeleteRequest({ cids: [bad], ownerPub: other.pub, timestamp: at, signature: signStorageMsg(deletePayload('testnet', [bad], other.pub, at), other.app) }, withdrawal);
-      await save(root, cids);
+      await save(root, cids, by);
     });
-    for (const cids of [[bad, part, missing], [bad, part]]) {
-      await ask(other, cids);
-      expect([await here(bad, part), await no.store.partsOf(bad), await no.store.takings()]).toEqual([[false, false], [], []]);
-    }
+    await ask(other, [bad, part]);
+    expect([await here(bad, part), await no.store.partsOf(bad), await no.store.takings()]).toEqual([[false, false], [], []]);
+  }, 60_000);
+
+  it('a block the owner asked for as a file stays when a file that lists it goes, whichever came first', async () => {
+    const { no, other, blocks: [bad, part], ask, here } = await start(), missing = await computeCID(new Uint8Array([7])), a = await other.store.store(new Uint8Array(700).fill(5));
+    const stays = async () => expect([await here(part), (await no.store.getClaims(part))?.claims.map(c => c.uploaderPub)]).toEqual([[true], [other.pub]]);
+    // Waiting for the rest of one file when it is asked for by itself.
+    await ask(other, [bad, a]);
+    await ask(other, [bad, a, part, missing]);
+    await ask(other, [part]);
+    await ask(other, [bad, a]);
+    await stays();
+    // A part of a whole file first.
+    await ask(other, [bad, a, part]);
+    await ask(other, [bad, a]);
+    await stays();
+    await no.sm.refused.add(bad);
+    await stays();
+  }, 60_000);
+
+  it('asked for by itself while another file is being fetched that then does not come', async () => {
+    const { no, other, blocks: [bad, part], ask, here } = await start(), missing = await computeCID(new Uint8Array([7])), cache = no.store.cache.bind(no.store);
+    vi.spyOn(no.store, 'cache').mockImplementation(async (c, ...rest) => { if (c === missing) await ask(other, [part]); return cache(c, ...rest); });
+    await ask(other, [missing, part]);
+    await ask(other, [bad, missing, part]);
+    expect([await here(part), (await no.store.getClaims(part))?.claims.length]).toEqual([[true], 1]);
+  }, 60_000);
+
+  it('a block this device is just sending out itself does not go with a stranger\'s claim on it', async () => {
+    const { no, other, blocks: [bad, part], ask, here } = await start();
+    await ask(other, [bad, part]);
+    await no.store.store((await other.store.getBlock(part))!);
+    await ask(other, [bad]);
+    expect([await here(part), await no.store.getClaims(part)]).toEqual([[true], null]);
+  }, 60_000);
+
+  it('what a stranger lists under a file is not what its owner\'s line covers, and takes no room from it', async () => {
+    const { w, no, other, blocks: [bad, part], ask, here } = await start(), [root, a, b] = w.cids as [string, string, string];
+    await ask(w.owner, [b]);
+    await ask(w.owner, [root]);
+    await ask(other, [root, bad, part, b]);
+    await ask(w.owner, [root, a]);
+    expect([await no.store.partsOf(root, w.owner.pub), (await no.store.partsOf(root, other.pub)).sort()]).toEqual([[a], [bad, part, b].sort()]);
+    await no.store.saveCacheGroup(root, Array.from({ length: 2_500 }, (_, i) => `x${i}`), other.pub);
+    await ask(w.owner, [root, a, b]);
+    expect((await no.store.partsOf(root, w.owner.pub)).sort()).toEqual([a, b].sort());
+    await no.sm.refused.add(root);
+    expect([await here(root, a, b, bad, part), await no.store.partsOf(root)]).toEqual([[false, false, true, false, false], []]);
   }, 60_000);
 
   it('a file of the owner\'s own that a request lists as a part stays when that request comes to nothing', async () => {

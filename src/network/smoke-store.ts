@@ -44,7 +44,7 @@ import { localShelfWord, shelfAnswerer, SHELF_WAIT_MS, SHELF_WORD, shelfWords, t
 import { bytesToHex, randomBytes } from '@noble/hashes/utils';
 import { MAX_WALK_BYTES } from '../engine/content/day-check';
 import { answerTimed, isTimedId, parseReady, TIMED_PIECE, TIMED_STEPS, TIMED_WORK_MS, TimedHolder, type TimedQuestion, type TimedShelf, type Walk } from './smoke/timed';
-import { admitClaim, withdrawClaim, withList, claimOf, coveredBy, heldForSomeone, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
+import { admitClaim, withdrawClaim, withList, claimOf, coveredBy, MAX_CLAIMANTS_PER_CID, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
 import type { ShelfPass } from './storage/shelf-gate';
 import type { HolderList } from '../engine/content/holder-list';
 import { MAX_REQUEST_CIDS } from './storage/payloads';
@@ -72,7 +72,7 @@ export { stunServersFromBootstrap, setTurnCredentialBases } from './smoke/ice';
  * newest publish time that owner signed for it here, the persisted half of the
  * delete-replay guard (storage/withdrawal-clock.ts).
  */
-export interface CachedOwner { uploaderPub: string; publishedAt: number; attested?: boolean }
+export interface CachedOwner { uploaderPub: string; publishedAt: number; attested?: boolean; file?: boolean }
 
 /**
  * One block of an app read. `root` is the file's manifest CID — what custody
@@ -472,28 +472,36 @@ export class SmokeStore {
 
   /**
    * Save the sub-CIDs that belong to a cached root CID (written by caching nodes
-   * at cache time) — only CIDs held for the root's own owner: a delete of the
-   * root reaches them (storage/cache-intake.ts → confirmCustody).
+   * at cache time) — only CIDs held for `owner`, and filed under its name: what
+   * one claimant lists is neither what another's line covers, nor may it take
+   * the room of another's parts (D18). A delete of the root reaches them
+   * (storage/cache-intake.ts → confirmCustody).
    */
-  async saveCacheGroup(rootCid: string, subCids: string[]): Promise<void> {
-    if (subCids.length === 0) return;
-    const before = await this.reachedBy(rootCid);
-    // Merged, not replaced: a root has several claimants (D18), and one's
-    // request must not drop what another's listed. Capped at one request's size.
-    const group = [...new Set([...(await this.loadCacheGroup(rootCid) ?? []), ...subCids])].slice(0, MAX_REQUEST_CIDS);
-    await this.writes.write(`/cache-groups/${rootCid}`,
-      new TextEncoder().encode(JSON.stringify(group)));
-    await this.relist(rootCid, before);
+  saveCacheGroup(rootCid: string, subCids: readonly string[], owner = ''): Promise<void> {
+    return this.changeGroups(rootCid, g => { g.set(owner, [...new Set([...(g.get(owner) ?? []), ...subCids])].slice(0, MAX_REQUEST_CIDS)); });
   }
 
-  /** These are no longer part of what is held of `root`: a holder in slices was given another number (storage/cache-intake.ts). */
-  async dropFromGroup(root: string, members: readonly string[]): Promise<void> {
-    const group = await this.loadCacheGroup(root), before = await this.reachedBy(root);
-    if (!group?.some(c => members.includes(c))) return;
-    const left = group.filter(c => !members.includes(c));
-    if (left.length === 0) await this.fs.delete(`/cache-groups/${root}`);
-    else await this.writes.write(`/cache-groups/${root}`, new TextEncoder().encode(JSON.stringify(left)));
-    await this.relist(root, before);
+  /** These are no longer part of what is held of `root` for `owner`: a holder in slices was given another number (storage/cache-intake.ts). */
+  dropFromGroup(root: string, members: readonly string[], owner = ''): Promise<void> {
+    const out = new Set(members);
+    return this.changeGroups(root, g => { g.set(owner, (g.get(owner) ?? []).filter(c => !out.has(c))); });
+  }
+
+  private changeGroups(root: string, change: (groups: Map<string, string[]>) => void): Promise<void> {
+    return this.changingClaims(`group-${root}`, async () => {
+      const groups = await this.loadCacheGroups(root), before = await this.reachedBy(root), was = JSON.stringify([...groups]);
+      change(groups);
+      for (const [o, cids] of groups) if (cids.length === 0) groups.delete(o);
+      // Of a claimant that was displaced it stays, or a delete of the root would not find those parts; not of any number of them.
+      if (groups.size > MAX_CLAIMANTS_PER_CID + 1) {
+        const set = await this.readClaims(root);
+        for (const o of groups.keys()) if (groups.size > MAX_CLAIMANTS_PER_CID + 1 && o && !claimOf(set, o)) groups.delete(o);
+      }
+      if (JSON.stringify([...groups]) === was) return;
+      if (groups.size === 0) await this.fs.delete(`/cache-groups/${root}`);
+      else await this.writes.write(`/cache-groups/${root}`, new TextEncoder().encode(JSON.stringify(Object.fromEntries(groups))));
+      await this.relist(root, before);
+    });
   }
 
   // ── /listed-by: the reverse of cache groups and chunk indexes ─────────────
@@ -502,9 +510,10 @@ export class SmokeStore {
   // member the other still lists. Each entry is removed with its root
   // (deleteHeld) or its member, so it is O(what the indexes list).
 
-  /** What deleting this root would reach: its cache group and chunk index, as filed. */
-  private async reachedBy(root: string): Promise<string[]> {
-    return [...new Set([...(await this.loadCacheGroup(root) ?? []), ...(await this.loadChunkIndex(root) ?? [])])];
+  /** What deleting this root would reach: its cache groups (of one claimant, if named) and chunk index, as filed. */
+  private async reachedBy(root: string, owner?: string): Promise<string[]> {
+    const groups = await this.loadCacheGroups(root), of = owner === undefined ? [...groups.values()] : [groups.get(owner) ?? [], groups.get('') ?? []];
+    return [...new Set([...of.flat(), ...(await this.loadChunkIndex(root) ?? [])])];
   }
 
   private async listingRoots(member: string): Promise<string[]> {
@@ -538,24 +547,26 @@ export class SmokeStore {
    * same bytes? Given `owner`, only a root that owner claims (or one held for
    * no recorded claimant — an own upload's chunk index) counts: another
    * claimant's file must not keep this owner's withdrawal from its own claim
-   * on the member (D18).
+   * on the member (D18). A member that was asked for as a file is one of its own.
    */
   async listedByAnotherRoot(member: string, root: string, owner?: string): Promise<boolean> {
+    if (member !== root && (await this.getClaims(member))?.claims.some(c => c.file && (owner === undefined || c.uploaderPub === owner))) return true;
     for (const r of await this.listingRoots(member)) {
-      if (r === root || !(await this.reachedBy(r)).includes(member)) continue;
-      if (owner === undefined) return true;
-      const set = await this.getClaims(r);
-      if (!set || claimOf(set, owner)) return true;
+      if (r === root) continue;
+      const set = owner === undefined ? undefined : await this.getClaims(r);
+      if (set && !claimOf(set, owner!)) continue;
+      if ((await this.reachedBy(r, set ? owner : undefined)).includes(member)) return true;
     }
     return false;
   }
 
-  private async loadCacheGroup(rootCid: string): Promise<string[] | null> {
+  /** What is filed under a root, by claimant. */
+  private async loadCacheGroups(rootCid: string): Promise<Map<string, string[]>> {
     try {
-      if (!(await this.fs.exists(`/cache-groups/${rootCid}`))) return null;
-      const bytes = await this.fs.read(`/cache-groups/${rootCid}`);
-      return JSON.parse(new TextDecoder().decode(bytes)) as string[];
-    } catch { return null; }
+      if (!(await this.fs.exists(`/cache-groups/${rootCid}`))) return new Map();
+      const raw = JSON.parse(new TextDecoder().decode(await this.fs.read(`/cache-groups/${rootCid}`))) as Record<string, string[]>;
+      return new Map(Object.entries(raw).filter(([, cids]) => Array.isArray(cids)));
+    } catch { return new Map(); }
   }
 
   /** Store raw bytes in the smoke FS. Returns the CID. */
@@ -1236,18 +1247,15 @@ export class SmokeStore {
     } catch { return []; }
   }
   /**
-   * It is over. What came is filed under the root, if that is held for the owner. What a file here already does not have stays written down until the rest comes: the group is
-   * what the holder's line says of it (line-book.ts). Everything else goes, so no note outlives its root. `noted`: what {@link taking} wrote, for a withdrawal or a refusal in between took the note away.
+   * It is over. Whole, its parts are filed (storage/cache-intake.ts → confirmCustody). Short, what came stays written down until the rest comes, for what is filed is what the
+   * owner's line covers (line-book.ts). Everything else goes, so no note outlives its root. `noted`: what {@link taking} wrote, for a withdrawal or a refusal in between took the note away.
    */
   async tookIn(root: string, owner: string, cids: readonly string[], whole: boolean, keep: (cid: string) => boolean, noted: readonly string[] = []): Promise<void> {
-    const here: string[] = [], asked = new Set(cids), held = async () => !!claimOf(await this.readClaims(root), owner);
+    const here: string[] = [], waits: string[] = [], asked = new Set(cids);
     for (const c of new Set([...noted, ...await this.takenFor(root, owner)])) if (claimOf(await this.getClaims(c), owner) && !await this.listedByAnotherRoot(c, root, owner)) here.push(c);
-    let group = await this.loadCacheGroup(root) ?? [];
-    if (!whole && group.length === 0 && here.length > 0 && await held()) { await this.saveCacheGroup(root, here); group = here; }
-    // Looked at after filing: a withdrawal may have come in between, and a group without a root would protect its members from every other one.
-    const mine = await held(), filed = new Set(group);
-    if (!mine && group.length > 0 && !heldForSomeone(await this.readClaims(root))) await this.dropFromGroup(root, group);
-    const waits: string[] = [];
+    // A withdrawal may have come while it was being filed: a group without a root would protect its members from every other one.
+    const mine = !!claimOf(await this.readClaims(root), owner), filed = new Set((await this.loadCacheGroups(root)).get(owner));
+    if (!mine && filed.size > 0) await this.dropFromGroup(root, [...filed], owner);
     for (const c of here) {
       if (keep(c) || (mine && (filed.has(c) || (whole && asked.has(c))))) continue;
       if (mine && asked.has(c)) waits.push(c);
@@ -1270,10 +1278,10 @@ export class SmokeStore {
     return parsed ? manifestSubCids(parsed as unknown as Record<string, unknown>) : [];
   }
 
-  /** The other blocks filed under this root here: a copy's group, or an own file's chunks. */
-  partsOf(root: string): Promise<string[]> {
+  /** The other blocks filed under this root here: a copy's groups, or what one claimant has of it; or an own file's chunks. */
+  partsOf(root: string, owner?: string): Promise<string[]> {
     this.assertStarted();
-    return this.reachedBy(root);
+    return this.reachedBy(root, owner);
   }
 
   /**
@@ -1288,8 +1296,13 @@ export class SmokeStore {
       const r = withdrawClaim(await this.getClaims(cid), owner);
       if (r.removed && !r.bytesGo) await this.writes.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
       if (r.bytesGo) await this.fs.delete(`/cached-meta/${cid}`).catch(() => { /* already gone */ });
-      if (r.removed) await this.notes.drop('taking', `${cid}-${owner}`);
-      return r.bytesGo;
+      if (r.removed) {
+        await this.notes.drop('taking', `${cid}-${owner}`);
+        const filed = (await this.loadCacheGroups(cid)).get(owner);
+        if (filed) await this.dropFromGroup(cid, filed, owner);
+      }
+      // The same bytes in a file this app is just sending out: its only copy.
+      return r.bytesGo && !this.storedLately(cid);
     });
   }
 
@@ -1572,8 +1585,8 @@ export class SmokeStore {
     // held for no one but the root's own claimants (claims.ts → coveredBy).
     // Owning the root proves nothing about another owner's copy listed beside
     // it, nor about a member a claimant published again after the root.
-    const groupCids = await this.loadCacheGroup(cidStr);
-    if (groupCids) {
+    const groupCids = [...(await this.loadCacheGroups(cidStr)).values()].flat();
+    if (groupCids.length > 0) {
       const root = await this.getClaims(cidStr);
       for (const cid of groupCids) {
         if (!coveredBy(await this.getClaims(cid), root)) continue;
@@ -1590,6 +1603,7 @@ export class SmokeStore {
    */
   async deleteHeld(cidStr: string): Promise<void> {
     this.assertStarted();
+    for (const { uploaderPub } of (await this.getClaims(cidStr))?.claims ?? []) await this.notes.drop('taking', `${cidStr}-${uploaderPub}`);
     await this.dropBytes(cidStr);
     // Its indexes go below: it no longer lists what they named.
     for (const m of await this.reachedBy(cidStr)) {
@@ -1639,7 +1653,7 @@ export class SmokeStore {
   async cascadeOf(cidStr: string, owner?: string): Promise<string[]> {
     this.assertStarted();
     const out: string[] = [];
-    for (const c of new Set([...await this.reachedBy(cidStr), ...owner === undefined ? [] : await this.takenFor(cidStr, owner)])) {
+    for (const c of new Set([...await this.reachedBy(cidStr, owner), ...owner === undefined ? [] : await this.takenFor(cidStr, owner)])) {
       if (c !== cidStr && !(await this.listedByAnotherRoot(c, cidStr, owner))) out.push(c);
     }
     return out;
@@ -1682,7 +1696,7 @@ export class SmokeStore {
     // /chunk-index/, then decoding a public manifest (manifest-codec.ts).
     const knownSubCids = new Set<string>();
     for (const cid of cids) {
-      const group = await this.loadCacheGroup(cid);
+      const groups = await this.loadCacheGroups(cid), group = groups.size > 0 ? [...new Set([...groups.values()].flat())] : null;
       if (group) {
         for (const c of group) knownSubCids.add(c);
         continue;

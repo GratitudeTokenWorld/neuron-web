@@ -301,9 +301,10 @@ export class Watch {
 
   /** The parts the owner's list covers, when all of them are filed here. Another claimant's request may have filed more under the root. */
   private async partsHeldFor(list: HolderList): Promise<string[] | undefined> {
-    const { store } = this.deps, all = await store.partsOf(list.cid);
+    const { store } = this.deps, all = await store.partsOf(list.cid), filed = await store.partsOf(list.cid, list.owner);
     if (list.slices) return list.slices.lists.every(c => all.includes(c)) ? list.slices.lists : undefined;
     if (partsHash(all) === list.parts) return all;
+    if (partsHash(filed) === list.parts) return filed;
     const mine: string[] = [];
     for (const c of all) if (claimOf(await store.readClaims(c).catch(() => null), list.owner)) mine.push(c);
     return partsHash(mine) === list.parts ? mine : undefined;

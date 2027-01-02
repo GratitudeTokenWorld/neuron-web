@@ -3533,7 +3533,11 @@ a publisher says of itself is blurred from the start.
   own, and has it refused, keeps that other file off the devices that refuse it.
   What is being taken in is written down first (`SmokeStore.taking`), or the parts of
   a file that never came whole would stay; of a file whose own block does not come
-  nothing is fetched, so nobody can pile such notes up. By address only: the same content
+  nothing is fetched, so nobody can pile such notes up. What each claimant lists
+  under a root is filed apart, and a block asked for as a file is one of its own,
+  whoever lists it as a part. Left: a request that arrives in the few disk steps
+  between a block's last claim going and its bytes going is told it is held, until
+  the next daily check. By address only: the same content
   published anew is another file, and a small part its owner pushes without a request
   that awaits it can lie here for ten minutes. The price: the owner's line there no longer fits what is here, so
   until their app asks again the holder is not paid for their other files.

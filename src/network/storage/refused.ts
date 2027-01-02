@@ -64,8 +64,9 @@ export class RefusedFiles {
   private async drop(cid: string): Promise<void> {
     const { store, isOwnUpload } = this.deps;
     if (!store.isStarted() || isOwnUpload(cid)) return;
-    const parts = await store.partsOf(cid), taking = await store.takings(cid), opened = await store.namedBy(cid);
-    const lists = [...((await store.getClaims(cid))?.claims ?? []).map(({ uploaderPub }) => ({ owner: uploaderPub, cids: parts })), ...taking];
+    const taking = await store.takings(cid), opened = await store.namedBy(cid);
+    const lists = [...taking];
+    for (const { uploaderPub } of (await store.getClaims(cid))?.claims ?? []) lists.push({ root: cid, owner: uploaderPub, cids: await store.partsOf(cid, uploaderPub) });
     for (const { owner, cids } of lists) for (const c of cids) {
       if (c === cid || isOwnUpload(c) || !claimOf(await store.getClaims(c), owner) || await store.listedByAnotherRoot(c, cid, owner)) continue;
       if (await store.releaseClaim(c, owner)) await store.deleteHeld(c);

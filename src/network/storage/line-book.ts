@@ -115,7 +115,7 @@ export class LineBook {
   private async blocksOf(root: string, owner: string): Promise<string[] | undefined> {
     if (!await this.isFor(root, owner)) return undefined;
     const out = [root];
-    for (const p of await this.deps.store.partsOf(root)) if (p !== root && await this.isFor(p, owner)) out.push(p);
+    for (const p of await this.deps.store.partsOf(root, owner)) if (p !== root && await this.isFor(p, owner)) out.push(p);
     return out;
   }
   private async unhashed(cids: readonly string[]): Promise<string[]> {
