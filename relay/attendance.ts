@@ -44,7 +44,8 @@ interface Net {
   others: Map<number, Map<Hex, Signed>>;
   /** Referees that signed a list with a false entry in it: they have none that day, or each new one would cost this relay the checking. */
   refused: Map<number, Set<Hex>>;
-  numbers: Map<number, { number: Hex; ring: CheckerRing }>;
+  /** `at`: when it was known here, by this relay's clock. In memory only. */
+  numbers: Map<number, { number: Hex; ring: CheckerRing; at: number }>;
   /** Of devices the archive here has not, or has for somebody else: whom their own first blocks name. Until the day after. */
   vouched: { day: number; by: Map<Hex, Set<Hex>> };
 }
@@ -224,7 +225,7 @@ async function finish(network: string, day: number, n: Net, t: Taking): Promise<
   const number = dayNumber(input, values, referees);
   if (!number) { for (const s of others.values()) s.value = undefined; return; }   // one is missing or false: asked for again
   const ring = new CheckerRing(number, lists.values());
-  n.numbers.set(day, { number, ring });
+  n.numbers.set(day, { number, ring, at: t.now ?? Date.now() });
   console.log(`[Day] ${network} ${day}: ${ring.size} ${ring.size === 1 ? 'person' : 'people'} could check, number ${number.slice(0, 16)}…`);
 }
 
@@ -262,9 +263,14 @@ export const saveAttendance = async (): Promise<void> => { await saver.save(); a
 export const numberOf = (network: string, day: number): Hex | undefined => nets.get(network)?.numbers.get(day)?.number;
 /** Who checks whom that day, once it has its number (day-checks.ts). */
 export const ringOf = (network: string, day: number): CheckerRing | undefined => nets.get(network)?.numbers.get(day)?.ring;
-/** May that day's ring still come here? Never at a relay that is no referee, nor for a day over on which this one signed no list. */
+/** Since when this relay knows that day's ring. Infinity: not yet, and it may still come. Undefined: it signed no list that day as a referee, so it never does. */
+export function ringSince(network: string, day: number): number | undefined {
+  const n = nets.get(network), list = n?.signed.get(day)?.list;
+  return n?.numbers.get(day)?.at ?? (list && refereesOf(network).includes(list.referee) ? Infinity : undefined);
+}
+/** May that day's ring still come here? Today's also at a referee that has signed no list yet. */
 export const awaitsRing = (network: string, day: number, me: Hex, now: number): boolean =>
-  !ringOf(network, day) && refereesOf(network).includes(me) && (day === dayOf(now) || !!nets.get(network)?.signed.has(day));
+  (ringSince(network, day) ?? (day === dayOf(now) && refereesOf(network).includes(me) ? Infinity : 0)) === Infinity;
 /** The devices heard on a day; those with a `sig` keep files for others. */
 export const heardOn = (network: string, day: number): ReadonlyMap<Hex, Readonly<Heard>> => nets.get(network)?.heard.get(day) ?? new Map();
 /** Wipe, and tests. */

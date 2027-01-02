@@ -1,7 +1,7 @@
 import './test-data-dir.js';
 import { Readable } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkMePayload } from '../src/engine/content/checker-draw.js';
+import { checkMePayload, dayInput, dayValue, signAttendance, type Attendance } from '../src/engine/content/checker-draw.js';
 import { signDayShelf, signResult, type CheckResult } from '../src/engine/content/day-check.js';
 import { shelfLines, signLines } from '../src/engine/content/day-pay.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
@@ -9,10 +9,10 @@ import { shelfRootOf } from '../src/engine/content/shelf-root.js';
 import { encodeBlock } from '../src/engine/core/block.js';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { postCheckResult } from '../src/network/account-resolver.js';
-import { attendanceTick, clearAttendance, loadAttendance, noteHeard, ringOf, saveAttendance } from './attendance.js';
+import { attendanceTick, clearAttendance, handleDay, loadAttendance, noteHeard, ringOf, saveAttendance } from './attendance.js';
 import { acceptResult, clearDayChecks, dayFailed, dayPassed, handleCheckResult, loadDayChecks, saveDayChecks } from './day-checks.js';
 import { mayCloseYesterday, setStartedAt } from './day-over.js';
-import { acceptLines, acceptShelf, clearDayPay, closeDayPay, handleDayPay, loadDayPay, setOwnKey, shownNow, type Archive } from './day-pay.js';
+import { acceptLines, acceptShelf, clearDayPay, closeDayPay, handleDayPay, loadDayPay, setOwnKey, shownNow, type Archive, type Closing } from './day-pay.js';
 import { dayOverTick } from './day-pay-archive.js';
 import { archiveEngineBlock, clearEngineBlocks, setOpenAdmissionPolicy } from './engine-blocks.js';
 import { clearGives, type GivesDeps } from './gives.js';
@@ -29,8 +29,8 @@ const result = (by: Who, over: Partial<CheckResult> = {}) =>
 const attend = (now: number) => attendanceTick(N, { me, referees: [me.pub], persons: p => [p], ask: async () => [], now });
 const drawn = () => ringOf(N, D)!.seatsOf(holder.pub, holder.pub).map(p => all.find(a => a.pub === p)!);
 /** What the relay does each minute with the day that is over. */
-async function minute(now: number, gives: Partial<GivesDeps> = {}): Promise<void> {
-  await dayOverTick(N, { ...archive, me, referees: [me.pub], passed: (day, h, r) => dayPassed(N, day, h, r, all.length), failed: (day, h) => dayFailed(N, day, h), there: () => true, storers: () => [], small: () => [], ask: async () => [] },
+async function minute(now: number, gives: Partial<GivesDeps> = {}, pay: Partial<Closing> = {}): Promise<void> {
+  await dayOverTick(N, { ...archive, me, referees: [me.pub], passed: (day, h, r) => dayPassed(N, day, h, r, all.length), failed: (day, h) => dayFailed(N, day, h), there: () => true, storers: () => [], small: () => [], ask: async () => [], ...pay },
     { offers: () => [{ person: holder.pub, bytes: 20 * 1024 ** 3, heard: true }], shown: () => ({ shown: new Map(), lied: new Set() }), full: () => undefined, ...gives }, now);
 }
 /** Whom this relay's signed statement of the day names, as the other relays are shown it; undefined: it has signed none. */
@@ -38,6 +38,10 @@ function stated(): string[] | undefined {
   let body = '';
   handleDayPay({ url: `/day-pay?network=${N}&from=${D}&closed=0`, headers: {}, socket: { remoteAddress: '127.0.0.1' } } as never, { writeHead: () => {}, end: (b: string) => { body = b; } } as never);
   return (JSON.parse(body) as { statements: Array<{ day: number; holders: Array<{ holder: string }> }> }).statements.find(s => s.day === D)?.holders.map(h => h.holder);
+}
+/** A day at home of everybody. */
+function home(day: number): void {
+  for (const p of all) { const sig = sign(checkMePayload(N, day + 1, p.pub), p.priv); for (let s = 0; s < 48; s++) noteHeard(N, p.pub, day * DAY + s * DAY / 48, sig, day * DAY + s * DAY / 48); }
 }
 /** The process ends, and another begins on the same disk. */
 async function restart(at: number): Promise<void> {
@@ -55,7 +59,7 @@ beforeEach(async () => {
   setOpenAdmissionPolicy((network) => { const p = testIdentityPolicy(network); return { ...p, trustedAttesters: new Set([...p.trustedAttesters, me.pub]) }; });
   all = Array.from({ length: 20 }, () => { const c = new TestChain((D - 1) * DAY); archiveEngineBlock(encodeBlock(c.blocks[0]!), N); return c.kp; });
   for (const day of [D - 1, D]) {
-    for (const p of all) { const sig = sign(checkMePayload(N, day + 1, p.pub), p.priv); for (let s = 0; s < 48; s++) noteHeard(N, p.pub, day * DAY + s * DAY / 48, sig, day * DAY + s * DAY / 48); }
+    home(day);
     if (day < D) await attend(D * DAY + 1);
   }
   const owner = all[1]!, at = D * DAY + HOUR, salt = 'ab'.repeat(16), line = { owner: owner.pub, part: PART, person: owner.pub, number: at, filesRoot: 'cd'.repeat(32), bytes: KEPT };
@@ -70,7 +74,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(
 
 describe('when a relay may close yesterday', () => {
   it('an hour after midnight when it was up, an hour and a half after a start, and in any case before the next day', () => {
-    const may = (started: number, hour: number, after = 0) => { setStartedAt(NEXT + started * HOUR); return mayCloseYesterday(NEXT + hour * HOUR, after); };
+    const may = (started: number, hour: number, after = 0) => { setStartedAt(NEXT + started * HOUR); return mayCloseYesterday(N, NEXT + hour * HOUR, after); };
     expect([may(-9, 0), may(-9, 0.99), may(-9, 1), may(0.5, 1.99), may(0.5, 2), may(3, 4.49), may(3, 4.5), may(13, 14.49), may(13, 14.5)]).toEqual([false, false, true, false, true, false, true, false, true]);
     expect([may(22, 22.49), may(22, 22.5), may(23.9, 23.9)]).toEqual([false, true, true]);
     // An hour later than the others: never for the day before yesterday, in the first hour of a day.
@@ -96,9 +100,9 @@ describe('the signed statement of a day', () => {
     for (let m = 1; m < 60; m++) await minute(back + m * MINUTE);
     expect([stated(), shownNow(N, archive, back + HOUR).size]).toEqual([undefined, 0]);
     for (const p of by.slice(0, 2)) expect(acceptResult(N, result(p), back + HOUR)).toBe('stored');
-    await minute(back + 1.5 * HOUR - 1);
+    await minute(back + MINUTE + 1.5 * HOUR - 1);
     expect(stated()).toBeUndefined();
-    await minute(back + 1.5 * HOUR);
+    await minute(back + MINUTE + 1.5 * HOUR);
     expect(stated()).toEqual([holder.pub]);
     expect(shownNow(N, archive, back + 2 * HOUR).get(holder.pub)).toBe(KEPT);     // and what the relay believes of its offer
   });
@@ -133,7 +137,7 @@ describe('the signed statement of a day', () => {
     await minute(back + 2 * MINUTE);
     const at = back + HOUR;
     expect([result(holder), result(friend), result(generateKeyPair()), result(a), result(a, { ms: 1 }), { ...result(b), checker: a.pub }].map(r => acceptResult(N, r, at))).toEqual(['not-drawn', 'not-drawn', 'not-drawn', 'stored', 'known', 'malformed']);
-    await minute(back + 1.5 * HOUR);
+    await minute(back + MINUTE + 1.5 * HOUR);
     expect(stated()).toEqual([]);
     expect(acceptResult(N, result(b), back + 2 * HOUR)).toBe('another-day');
     await restart(back + 3 * HOUR);
@@ -141,6 +145,85 @@ describe('the signed statement of a day', () => {
     expect(acceptResult(N, result(b), back + 4 * HOUR)).toBe('another-day');
     await minute(back + 5 * HOUR);
     expect(stated()).toEqual([]);
+  });
+});
+
+describe('the wait while another referee is away', () => {
+  let other: Who, away: boolean;
+  const two = (): string[] => [me.pub, other.pub];
+  /** The other referee's answers: its list of the same people, and its value once it has this relay's list. */
+  const ask = async (path: string): Promise<unknown[]> => {
+    if (away) return [];
+    if (!path.startsWith('/day?')) return [{}];
+    const day = Number(new URL(path, 'http://x').searchParams.get('day'));
+    let body = '';
+    handleDay({ url: path, headers: {}, socket: { remoteAddress: '127.0.0.1' } } as never, { writeHead: () => {}, end: (b: string) => { body = b; } } as never);
+    const mine = (JSON.parse(body) as { list: Attendance }).list, list = signAttendance(N, day, other, mine.here);
+    return [{ list, value: dayValue(other.priv, dayInput(new Map([[me.pub, mine], [other.pub, list]]), N, day, two())!) }];
+  };
+  const tick = (now: number, as = me) => attendanceTick(N, { me: as, referees: two(), persons: p => [p], ask, now });
+  const closes = (now: number) => minute(now, {}, { referees: two(), ask });
+  beforeEach(() => { other = generateKeyPair(); away = false; clearAttendance(); home(D - 1); home(D); });
+
+  it('runs from when this relay knows again who was drawn: what was told in vain before is told again and counts', async () => {
+    await tick(D * DAY + 1);
+    const back = NEXT + 3 * HOUR, by = drawn(), tell = (now: number) => by.slice(0, 2).map(p => acceptResult(N, result(p), now, me.pub));
+    away = true;
+    await restart(back);
+    await tick(back + MINUTE);
+    expect(tell(back + HOUR)).toEqual(['not-yet', 'not-yet']);
+    await closes(back + 1.5 * HOUR);
+    await closes(back + 2.5 * HOUR);
+    away = false;
+    const known = back + 2.7 * HOUR, gave: number[] = [];
+    await tick(known);
+    await closes(known);
+    expect([tell(known + HOUR), stated()]).toEqual([['stored', 'stored'], undefined]);
+    const at = (now: number) => minute(now, { shown: () => { gave.push(now); return { shown: new Map(), lied: new Set() }; } }, { referees: two(), ask });
+    await at(known + 1.5 * HOUR - 1);
+    expect([stated(), shownNow(N, archive, known).size]).toEqual([undefined, 0]);
+    await at(known + 1.5 * HOUR);
+    expect([stated(), shownNow(N, archive, known + 2 * HOUR).get(holder.pub), gave]).toEqual([[holder.pub], KEPT, []]);
+    await at(known + 2.5 * HOUR);
+    expect(gave).toEqual([known + 2.5 * HOUR]);
+  });
+
+  it('ends before the next day though the other never comes, also after a start on the evening before', async () => {
+    await tick(D * DAY + 1);
+    away = true;
+    for (const start of [-2, 3]) {
+      await restart(NEXT + start * HOUR);
+      await tick(NEXT + start * HOUR + MINUTE);
+      expect([1, 12, 22.49, 22.5].map(h => mayCloseYesterday(N, NEXT + h * HOUR))).toEqual([false, false, false, true]);
+    }
+  });
+
+  it('is none for a relay that stayed up: a day that never got a ring is closed at one', async () => {
+    away = true;
+    setStartedAt(D * DAY - 1);
+    await tick(D * DAY + 1);
+    await tick(NEXT + MINUTE);
+    expect(ringOf(N, D)).toBeUndefined();
+    expect(acceptResult(N, result(all[2]!), NEXT + MINUTE, me.pub)).toBe('not-yet');
+    await minute(NEXT + HOUR - 1);
+    expect(stated()).toBeUndefined();
+    await minute(NEXT + HOUR);
+    expect([stated(), acceptResult(N, result(all[2]!), NEXT + HOUR, me.pub)]).toEqual([[], 'another-day']);
+  });
+
+  it('is not for a ring that never comes: at a relay that is no referee, or that signed no list that day', async () => {
+    const back = NEXT + 3 * HOUR, closesAt = () => [1.49, 1.5].map(h => mayCloseYesterday(N, back + h * HOUR));
+    away = true;
+    setStartedAt(back);
+    await tick(D * DAY + 1, generateKeyPair());
+    await tick(back, generateKeyPair());
+    expect(closesAt()).toEqual([false, true]);
+    await tick(back);                                  // a referee, off all day: it signs today's list only
+    expect(closesAt()).toEqual([false, true]);
+    clearAttendance();
+    const former = generateKeyPair();                  // it signed that day's list, and is a referee no longer
+    await attendanceTick(N, { me: former, referees: [former.pub, other.pub], persons: p => [p], ask, now: D * DAY + 1 });
+    expect(closesAt()).toEqual([false, true]);
   });
 });
 

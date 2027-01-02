@@ -47,7 +47,7 @@ export async function givesTick(network: string, t: GivesDeps, now = Date.now())
   const n = netOf(network), day = dayOf(now) - 1;
   let said: string | undefined;
   // Once the day's checks are counted and its statements are in (day-pay.ts).
-  if ((n.through ?? -1) < day && mayCloseYesterday(now, HOUR_MS)) {
+  if ((n.through ?? -1) < day && mayCloseYesterday(network, now, HOUR_MS)) {
     n.through = day;
     said = count(n, day, t);
     saver.mark();

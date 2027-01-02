@@ -504,7 +504,7 @@ const busy = new Set<string>();
  */
 function notePassed(network: string, n: Net, t: Closing, now: number, today: number): void {
   const day = today - 1;
-  if (n.noted === day || !mayCloseYesterday(now)) return;
+  if (n.noted === day || !mayCloseYesterday(network, now)) return;
   n.noted = day;
   for (const holder of n.shelves.keys()) {
     const r = runOn(n, holder, day);
@@ -564,7 +564,7 @@ async function step(network: string, t: Closing): Promise<void> {
 
   // This relay's own, one a day; only for days every other one has just shown what it has of: that may be a statement of this relay which its disk lost.
   if (answers.length >= referees.length - 1) {
-    const last = Math.min(mayCloseYesterday(now) ? today - 1 : today - 2, ...answers.map(x => (Number.isSafeInteger(x.upTo) ? x.upTo as number : Infinity)));
+    const last = Math.min(mayCloseYesterday(network, now) ? today - 1 : today - 2, ...answers.map(x => (Number.isSafeInteger(x.upTo) ? x.upTo as number : Infinity)));
     // Not of earlier ones, though a period of the others that this relay lost is open to it now: they are asked for the next time.
     for (let day = Math.max(open() * PERIOD_DAYS, asked); day <= last; day++) {
       if (n.statements.get(day)?.has(me.pub) || n.months.get(payPeriodOf(day))?.days.has(day)) continue;

@@ -198,7 +198,7 @@ export async function dayChecksTick(network: string, now = Date.now()): Promise<
   const today = dayOf(now), over = today - 1, key = `${network} ${over}`;
   for (const k of days.keys()) if (Number(k.split(' ')[1]) < today - LATE_DAYS) { days.delete(k); saver.mark(); }
   for (const k of looked) if (Number(k.split(' ')[1]) < today - LATE_DAYS) looked.delete(k);
-  if (mayCloseYesterday(now) && !days.get(key)?.counted) {
+  if (mayCloseYesterday(network, now) && !days.get(key)?.counted) {
     if (days.has(key) || heardOn(network, over).size > 0) console.log(countDay(network, over));
     const free = countFree(network, over);
     if (free) console.log(free);
